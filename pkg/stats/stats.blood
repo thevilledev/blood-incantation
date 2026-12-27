@@ -1,0 +1,428 @@
+namespace incantation.stats
+
+/// Mean, min and max are zero until the first accepted observation.
+@derive(Copy)
+pub struct Summary {
+    pub count: u64
+    pub mean: f64
+    pub min: f64
+    pub max: f64
+    priv m2: f64
+}
+
+pub fn Summary.new() -> Summary {
+    Summary { count: 0, mean: 0.0, min: 0.0, max: 0.0, m2: 0.0 }
+}
+
+/// Welford update. Non-finite values and overflow return false without mutation.
+pub fn Summary.add(mut s: Summary, x: f64) -> bool {
+    if !x.is_finite() { return false }
+    let count = s.count.checked_add(1) catch { std.Overflow {} => { return false } }
+    let delta = x - s.mean
+    let mean = s.mean + delta / count.to_f64()
+    let m2 = s.m2 + delta * (x - mean)
+    if !m2.is_finite() { return false }
+    if s.count == 0 || x < s.min { s.min = x }
+    if s.count == 0 || x > s.max { s.max = x }
+    s.mean = mean
+    s.count = count
+    s.m2 = m2
+    true
+}
+
+/// Chan merge. Overflow returns false without mutation.
+pub fn Summary.merge(mut s: Summary, other: Summary) -> bool {
+    if other.count == 0 { return true }
+    if !other.mean.is_finite() || !other.min.is_finite() || !other.max.is_finite() { return false }
+    if s.count == 0 { s = other; return true }
+    let count = s.count.checked_add(other.count) catch { std.Overflow {} => { return false } }
+    let weight = other.count.to_f64() / count.to_f64()
+    let delta = other.mean - s.mean
+    let m2 = s.m2 + other.m2 + delta * (delta * weight * s.count.to_f64())
+    if !m2.is_finite() { return false }
+    s.mean += delta * weight
+    s.m2 = m2
+    s.count = count
+    if other.min < s.min { s.min = other.min }
+    if other.max > s.max { s.max = other.max }
+    true
+}
+
+/// Sample variance with denominator n - 1.
+pub fn Summary.variance(s: Summary) -> Option<f64> {
+    if s.count < 2 { return .None }
+    .Some(s.m2 / (s.count - 1).to_f64())
+}
+
+priv fn stirling_error(x: f64) -> f64 {
+    let z = 1.0 / (x * x)
+    (1.0 / 12.0 + z * (-1.0 / 360.0 + z * (1.0 / 1260.0 +
+        z * (-1.0 / 1680.0 + z * (1.0 / 1188.0 - z * 691.0 / 360360.0))))) / x
+}
+
+/// Natural log of gamma for positive finite arguments, otherwise NaN.
+pub fn ln_gamma(x: f64) -> f64 {
+    if !x.is_finite() || x <= 0.0 { return std.f64.NAN }
+    if x == 1.0 || x == 2.0 { return 0.0 }
+    let y = x
+    let shift = 0.0
+    while y < 12.0 {
+        shift -= y.ln()
+        y += 1.0
+    }
+    shift + (y - 0.5) * y.ln() - y + 0.9189385332046727 + stirling_error(y)
+}
+
+// Combine Stirling terms before evaluation to retain precision for unequal shapes.
+priv fn log_beta(a: f64, b: f64) -> f64 {
+    let u = a
+    let v = b
+    let shift = 0.0
+    while u < 12.0 {
+        shift += (u + v).ln() - u.ln()
+        u += 1.0
+    }
+    while v < 12.0 {
+        shift += (u + v).ln() - v.ln()
+        v += 1.0
+    }
+    shift + 0.9189385332046727 - (u - 0.5) * std.f64.log1p(v / u)
+        - (v - 0.5) * std.f64.log1p(u / v) - 0.5 * (u + v).ln()
+        + stirling_error(u) + stirling_error(v) - stirling_error(u + v)
+}
+
+priv fn nonzero(x: f64) -> f64 {
+    if x.abs() >= 1e-300 { x } else if x < 0.0 { -1e-300 } else { 1e-300 }
+}
+
+priv fn probability(x: f64) -> f64 {
+    if !x.is_finite() { return std.f64.NAN }
+    if x < 0.0 { return 0.0 }
+    if x > 1.0 { return 1.0 }
+    x
+}
+
+// Modified Lentz iteration for the reciprocal denominator of the beta fraction.
+priv fn beta_lower(a: f64, b: f64, x: f64) -> f64 {
+    let c = 1.0
+    let d = 1.0 / nonzero(1.0 - (a + b) * x / (a + 1.0))
+    let h = d
+    for i: u64 in 1..=10000 {
+        let m = i.to_f64()
+        let k = a + 2.0 * m
+        let even = m * (b - m) * x / ((k - 1.0) * k)
+        c = nonzero(1.0 + even / c)
+        d = 1.0 / nonzero(1.0 + even * d)
+        h *= c * d
+        let odd = -(a + m) * (a + b + m) * x / (k * (k + 1.0))
+        c = nonzero(1.0 + odd / c)
+        d = 1.0 / nonzero(1.0 + odd * d)
+        h *= c * d
+        if (c * d - 1.0).abs() < 2e-15 {
+            let scale = a * x.ln() + b * std.f64.log1p(-x) - log_beta(a, b)
+            return probability((scale + (h / a).ln()).exp())
+        }
+    }
+    std.f64.NAN
+}
+
+/// Regularized incomplete beta for positive shapes and x in [0,1].
+/// Scalar special functions return NaN on domain or convergence failure.
+pub fn beta_inc(a: f64, b: f64, x: f64) -> f64 {
+    if !a.is_finite() || !b.is_finite() || !x.is_finite() ||
+        a <= 0.0 || b <= 0.0 || x < 0.0 || x > 1.0 { return std.f64.NAN }
+    if x == 0.0 || x == 1.0 { return x }
+    if x < (a + 1.0) / (a + b + 2.0) { return beta_lower(a, b, x) }
+    1.0 - beta_lower(b, a, 1.0 - x)
+}
+
+priv fn gamma_tail(a: f64, x: f64, upper: bool) -> f64 {
+    if x == 0.0 { return if upper { 1.0 } else { 0.0 } }
+    let scale = a * x.ln() - x - ln_gamma(a)
+    if x < a + 1.0 {
+        let term = 1.0
+        let sum = term
+        for i: u64 in 1..=100000 {
+            term *= x / (a + i.to_f64())
+            sum += term
+            if term <= sum * 2e-16 {
+                let p = probability((scale + sum.ln() - a.ln()).exp())
+                return if upper { 1.0 - p } else { p }
+            }
+        }
+    } else {
+        // Lentz fraction evaluates Q directly even when P rounds to one.
+        let b = x - a + 1.0
+        let c = 1e300
+        let d = 1.0 / b
+        let h = d
+        for i: u64 in 1..=10000 {
+            let k = i.to_f64()
+            let numerator = k * (a - k)
+            b += 2.0
+            c = nonzero(b + numerator / c)
+            d = 1.0 / nonzero(b + numerator * d)
+            h *= c * d
+            if (c * d - 1.0).abs() < 2e-15 {
+                let q = probability((scale + h.ln()).exp())
+                return if upper { q } else { 1.0 - q }
+            }
+        }
+    }
+    std.f64.NAN
+}
+
+/// Regularized lower incomplete gamma for a > 0 and x >= 0, otherwise NaN.
+pub fn gamma_p(a: f64, x: f64) -> f64 {
+    if !a.is_finite() || !x.is_finite() || a <= 0.0 || x < 0.0 { return std.f64.NAN }
+    gamma_tail(a, x, false)
+}
+
+pub fn normal_cdf(x: f64) -> f64 {
+    if !x.is_finite() { return std.f64.NAN }
+    0.5 * std.f64.erfc(-x / 1.4142135623730951)
+}
+
+pub fn normal_sf(x: f64) -> f64 {
+    if !x.is_finite() { return std.f64.NAN }
+    0.5 * std.f64.erfc(x / 1.4142135623730951)
+}
+
+priv fn polynomial(x: f64, coefficients: [f64]) -> f64 {
+    let value = 0.0
+    for coefficient in coefficients { value = value * x + coefficient }
+    value
+}
+
+/// Wichura, Algorithm AS 241 (1988), double precision rational approximations.
+pub fn normal_quantile(p: f64) -> Option<f64> {
+    if !p.is_finite() || p <= 0.0 || p >= 1.0 { return .None }
+    let q = p - 0.5
+    if q.abs() <= 0.425 {
+        let r = 0.180625 - q * q
+        let num = polynomial(r, [2509.0809287301227, 33430.57558358813, 67265.7709270087,
+            45921.95393154987, 13731.69376550946, 1971.5909503065513, 133.14166789178438, 3.3871328727963666])
+        let den = polynomial(r, [5226.495278852855, 28729.085735721943, 39307.89580009271,
+            21213.794301586597, 5394.196021424751, 687.1870074920579, 42.31333070160091, 1.0])
+        return .Some(q * num / den)
+    }
+    let tail = if q < 0.0 { p } else { 1.0 - p }
+    let r = (-tail.ln()).sqrt()
+    let value = if r <= 5.0 {
+        let z = r - 1.6
+        polynomial(z, [7.745450142783414e-4, 0.022723844989269184, 0.2417807251774506,
+            1.2704582524523684, 3.6478483247632046, 5.769497221460691, 4.630337846156546, 1.4234371107496835]) /
+        polynomial(z, [1.0507500716444169e-9, 5.475938084995345e-4, 0.015198666563616457,
+            0.14810397642748008, 0.6897673349851, 1.6763848301838038, 2.053191626637759, 1.0])
+    } else {
+        let z = r - 5.0
+        polynomial(z, [2.0103343992922881e-7, 2.7115555687434876e-5, 0.0012426609473880784,
+            0.026532189526576123, 0.2965605718285049, 1.7848265399172913, 5.463784911164114, 6.657904643501104])
+            / polynomial(z, [2.0442631033899397e-15, 1.4215117583164459e-7, 1.8463183175100547e-5,
+                7.868691311456133e-4, 0.014875361290850615, 0.1369298809227358, 0.5998322065558879, 1.0])
+    }
+    .Some(if q < 0.0 { -value } else { value })
+}
+
+pub fn student_t_sf(t: f64, df: f64) -> Option<f64> {
+    if !t.is_finite() || !df.is_finite() || df <= 0.0 { return .None }
+    let z = t.abs() / df.sqrt()
+    let tail = if t.abs() < 1.5 && z < 1.0 {
+        0.5 * (1.0 - beta_inc(0.5, df / 2.0, z * z / (1.0 + z * z)))
+    } else {
+        let x = 1.0 / (1.0 + z * z)
+        if z < 1.0 { 0.5 * beta_lower(df / 2.0, 0.5, x) }
+        else { 0.5 * beta_inc(df / 2.0, 0.5, x) }
+    }
+    if !tail.is_finite() { return .None }
+    .Some(if t < 0.0 { 1.0 - tail } else { tail })
+}
+
+pub fn chi_squared_sf(x: f64, df: f64) -> Option<f64> {
+    if !x.is_finite() || !df.is_finite() || df <= 0.0 || x < 0.0 { return .None }
+    let q = gamma_tail(df / 2.0, x / 2.0, true)
+    if !q.is_finite() { return .None }
+    .Some(q)
+}
+
+@derive(Copy)
+pub struct Test { pub statistic: f64, pub p_value: f64 }
+
+priv fn summarize(values: [f64]) -> Option<Summary> {
+    let s = Summary.new()
+    for x in values {
+        if !s.add(x) { return .None }
+    }
+    .Some(s)
+}
+
+/// Two-sided Welch test. Each sample needs two values and the joint standard error must be positive.
+pub fn welch_t(a: [f64], b: [f64]) -> Option<Test> {
+    if a.len() < 2 || b.len() < 2 { return .None }
+    let .Some(x) = summarize(a) else { return .None }
+    let .Some(y) = summarize(b) else { return .None }
+    let n = x.count.to_f64()
+    let m = y.count.to_f64()
+    let u = x.m2 / (n - 1.0) / n
+    let v = y.m2 / (m - 1.0) / m
+    let total = u + v
+    if total == 0.0 { return .None }
+    let t = (x.mean - y.mean) / total.sqrt()
+    let left = u / total
+    let right = v / total
+    let df = 1.0 / (left * left / (n - 1.0) + right * right / (m - 1.0))
+    let .Some(p) = student_t_sf(t.abs(), df) else { return .None }
+    .Some(Test { statistic: t, p_value: 2.0 * p })
+}
+
+priv fn finite(values: [f64]) -> bool {
+    for x in values {
+        if !x.is_finite() { return false }
+    }
+    true
+}
+
+// Work with centered differences relative to the first observation, scaling
+// both axes independently so squared deviations stay representable.
+priv fn centered(values: [f64]) -> Option<Vec<f64>> {
+    let scale = 0.0
+    for x in values {
+        if !x.is_finite() { return .None }
+        let distance = (x - values[0]).abs()
+        if distance > scale { scale = distance }
+    }
+    if scale == 0.0 { return .None }
+    // A power of two preserves exact differences for small integer ranks.
+    if scale.is_finite() {
+        scale = std.f64.from_bits(scale.to_bits() & 0x7ff0000000000000)
+        if scale == 0.0 { scale = std.f64.MIN_POSITIVE }
+    }
+    let out: Vec<f64> = Vec.with_capacity(values.len())
+    let sum = 0.0
+    for x in values {
+        let y = if scale.is_finite() { (x - values[0]) / scale } else { x / 1e308 }
+        out.push(y)
+        sum += y
+    }
+    let mean = sum / values.len().to_f64()
+    for x in mut out { x -= mean }
+    .Some(move out)
+}
+
+pub fn pearson(a: [f64], b: [f64]) -> Option<f64> {
+    if a.len() < 2 || a.len() != b.len() { return .None }
+    let .Some(x) = centered(a) else { return .None }
+    let .Some(y) = centered(b) else { return .None }
+    let xx = 0.0
+    let yy = 0.0
+    let xy = 0.0
+    for i: u64 in 0..x.len() {
+        xx += x[i] * x[i]
+        yy += y[i] * y[i]
+        xy += x[i] * y[i]
+    }
+    let r = xy / (xx * yy).sqrt()
+    if r > 1.0 { return .Some(1.0) }
+    if r < -1.0 { return .Some(-1.0) }
+    .Some(r)
+}
+
+priv fn ranks(values: [f64]) -> Vec<f64> {
+    let ids: Vec<u64> = Vec.with_capacity(values.len())
+    for i: u64 in 0..values.len() { ids.push(i) }
+    ids.sort_by { i, j =>
+        if values[i] < values[j] { .Less }
+        else if values[i] > values[j] { .Greater }
+        else { i.cmp(j) }
+    }
+    let result: Vec<f64> = Vec.filled(values.len(), 0.0)
+    let start: u64 = 0
+    while start < ids.len() {
+        let end = start + 1
+        while end < ids.len() && values[ids[end]] == values[ids[start]] { end += 1 }
+        let rank = (start.to_f64() + end.to_f64() + 1.0) / 2.0
+        for i: u64 in start..end { result[ids[i]] = rank }
+        start = end
+    }
+    result
+}
+
+/// Pearson correlation of ranks, averaging tied positions.
+pub fn spearman(a: [f64], b: [f64]) -> Option<f64> {
+    if a.len() < 2 || a.len() != b.len() || !finite(a) || !finite(b) { return .None }
+    let x = ranks(a)
+    let y = ranks(b)
+    pearson(x.view_of(), y.view_of())
+}
+
+priv fn gap(x: u64, y: u64) -> u64 {
+    if x > y { x - y } else { y - x }
+}
+
+// Fraction of paths reaching or crossing the observed boundary. Normalize
+// path counts at each cell to avoid overflow and small-tail subtraction.
+priv fn exact_ks(n: u64, m: u64, boundary: u64) -> f64 {
+    let row: Vec<f64> = Vec.filled(m + 1, 0.0)
+    for i: u64 in 0..=n {
+        for j: u64 in 0..=m {
+            if gap(i * m, j * n) >= boundary {
+                row[j] = 1.0
+            } else if j > 0 {
+                row[j] = (i.to_f64() * row[j] + j.to_f64() * row[j - 1]) / (i + j).to_f64()
+            }
+        }
+    }
+    row[m]
+}
+
+priv fn asymptotic_ks(z: f64) -> f64 {
+    let sum = 0.0
+    if z < 0.82 {
+        // Jacobi transformation avoids cancellation for small distances.
+        for i: u64 in 0..64 {
+            let k = 2.0 * i.to_f64() + 1.0
+            let term = (-1.2337005501361697 * k * k / (z * z)).exp()
+            sum += term
+            if term < 1e-17 { break }
+        }
+        return 1.0 - 2.5066282746310002 * sum / z
+    }
+    for i: u64 in 1..=64 {
+        let k = i.to_f64() * z
+        let term = (-2.0 * k * k).exp()
+        if i % 2 == 1 { sum += term } else { sum -= term }
+        if term < 1e-17 { break }
+    }
+    2.0 * sum
+}
+
+priv fn compare(x: f64, y: f64) -> Ordering {
+    if x < y { .Less } else if x > y { .Greater } else { .Equal }
+}
+
+/// Two-sided KS under a continuous null. Exact for n*m <= 10000, asymptotic above.
+/// Equal observations advance both empirical CDFs together.
+pub fn ks_two_sample(a: [f64], b: [f64]) -> Option<Test> {
+    let n = a.len()
+    let m = b.len()
+    if n == 0 || m == 0 || !finite(a) || !finite(b) { return .None }
+    let cells = n.checked_mul(m) catch { std.Overflow {} => { return .None } }
+    let x = a.to_vec()
+    let y = b.to_vec()
+    x.sort_by(compare)
+    y.sort_by(compare)
+    let i: u64 = 0
+    let j: u64 = 0
+    let largest: u64 = 0
+    while i < n && j < m {
+        let next = if x[i] < y[j] { x[i] } else { y[j] }
+        while i < n && x[i] == next { i += 1 }
+        while j < m && y[j] == next { j += 1 }
+        largest = std.num.max(largest, gap(i * m, j * n))
+    }
+    let d = largest.to_f64() / cells.to_f64()
+    let p = if largest == 0 { 1.0 }
+        else if cells <= 10000 { exact_ks(std.num.max(n, m), std.num.min(n, m), largest) }
+        else { asymptotic_ks(d * (cells.to_f64() / (n.to_f64() + m.to_f64())).sqrt()) }
+    .Some(Test { statistic: d, p_value: p })
+}
