@@ -21,6 +21,7 @@ Package {
         Dep { name: "incantation.iradix" },
         Dep { name: "incantation.kdtree" },
         Dep { name: "incantation.linalg" },
+        Dep { name: "incantation.linebreak" },
         Dep { name: "incantation.minhash" },
         Dep { name: "incantation.normalize" },
         Dep { name: "incantation.rtree" },
