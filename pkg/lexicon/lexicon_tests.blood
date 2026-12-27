@@ -1,0 +1,114 @@
+namespace incantation.lexicon
+
+priv fn check_spans(l: Lexicon, text: str, words: Vec<str>, known: Vec<bool>) {
+    let spans = l.segment(text)
+    assert spans.len() == words.len()
+    let pos: u64 = 0
+    for i in 0..spans.len() {
+        let span = spans[i]
+        assert span.start == pos && span.end > pos
+        assert text[span.start..span.end] == words[i]
+        assert span.known == known[i]
+        pos = span.end
+    }
+    assert pos == text.len()
+}
+
+// jieba 0.42.1, Tokenizer with only these frequencies, HMM=False.
+test "Chinese ambiguity and mixed text" {
+    let l = Lexicon.new()
+    let words: Vec<str> = ["北京", "大学", "北京大学", "生", "大学生", "前来", "应聘", "学生", "大", "学"]
+    let counts: Vec<u64> = [100, 80, 60, 50, 70, 20, 10, 90, 30, 30]
+    for i in 0..words.len() { assert l.insert(words[i], counts[i]) }
+    check_spans(l, "北京大学生前来应聘", ["北京", "大学生", "前来", "应聘"], [true, true, true, true])
+    check_spans(l, "大学生X9 应聘", ["大学生", "X9", " ", "应聘"], [true, false, false, true])
+}
+
+test "unknown scalars, Thai words and indivisible ASCII runs" {
+    let l = Lexicon.new()
+    check_spans(l, "", [], [])
+    check_spans(l, "𐐀éaZ9!", ["𐐀", "é", "aZ9", "!"], [false, false, false, false])
+    assert l.insert("ภาษา", 1)
+    assert l.insert("ไทย", 2)
+    assert l.insert("ไทยX", 100)
+    assert l.insert("9", 10)
+    check_spans(l, "ภาษาไทยX9", ["ภาษา", "ไทย", "X9"], [true, true, false])
+    assert l.insert("X9", 1)
+    check_spans(l, "ไทยX9", ["ไทย", "X9"], [true, true])
+}
+
+test "replacement adjusts total and overflow is atomic" {
+    let l = Lexicon.new()
+    assert !l.insert("", 2)
+    assert l.insert("甲", std.u64.MAX)
+    assert !l.insert("甲乙", 1)
+    assert !l.insert("甲", 0)
+    assert l.total == std.u64.MAX && l.longest == 3
+    check_spans(l, "甲乙", ["甲", "乙"], [true, false])
+    assert l.insert("甲", 5)
+    assert l.insert("乙", 5)
+    assert l.insert("甲乙", 1)
+    assert !l.insert("乙", std.u64.MAX)
+    assert l.total == 11
+    check_spans(l, "甲乙", ["甲", "乙"], [true, true])
+    assert l.insert("甲乙", 4)
+    assert l.total == 14
+    check_spans(l, "甲乙", ["甲乙"], [true])
+}
+
+// Enumerate all cut masks. Compare products scaled by total^n exactly.
+// High bits encode early cuts, so the smallest mask wins a tie.
+priv fn exhaustive(text: str, n: u64, words: Vec<str>, counts: Vec<u64>) -> Vec<Span> {
+    let best: Vec<Span> = []
+    let highest: u64 = 0
+    let one: u64 = 1
+    for mask in 0..(one << (n - 1)) {
+        let spans: Vec<Span> = []
+        let product: u64 = 1
+        let start: u64 = 0
+        for i in 1..=n {
+            if i < n && (mask & (one << (n - 1 - i))) == 0 { continue }
+            let end = i * 3
+            let count: u64 = 0
+            for j in 0..words.len() {
+                if text[start..end] == words[j] { count = counts[j] }
+            }
+            if count == 0 && end - start > 3 {
+                product = 0
+                break
+            }
+            product *= std.num.max(count, 1)
+            spans.push(Span { start, end, known: count != 0 })
+            start = end
+        }
+        for _ in spans.len()..n { product *= 16 }
+        if product > highest {
+            highest = product
+            best = move spans
+        }
+    }
+    best
+}
+
+test "all binary strings through six scalars match exhaustive segmentation" {
+    let l = Lexicon.new()
+    let words: Vec<str> = ["甲", "甲乙", "乙甲", "甲甲", "乙乙甲"]
+    let counts: Vec<u64> = [4, 4, 4, 1, 3]
+    for i in 0..words.len() { assert l.insert(words[i], counts[i]) }
+    check_spans(l, "甲甲", ["甲甲"], [true])
+    let one: u64 = 1
+    for n: u64 in 1..=6 {
+        for bits in 0..(one << n) {
+            let text = ""
+            for i in 0..n {
+                text.push(if (bits & (one << i)) == 0 { "甲" } else { "乙" })
+            }
+            let expected = exhaustive(text, n, words, counts)
+            let actual = l.segment(text)
+            assert actual.len() == expected.len()
+            for i in 0..actual.len() {
+                assert actual[i] == expected[i]
+            }
+        }
+    }
+}
