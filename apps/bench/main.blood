@@ -7,10 +7,10 @@ priv fn report(message: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
 @derive(Copy)
 priv struct UsageError {}
 
-pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { UsageError, std.sys.IoError, graph.Error, sketch.Error, incantation.bpe.Error, incantation.erasure.Error, incantation.graph.Error, incantation.linalg.Error, std.Overflow, std.NotFound } {
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { UsageError, std.sys.IoError, graph.Error, sketch.Error, incantation.bpe.Error, incantation.subword.Error, incantation.erasure.Error, incantation.graph.Error, incantation.linalg.Error, std.Overflow, std.NotFound } {
     let args = std.os.args()
     let suite = if args.len() == 0 { "all" } else { args[0] }
-    let suites: Vec<str> = ["all", "ddsketch", "distance", "erasure", "faiss", "fft", "graph", "personalized", "aho", "bm25", "bpe", "chunk", "consistent", "stem", "suffix", "minhash", "normalize", "rtree", "sample", "segment", "textsplit", "translit", "stats", "hash", "hnsw", "iradix", "kdtree", "leiden", "linalg", "linebreak", "matching", "svd"]
+    let suites: Vec<str> = ["all", "ddsketch", "distance", "erasure", "faiss", "fft", "graph", "personalized", "aho", "bm25", "bpe", "subword", "chunk", "consistent", "stem", "suffix", "minhash", "normalize", "rtree", "sample", "segment", "textsplit", "translit", "stats", "hash", "hnsw", "iradix", "kdtree", "leiden", "linalg", "linebreak", "matching", "svd"]
     if args.len() > 1 || !suites.contains(suite) {
         let usage = "usage: bench [${suites[0]}"
         for i: u64 in 1..suites.len() {
@@ -30,6 +30,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { UsageError, std.sys.I
     if suite == "all" || suite == "aho" { run_aho()? }
     if suite == "all" || suite == "bm25" { run_bm25()? }
     if suite == "all" || suite == "bpe" { run_bpe()? }
+    if suite == "all" || suite == "subword" { run_subword()? }
     if suite == "all" || suite == "chunk" { run_chunk()? }
     if suite == "all" || suite == "consistent" { run_consistent()? }
     if suite == "all" || suite == "stem" { run_stem()? }
