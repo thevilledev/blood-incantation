@@ -1,0 +1,24 @@
+namespace bench
+
+priv fn run_stats() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let summary = incantation.stats.Summary.new()
+    let start = std.perf.now_ns()
+    for i: u64 in 0..1000000 {
+        assert summary.add(i.to_f64())
+    }
+    let elapsed = std.perf.now_ns() - start
+    assert summary.mean == 499999.5
+    report("stats n=1000000 summary_ns=$elapsed")?
+
+    let a: Vec<f64> = Vec.with_capacity(100000)
+    let b: Vec<f64> = Vec.with_capacity(100000)
+    for i: u64 in 0..100000 {
+        a.push(std.hash.mix64(i).to_f64())
+        b.push(std.hash.mix64(i + 100000).to_f64())
+    }
+    start = std.perf.now_ns()
+    let .Some(result) = incantation.stats.ks_two_sample(a, b) else { assert false; return }
+    elapsed = std.perf.now_ns() - start
+    assert result.statistic > 0.0 && result.p_value > 0.0
+    report("stats n=2x100000 ks_ns=$elapsed")?
+}

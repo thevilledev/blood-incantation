@@ -22,4 +22,5 @@
 - Add Unicode 18.0.0 normalization and conformance checks for all four UAX #15 forms.
 - Add a packed Hilbert R-tree for closed rectangle intersections and nearest boxes.
 - Add default Unicode 18 word and sentence segmentation with UAX #29 conformance checks.
+- Add running summaries, distribution functions, Welch and two-sample KS tests and correlations.
 - Add Snowball 3.2.1 English stemming for lowercase words.
