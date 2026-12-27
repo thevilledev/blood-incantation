@@ -9,6 +9,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [distance](pkg/distance) | Unicode Levenshtein with a cutoff and Jaro–Winkler similarity |
 | [interval](pkg/interval) | Insert, delete and query half-open intervals |
 | [iradix](docs/iradix.md) | Branch immutable radix snapshots and scan byte prefixes in order |
+| [linalg](pkg/linalg) | Solve dense systems with LU or Cholesky and fit least squares with pivoted QR |
 | [normalize](pkg/normalize) | Normalize and check Unicode 18.0.0 text in NFC, NFD, NFKC and NFKD |
 | [suffixarray](pkg/suffixarray) | Search a fixed byte corpus and compare suffix prefixes |
 | [disjoint_set](pkg/disjoint_set) | Union–find and Kruskal minimum spanning forests |
