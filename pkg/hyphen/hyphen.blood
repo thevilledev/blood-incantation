@@ -1,5 +1,8 @@
 namespace incantation.hyphen
 
+
+// Outside the Unicode scalar range so a literal period cannot anchor a match.
+priv const EDGE: u64 = 0x110000
 priv struct Node {
     priv edges: Map<u64, u64>
     priv weights: Vec<u8>
@@ -57,7 +60,7 @@ priv fn compile(input: str, exception: bool) -> Vec<Node> fails { std.Malformed 
                 } else {
                     fail std.Malformed { at }
                 }
-                letters.push(c)
+                letters.push(if c == '.' { EDGE } else { c })
                 weights.push(0)
                 marked = false
             }
@@ -105,7 +108,7 @@ priv fn exact(nodes: Vec<Node>, letters: [u64]) -> u64 {
 /// Liang's odd maxima, in increasing UTF-8 byte order. Both minima count
 /// original scalars. Unicode simple lowercase preserves scalar indices.
 pub fn Dictionary.points(d: Dictionary, word: str) -> Vec<u64> {
-    let letters: Vec<u64> = ['.']
+    let letters: Vec<u64> = [EDGE]
     let offsets: Vec<u64> = []
     let at: u64 = 0
     while at < word.len() {
@@ -117,7 +120,7 @@ pub fn Dictionary.points(d: Dictionary, word: str) -> Vec<u64> {
     let n = offsets.len()
     if n < 2 || n < d.left || n - d.left < d.right { return [] }
     let state = exact(d.exceptions, letters.view_of()[1..letters.len()])
-    letters.push('.')
+    letters.push(EDGE)
     let scores: Vec<u8> = Vec.filled(letters.len(), 0)
     scores.push(0)
     if !d.exceptions[state].weights.is_empty() {

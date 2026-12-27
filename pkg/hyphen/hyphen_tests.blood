@@ -32,6 +32,8 @@ test "anchors, outer digits and duplicate matches" {
     let d = Dictionary.new(".a1 3b. x1 x4 5x", "", 0, 0)?
     assert d.points("acb") == [1u64, 2]
     assert d.points("cabc").is_empty()
+    assert d.points("c.ac").is_empty()
+    assert d.points("cb.c").is_empty()
     assert d.points("cxc") == [1u64]
     assert d.points("a").is_empty()
     assert d.points("").is_empty()
