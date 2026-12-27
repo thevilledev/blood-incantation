@@ -23,6 +23,7 @@ Package {
         Dep { name: "incantation.iradix" },
         Dep { name: "incantation.kdtree" },
         Dep { name: "incantation.lexicon" },
+        Dep { name: "incantation.language" },
         Dep { name: "incantation.linalg" },
         Dep { name: "incantation.linebreak" },
         Dep { name: "incantation.matching" },
