@@ -1,0 +1,69 @@
+namespace bench
+
+// Dyadic fractions give both indexes exactly the same coordinates.
+priv fn kd_points(n: u64, dim: u64) -> Vec<f64> fails { std.Overflow } {
+    let size = n.checked_mul(dim)?
+    let data: Vec<f64> = Vec.with_capacity(size)
+    for i: u64 in 0..size {
+        data.push((std.hash.mix64(i) % 65536).to_f64() / 65536.0)
+    }
+    data
+}
+
+priv fn kd_vector(row: [f64]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for x in row { out.push(x.to_f32()) }
+    out
+}
+
+priv fn kd_compare(dim: u64) needs { std.sys.Stdio } fails { std.sys.IoError, std.Overflow } {
+    let points = kd_points(5100, dim)?
+    let .Some(tree) = incantation.kdtree.Tree.build(points.view_of()[0..5000 * dim], dim)
+        else { fail std.Overflow {} }
+    let .Some(index) = incantation.hnsw.Index.new(dim, 6, 12, 42) else { fail std.Overflow {} }
+    for i: u64 in 0..5000 {
+        let vector = kd_vector(points.view_of()[i * dim..(i + 1) * dim])
+        let added = index.insert(vector)
+        assert added == .Some(i)
+    }
+    let kd: u64 = 0
+    let flat: u64 = 0
+    for i: u64 in 5000..5100 {
+        let query = points.view_of()[i * dim..(i + 1) * dim]
+        let vector = kd_vector(query)
+        let start = std.perf.now_ns()
+        let .Some(hits) = tree.nearest(query, 10) else { fail std.Overflow {} }
+        kd += std.perf.now_ns() - start
+        let scan = std.perf.now_ns()
+        let .Some(exact) = index.exact(vector, 10) else { fail std.Overflow {} }
+        flat += std.perf.now_ns() - scan
+        assert hits.len() == 10
+        for j: u64 in 0..10 {
+            assert hits[j].id == exact[j].id && hits[j].distance == exact[j].distance
+        }
+    }
+    report("kdtree n=5000 dim=$dim k=10 nearest_ns=${kd / 100} hnsw_exact_ns=${flat / 100}")?
+}
+
+priv fn run_kdtree() needs { std.sys.Stdio } fails { std.sys.IoError, std.Overflow } {
+    let points = kd_points(100100, 3)?
+    let start = std.perf.now_ns()
+    let .Some(tree) = incantation.kdtree.Tree.build(points.view_of()[0..300000], 3)
+        else { fail std.Overflow {} }
+    let build = std.perf.now_ns() - start
+    let before = std.perf.now_ns()
+    for i: u64 in 100000..100100 {
+        let .Some(hits) = tree.nearest(points.view_of()[i * 3..(i + 1) * 3], 10)
+            else { fail std.Overflow {} }
+        assert hits.len() == 10
+    }
+    let nearest = (std.perf.now_ns() - before) / 100
+    let cluster = std.perf.now_ns()
+    let .Some(labels) = incantation.kdtree.dbscan(tree, 0.02, 5) else { fail std.Overflow {} }
+    let elapsed = std.perf.now_ns() - cluster
+    assert labels.len() == 100000
+    report("kdtree n=100000 dim=3 k=10 build_ns=$build nearest_ns=$nearest dbscan_ns=$elapsed")?
+    kd_compare(2)?
+    kd_compare(8)?
+    kd_compare(16)?
+}
