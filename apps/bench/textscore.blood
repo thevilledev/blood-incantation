@@ -1,0 +1,24 @@
+namespace bench
+
+priv fn run_textscore() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let pairs: u64 = 10000
+    let h = "a small cat sat on the mat while the brown dog ran down the road to the old red house"
+    let r = "a small cat lay on the mat while the brown dog ran along the road to the old red house"
+    let hypotheses = Vec.filled(pairs, h.split(" "))
+    let references = Vec.filled<Vec<Vec<str>>>(pairs, [r.split(" ")])
+    assert hypotheses[0].len() == 20 && references[0][0].len() == 20
+    let texts = Vec.filled(pairs, h)
+    let targets = Vec.filled(pairs, r)
+    let start = std.perf.now_ns()
+    let bleu = incantation.textscore.bleu(hypotheses, references) ?? -1.0
+    let chrf = incantation.textscore.chrf(texts, targets) ?? -1.0
+    let total: f64 = 0.0
+    for i in 0..pairs {
+        total += incantation.textscore.rouge_n(hypotheses[i], references[i][0], 2).f1
+        total += incantation.textscore.rouge_l(hypotheses[i], references[i][0]).f1
+        total += incantation.textscore.error_rate(hypotheses[i], references[i][0]) ?? -1.0
+    }
+    let elapsed = std.perf.now_ns() - start
+    assert bleu > 0.0 && chrf > 0.0 && total > pairs.to_f64()
+    report("textscore pairs=$pairs tokens=20 ns=$elapsed bleu=$bleu chrf=$chrf checksum=$total")?
+}
