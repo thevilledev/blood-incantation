@@ -1,0 +1,98 @@
+namespace incantation.graph
+
+pub struct Blocks {
+    pub bridges: Vec<(u64, u64)>
+    pub cut_vertices: Vec<u64>
+    pub components: Vec<Vec<u64>>
+}
+
+@derive(Copy)
+priv struct BlockFrame {
+    priv vertex: u64
+    priv next: u64 = 0
+    priv skipped_parent: bool = false
+}
+
+// Pending vertices follow discovery order. A completed child subtree
+// occupies a suffix after removing any blocks nested inside it.
+priv fn close_block(mut pending: Vec<u64>, parent: u64, child: u64) -> Vec<u64> {
+    let vertices: Vec<u64> = [parent]
+    while pending.try_pop() is .Some(v) {
+        vertices.push(v)
+        if v == child { break }
+    }
+    vertices.sort()
+    vertices
+}
+
+/// Vertex-biconnected blocks of an undirected multigraph in lexicographic
+/// order. Bridges form two-vertex blocks. Loops and isolates contribute none.
+pub fn biconnected<N, E>(g: graph.CsrUnGraph<N, E>) -> Blocks fails { graph.Error } {
+    let n = g.node_count()
+    let entry: Vec<u64> = Vec.filled(n, n)
+    let low: Vec<u64> = Vec.filled(n, n)
+    let cut: Vec<bool> = Vec.filled(n, false)
+    let frames: Vec<BlockFrame> = []
+    let pending: Vec<u64> = []
+    let result = Blocks { bridges: [], cut_vertices: [], components: [] }
+    let time: u64 = 0
+    for root: u64 in 0..n {
+        if entry[root] != n { continue }
+        let children: u64 = 0
+        entry[root] = time
+        low[root] = time
+        time += 1
+        frames.push(BlockFrame { vertex: root })
+        while !frames.is_empty() {
+            let top = frames.len() - 1
+            let u = frames[top].vertex
+            let parent = if top == 0 { n } else { frames[top - 1].vertex }
+            let row = g.neighbor_ids_raw(node(u))?
+            let i = frames[top].next
+            if i < row.len() {
+                frames[top].next += 1
+                let v = row[i].to_u64()
+                if v == u { continue }
+                // Further copies of the tree edge are back edges.
+                if v == parent && !frames[top].skipped_parent {
+                    frames[top].skipped_parent = true
+                    continue
+                }
+                if entry[v] != n {
+                    low[u] = std.num.min(low[u], entry[v])
+                    continue
+                }
+                if u == root { children += 1 }
+                entry[v] = time
+                low[v] = time
+                time += 1
+                pending.push(v)
+                frames.push(BlockFrame { vertex: v })
+                continue
+            }
+
+            frames.truncate(top)
+            if u == root { break }
+            low[parent] = std.num.min(low[parent], low[u])
+            if low[u] >= entry[parent] {
+                if parent != root { cut[parent] = true }
+                result.components.push(close_block(mut pending, parent, u))
+                if low[u] > entry[parent] {
+                    result.bridges.push((std.num.min(parent, u), std.num.max(parent, u)))
+                }
+            }
+        }
+        cut[root] = children >= 2
+    }
+    for u: u64 in 0..n {
+        if cut[u] { result.cut_vertices.push(u) }
+    }
+    result.bridges.sort_by { a, b =>
+        if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) }
+    }
+    // Distinct blocks share at most one vertex, so two keys suffice.
+    result.components.sort_by { a, b =>
+        if a[0] == b[0] { a[1].cmp(b[1]) } else { a[0].cmp(b[0]) }
+    }
+    result
+}

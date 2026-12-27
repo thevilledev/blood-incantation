@@ -32,7 +32,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [suffixarray](pkg/suffixarray) | Search a fixed byte corpus and compare suffix prefixes |
 | [translit](pkg/translit) | Convert Unicode to ASCII with AnyAscii 0.3.3 and build byte-limited slugs. Results can be empty or collide. Never use for security checks or unique keys. |
 | [disjoint_set](pkg/disjoint_set) | Union–find and Kruskal minimum spanning forests |
-| [graph](pkg/graph) | Uniform and personalized PageRank, betweenness, all-pairs distances, minimum spanning forests, max flow and Leiden communities |
+| [graph](pkg/graph) | Uniform and personalized PageRank, betweenness, all-pairs distances, minimum spanning forests, max flow, Leiden communities, bridges, cut vertices and biconnected blocks |
 | [hash](pkg/hash) | Heap-free one-shot XXH3, streaming XXH3 and MurmurHash3. All variants are unsafe against chosen keys. |
 | [minhash](pkg/minhash) | Estimate Jaccard similarity and retrieve near-duplicate candidates |
 | [hnsw](pkg/hnsw) | Exact and approximate nearest neighbours for dense vectors |
