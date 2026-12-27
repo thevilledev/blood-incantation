@@ -40,9 +40,25 @@ priv fn run_heapsnapshot() needs { std.sys.Stdio } fails { std.sys.IoError, std.
     measure_retention("linked", incantation.heapsnapshot.Snapshot.parse(queue)?)?
 }
 
-priv fn measure_retention(shape: str, snapshot: incantation.heapsnapshot.Snapshot) needs { std.sys.Stdio } fails { std.sys.IoError, graph.Error, incantation.graph.Error } {
+priv fn measure_retention(shape: str, snapshot: incantation.heapsnapshot.Snapshot) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, graph.Error, incantation.graph.Error } {
     let start = std.perf.now_ns()
     let kept = incantation.heapsnapshot.retention(snapshot)?
     let elapsed = std.perf.now_ns() - start
     report("retention $shape nodes=${snapshot.len()} ns=$elapsed root=${kept.retained[0]}")?
+    if shape == "ring" { measure_growth(snapshot, kept)? }
+}
+
+priv fn measure_growth(snapshot: incantation.heapsnapshot.Snapshot, kept: incantation.heapsnapshot.Retention) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let before = incantation.heapsnapshot.Snapshot.parse(heap_fixture(50_000, false))?
+    let start = std.perf.now_ns()
+    let .Some(steps) = incantation.heapsnapshot.path(snapshot, snapshot.len() - 1) else {
+        fail std.Malformed { at: 0 }
+    }
+    let middle = std.perf.now_ns()
+    let .Some(rows) = incantation.heapsnapshot.compare(before, snapshot, kept) else {
+        fail std.Malformed { at: 0 }
+    }
+    let end = std.perf.now_ns()
+    report("path ring ns=${middle - start} steps=${steps.len()}")?
+    report("compare ring ns=${end - middle} added=${rows[0].added} retained=${rows[0].retained}")?
 }

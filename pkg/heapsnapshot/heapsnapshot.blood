@@ -1,6 +1,6 @@
 namespace incantation.heapsnapshot
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Hash)
 pub enum Kind {
     Hidden, Array, String, Object, Code, Closure, Regexp, Number, Native,
     Synthetic, Concatenated, Sliced, Symbol, Bigint, Shape, Other
@@ -51,7 +51,13 @@ pub fn Snapshot.node(s: Snapshot, at: u64) -> Option<Node> {
 /// Decode just the requested name, replacing unpaired UTF-16 surrogates.
 pub fn Snapshot.name(s: Snapshot, at: u64) -> Option<str> {
     if at >= s.len() { return .None }
-    let start = s.offsets[s.names[at]]
+    s.string_at(s.names[at])
+}
+
+/// Decode a string-table entry, for example a non-indexed edge label.
+pub fn Snapshot.string_at(s: Snapshot, index: u64) -> Option<str> {
+    if index >= s.offsets.len() { return .None }
+    let start = s.offsets[index]
     let reader = std.json.Pull.with_surrogates(s.strings.view_of()[start..], .Replace)
     .Some(reader.read_str() ?? "")
 }
@@ -62,11 +68,7 @@ pub fn Snapshot.edges(s: Snapshot, at: u64) -> Vec<Edge> {
     if at >= s.len() { return [] }
     let result: Vec<Edge> = Vec.with_capacity(s.first[at + 1] - s.first[at])
     for i in s.first[at]..s.first[at + 1] {
-        let r = s.refs[i]
-        result.push(Edge {
-            from: at, to: r.target.to_u64(), label: r.label,
-            indexed: r.relation == .Indexed, weak: r.relation == .Weak
-        })
+        result.push(as_edge(at, s.refs[i]))
     }
     result
 }
@@ -336,4 +338,213 @@ pub fn retention(s: Snapshot) -> Retention fails { graph.Error, incantation.grap
         if children[up] == 0 && up != 0 { leaves.push(up.to_u32()) }
     }
     Retention { dominator: move parent, retained: move sizes }
+}
+
+priv fn as_edge(from: u64, r: Reference) -> Edge {
+    Edge {
+        from, to: r.target.to_u64(), label: r.label,
+        indexed: r.relation == .Indexed, weak: r.relation == .Weak
+    }
+}
+
+@derive(Copy)
+pub struct Step {
+    pub from: u64
+    pub edge: Edge
+}
+
+/// Shortest retaining path from root 0 to a node index. Within a BFS
+/// layer prefer the predecessor with the lowest V8 ID, then file order.
+pub fn path(s: Snapshot, to: u64) -> Option<Vec<Step>> {
+    if to >= s.len() { return .None }
+    let queue: Vec<u64> = [0]
+    let distance: Vec<u64> = Vec.filled(s.len(), s.len())
+    let parent: Vec<u64> = Vec.filled(s.len(), 0)
+    let via: Vec<u64> = Vec.filled(s.len(), 0)
+    distance[0] = 0
+    let head: u64 = 0
+    while head < queue.len() {
+        let u = queue[head]
+        if distance[u] >= distance[to] { break }
+        head += 1
+        for i in s.first[u]..s.first[u + 1] {
+            let r = s.refs[i]
+            if !retaining(u, r) { continue }
+            let v = r.target.to_u64()
+            if distance[v] == s.len() {
+                distance[v] = distance[u] + 1
+                queue.push(v)
+            } else if distance[v] != distance[u] + 1 || s.nodes[parent[v]].id <= s.nodes[u].id {
+                continue
+            }
+            parent[v] = u
+            via[v] = i
+        }
+    }
+    if distance[to] == s.len() { return .None }
+    let steps: Vec<Step> = []
+    let v = to
+    while v != 0 {
+        let from = parent[v]
+        steps.push(Step { from, edge: as_edge(from, s.refs[via[v]]) })
+        v = from
+    }
+    steps.reverse()
+    .Some(move steps)
+}
+
+pub struct Growth {
+    pub name: str
+    pub kind: Kind
+    pub added: u64
+    pub removed: u64
+    pub self_growth: i64
+    pub retained: u64
+}
+
+@derive(Eq, Hash)
+priv struct Group {
+    priv kind: Kind
+    priv name: str
+}
+
+priv struct Bucket {
+    priv row: Growth
+    priv lowest: u64
+    priv gained: u64
+    priv lost: u64
+}
+
+priv struct Changes {
+    priv groups: Map<Group, u64>
+    priv buckets: Vec<Bucket>
+}
+
+priv fn record(mut changes: Changes, s: Snapshot, i: u64, added: bool) -> u64 fails { std.Overflow } {
+    let node = s.nodes[i]
+    let name = if node.kind == .String { "(string)" } else { s.name(i) ?? "" }
+    let key = Group { kind: node.kind, name: move name }
+    let g = changes.groups.lookup(key) ?? changes.buckets.len()
+    if g == changes.buckets.len() {
+        let row = Growth {
+            kind: node.kind, name: key.name.clone(), added: 0, removed: 0,
+            self_growth: 0, retained: 0
+        }
+        changes.buckets.push(Bucket { row: move row, lowest: node.id, gained: 0, lost: 0 })
+        changes.groups.insert(move key, g)
+    }
+    changes.buckets[g].lowest = std.num.min(changes.buckets[g].lowest, node.id)
+    if added {
+        changes.buckets[g].row.added += 1
+        changes.buckets[g].gained = changes.buckets[g].gained.checked_add(node.self_size)?
+    } else {
+        changes.buckets[g].row.removed += 1
+        changes.buckets[g].lost = changes.buckets[g].lost.checked_add(node.self_size)?
+    }
+    g
+}
+
+// Walk the dominator forest with enter/leave events. Each group contributes
+// only at its outermost occurrences on the current branch.
+priv fn totals(kept: Retention, group: Vec<u64>, mut buckets: Vec<Bucket>) -> bool {
+    let n = group.len()
+    let first: Vec<u64> = Vec.filled(n, n)
+    let next: Vec<u64> = Vec.filled(n, n)
+    let stack: Vec<(u64, bool)> = []
+    for i in 0..n {
+        if kept.dominator[i] is .Some(up) {
+            if up >= n { return false }
+            next[i] = first[up]
+            first[up] = i
+        } else {
+            stack.push((i, false))
+        }
+    }
+    let seen: u64 = 0
+    let active: Vec<u64> = Vec.filled(buckets.len(), 0)
+    while stack.try_pop() is .Some(event) {
+        let i = event.0
+        let g = group[i]
+        if event.1 {
+            active[g] -= 1
+            continue
+        }
+        seen += 1
+        if g != n {
+            if active[g] == 0 {
+                buckets[g].row.retained = buckets[g].row.retained.checked_add(kept.retained[i]) catch {
+                    std.Overflow {} => { return false }
+                }
+            }
+            active[g] += 1
+            stack.push((i, true))
+        }
+        let child = first[i]
+        while child != n {
+            stack.push((child, false))
+            child = next[child]
+        }
+    }
+    seen == n
+}
+
+priv fn difference(gain: u64, loss: u64) -> Option<i64> {
+    if gain >= loss {
+        if gain - loss > std.i64.MAX.to_u64() { return .None }
+        return .Some((gain - loss).to_i64())
+    }
+    let magnitude = loss - gain
+    if magnitude == std.i64.MAX.to_u64() + 1 { return .Some(std.i64.MIN) }
+    if magnitude > std.i64.MAX.to_u64() { return .None }
+    .Some(-magnitude.to_i64())
+}
+
+/// Group new and removed IDs in snapshots from one isolate. Pass retention(after).
+/// None indicates insufficient ID overlap, inconsistent inputs or overflow.
+pub fn compare(before: Snapshot, after: Snapshot, kept: Retention) -> Option<Vec<Growth>> {
+    let n = after.len()
+    let smaller = std.num.min(n, before.len())
+    if smaller == 0 || kept.dominator.len() != n || kept.retained.len() != n { return .None }
+    let old: Set<u64> = Set.new()
+    for node in before.nodes {
+        if !old.insert(node.id) { return .None }
+    }
+    let current: Set<u64> = Set.new()
+    let shared: u64 = 0
+    for node in after.nodes {
+        if !current.insert(node.id) { return .None }
+        if old.contains(node.id) { shared += 1 }
+    }
+    if shared * 10 < smaller { return .None }
+    let changes = Changes { groups: Map.new(), buckets: [] }
+    let group: Vec<u64> = Vec.filled(n, n)
+    for i in 0..n {
+        if !old.contains(after.nodes[i].id) {
+            group[i] = record(mut changes, after, i, true) catch { std.Overflow {} => { return .None } }
+        }
+    }
+    for i in 0..before.len() {
+        if !current.contains(before.nodes[i].id) {
+            let _ = record(mut changes, before, i, false) catch { std.Overflow {} => { return .None } }
+        }
+    }
+    if !totals(kept, group, mut changes.buckets) { return .None }
+    for bucket in mut changes.buckets {
+        let .Some(delta) = difference(bucket.gained, bucket.lost) else { return .None }
+        bucket.row.self_growth = delta
+    }
+    changes.buckets.sort_by { a, b =>
+        if a.row.retained != b.row.retained {
+            b.row.retained.cmp(a.row.retained)
+        } else if a.row.added != b.row.added {
+            b.row.added.cmp(a.row.added)
+        } else if a.row.name != b.row.name {
+            a.row.name.cmp(b.row.name)
+        } else {
+            a.lowest.cmp(b.lowest)
+        }
+    }
+    let result: Vec<Growth> = []
+    for bucket in move changes.buckets { result.push(move bucket.row) }
+    .Some(move result)
 }
