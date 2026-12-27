@@ -23,4 +23,5 @@
 - Add a packed Hilbert R-tree for closed rectangle intersections and nearest boxes.
 - Add weighted choice, sampling without replacement, reservoirs and four probability distributions.
 - Add default Unicode 18 word and sentence segmentation with UAX #29 conformance checks.
+- Add running summaries, distribution functions, Welch and two-sample KS tests and correlations.
 - Add Snowball 3.2.1 English stemming for lowercase words.
