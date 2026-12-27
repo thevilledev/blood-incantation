@@ -73,7 +73,37 @@ priv fn Codec.row(c: Codec, nodes: [u64], weights: [u8], r: u64) -> Vec<u8> {
 }
 
 priv fn accumulate(mut dst: Vec<u8>, src: [u8], table: [u8]) {
-    for i: u64 in 0..src.len() { dst[i] ^= table[src[i].to_u64()] }
+    let n = src.len()
+    let out = dst.items.slice_mut(0, n)
+    let i: u64 = 0
+    if n >= 32 {
+        // GF(256) multiplication distributes over XOR. Duplicate both
+        // nibble tables because swizzle indexes each 16-byte half locally.
+        let lo: [u8; 32] = [0u8; 32]
+        let hi: [u8; 32] = [0u8; 32]
+        for j: u64 in 0..16 {
+            lo[j] = table[j]
+            lo[j + 16] = table[j]
+            hi[j] = table[j << 4]
+            hi[j + 16] = table[j << 4]
+        }
+        let low = std.simd.u8x32.from_array(lo)
+        let high = std.simd.u8x32.from_array(hi)
+        let mask = std.simd.u8x32.splat(15)
+        let four = std.simd.u8x32.splat(4)
+        while n - i >= 32 {
+            let x = std.simd.u8x32.load(src, i)
+            let y = std.simd.u8x32.load(out, i)
+            let a = std.simd.u8x32.swizzle(low, x & mask)
+            let b = std.simd.u8x32.swizzle(high, x >> four)
+            std.simd.u8x32.store(y ^ a ^ b, mut out, i)
+            i += 32
+        }
+    }
+    while i < n {
+        out[i] ^= table[src[i].to_u64()]
+        i += 1
+    }
 }
 
 priv fn Codec.combine(c: Codec, data: [Vec<u8>], row: [u8]) -> Vec<u8> {
