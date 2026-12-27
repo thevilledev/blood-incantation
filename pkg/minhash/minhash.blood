@@ -14,16 +14,47 @@ pub fn Signature.new(size: u64, seed: u64) -> Option<Signature> {
 
 pub fn Signature.add(mut s: Signature, token: u64) {
     s.empty = false
+    // Mix seed and token separately so adjacent seeds don't reuse shifted rows.
+    // An odd Weyl increment and a bijective finalizer permute u64 tokens per row.
+    let state = std.hash.mix64(token).wrapping_add(std.hash.mix64(s.seed))
     for i: u64 in 0..s.minima.len() {
-        let salt = std.hash.mix64(s.seed.wrapping_add(i))
-        let value = std.hash.mix64(token ^ salt)
+        state = state.wrapping_add(11400714819323198485)
+        let value = std.hash.mix64(state)
         if value < s.minima[i] { s.minima[i] = value }
     }
 }
 
+priv fn compatible(a: Signature, b: Signature) -> bool {
+    a.seed == b.seed && a.minima.len() == b.minima.len()
+}
+
+priv fn merge_minima(mut a: Signature, b: Signature) {
+    if b.empty { return }
+    a.empty = false
+    for i: u64 in 0..a.minima.len() {
+        if b.minima[i] < a.minima[i] { a.minima[i] = b.minima[i] }
+    }
+}
+
+/// Merge in place in linear time and constant extra space.
+/// A seed or size mismatch returns false without modifying the receiver.
+pub fn Signature.merge(mut a: Signature, b: Signature) -> bool {
+    if !compatible(a, b) { return false }
+    merge_minima(mut a, b)
+    true
+}
+
+/// Return an independent union, or None for different seeds or sizes.
+pub fn Signature.union(a: Signature, b: Signature) -> Option<Signature> {
+    if !compatible(a, b) { return .None }
+    let result = Signature { seed: a.seed, minima: a.minima.clone(), empty: a.empty }
+    merge_minima(mut result, b)
+    .Some(move result)
+}
+
 /// Estimate Jaccard similarity. Two empty sets are identical.
 pub fn Signature.similarity(a: Signature, b: Signature) -> Option<f64> {
-    if a.seed != b.seed || a.minima.len() != b.minima.len() { return .None }
+    if !compatible(a, b) { return .None }
     if a.empty && b.empty { return .Some(1.0) }
     if a.empty || b.empty { return .Some(0.0) }
     let same: u64 = 0
@@ -40,11 +71,15 @@ pub struct Lsh {
     priv buckets: Map<u64, u64>
     priv lists: Vec<Vec<u64>>
     priv ids: Map<u64, bool>
+    priv empty_ids: Vec<u64>
 }
 
+/// Split a signature into size / rows bands of equal length.
+/// At Jaccard similarity J the approximate candidate probability is
+/// 1 - (1 - J^rows)^(size / rows). More rows per band favor precision.
 pub fn Lsh.new(size: u64, rows: u64, seed: u64) -> Option<Lsh> {
     if rows == 0 || size == 0 || size % rows != 0 { return .None }
-    .Some(Lsh { seed, size, rows, buckets: Map.new(), lists: [], ids: Map.new() })
+    .Some(Lsh { seed, size, rows, buckets: Map.new(), lists: [], ids: Map.new(), empty_ids: [] })
 }
 
 priv fn bucket(s: Signature, start: u64, rows: u64) -> u64 {
@@ -59,6 +94,11 @@ priv fn bucket(s: Signature, start: u64, rows: u64) -> u64 {
 pub fn Lsh.insert(mut index: Lsh, id: u64, s: Signature) -> bool {
     if index.seed != s.seed || index.size != s.minima.len() || index.ids.contains(id) { return false }
     index.ids.insert(id, true)
+    // MAX is also a valid non-empty minimum. Store empty IDs once across bands.
+    if s.empty {
+        index.empty_ids.push(id)
+        return true
+    }
     let start: u64 = 0
     while start < index.size {
         let key = bucket(s, start, index.rows)
@@ -76,6 +116,7 @@ pub fn Lsh.insert(mut index: Lsh, id: u64, s: Signature) -> bool {
 /// Return unique candidates sharing a band. Verify similarity before accepting a match.
 pub fn Lsh.candidates(index: Lsh, s: Signature) -> Option<Vec<u64>> {
     if index.seed != s.seed || index.size != s.minima.len() { return .None }
+    if s.empty { return .Some(index.empty_ids.clone()) }
     let seen: Map<u64, bool> = Map.new()
     let out: Vec<u64> = []
     let start: u64 = 0

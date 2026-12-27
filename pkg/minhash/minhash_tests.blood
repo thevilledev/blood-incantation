@@ -23,3 +23,88 @@ test "seeded Jaccard estimates and band collisions" {
     assert index.candidates(c) is .None
     assert Lsh.new(7, 3, 0) is .None
 }
+
+test "union and in-place merge match sketching overlapping sets" {
+    let .Some(a) = Signature.new(128, 0) else { assert false; return }
+    let .Some(b) = Signature.new(128, 0) else { assert false; return }
+    let .Some(expected) = Signature.new(128, 0) else { assert false; return }
+    let .Some(short) = Signature.new(64, 0) else { assert false; return }
+    let .Some(other) = Signature.new(128, 1) else { assert false; return }
+    assert Signature.new(0, 0) is .None
+    assert a.merge(b)
+    for i: u64 in 0..90 {
+        if i < 60 { a.add(i) }
+        if i >= 30 { b.add(i) }
+        expected.add(i)
+    }
+    let .Some(combined) = a.union(b) else { assert false; return }
+    assert (combined.similarity(expected) ?? 0.0) == 1.0
+    assert (a.similarity(b) ?? 1.0) < 0.5
+    assert a.merge(b)
+    assert a.merge(b)
+    short.add(std.u64.MAX)
+    other.add(std.u64.MAX)
+    assert !a.merge(short) && !a.merge(other)
+    assert a.union(short) is .None && a.union(other) is .None
+    assert (a.similarity(expected) ?? 0.0) == 1.0
+}
+
+test "empty signatures and duplicate IDs across bands" {
+    let .Some(empty) = Signature.new(8, 42) else { assert false; return }
+    let .Some(single) = Signature.new(8, 42) else { assert false; return }
+    let .Some(index) = Lsh.new(8, 1, 42) else { assert false; return }
+    single.add(std.u64.MAX)
+    assert single.merge(empty)
+    assert (empty.similarity(single) ?? 1.0) == 0.0
+    assert index.insert(0, empty)
+    assert !index.insert(0, single)
+    assert index.insert(1, single) && index.insert(2, single)
+    let .Some(ids) = index.candidates(empty) else { assert false; return }
+    assert ids.len() == 1 && ids[0] == 0
+    assert empty.merge(single)
+    let .Some(matches) = index.candidates(empty) else { assert false; return }
+    assert matches.len() == 2 && matches.contains(1) && matches.contains(2)
+    assert Lsh.new(8, 0, 42) is .None
+    assert Lsh.new(0, 1, 42) is .None
+}
+
+test "adjacent seeds do not shift the same row sequence" {
+    let .Some(a) = Signature.new(128, 0) else { assert false; return }
+    let .Some(b) = Signature.new(128, 1) else { assert false; return }
+    a.add(7)
+    b.add(7)
+    for i: u64 in 0..127 {
+        assert a.minima[i + 1] != b.minima[i]
+    }
+}
+
+test "seeded Jaccard error and LSH recall at 0.6 similarity" {
+    // Each shift d gives intersection 100-d and union 100+d.
+    let shifts: Vec<u64> = [10, 20, 25, 50, 65, 100]
+    let absolute_error = 0.0
+    let signed_error = 0.0
+    let hits: u64 = 0
+    let false_positives: u64 = 0
+    for seed: u64 in 1..65 {
+        let .Some(base) = Signature.new(128, seed) else { assert false; return }
+        let .Some(index) = Lsh.new(128, 4, seed) else { assert false; return }
+        for i: u64 in 0..100 { base.add(seed * 1000 + i) }
+        assert index.insert(1, base)
+        for shift in shifts {
+            let .Some(query) = Signature.new(128, seed) else { assert false; return }
+            for i: u64 in 0..100 { query.add(seed * 1000 + shift + i) }
+            let exact = (100 - shift).to_f64() / (100 + shift).to_f64()
+            let .Some(estimate) = base.similarity(query) else { assert false; return }
+            let error = estimate - exact
+            signed_error += error
+            if error < 0.0 { absolute_error -= error } else { absolute_error += error }
+            let .Some(ids) = index.candidates(query) else { assert false; return }
+            if exact >= 0.6 { hits += ids.len() } else { false_positives += ids.len() }
+        }
+    }
+    assert absolute_error / 384.0 < 0.04
+    assert signed_error / 384.0 > -0.01 && signed_error / 384.0 < 0.01
+    // 32 bands of 4 rows give candidate probability 1 - (1 - J^4)^32.
+    assert hits >= 182 && hits <= 192
+    assert false_positives <= 38
+}
