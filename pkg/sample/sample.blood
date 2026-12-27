@@ -33,7 +33,7 @@ pub fn gamma(mut rng: std.rand.Rng, shape: f64, scale: f64) -> Option<f64> {
         let draw = if shape < 1.0 {
             (d.ln() + v.ln() + scale.ln() + (1.0 - trial.unit()).ln() / shape).exp()
         } else {
-            d * scale * v
+            d * v * scale
         }
         if !draw.is_finite() { return .None }
         rng = move trial

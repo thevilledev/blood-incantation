@@ -178,3 +178,21 @@ test "uniform first position around the Floyd switch" {
     }
     assert rng != std.rand.seeded(83)
 }
+
+test "gamma scales the completed unit draw even near floating point limits" {
+    for seed: u64 in 0..32 {
+        let rng = std.rand.seeded(seed)
+        let unit = gamma(mut rng, 2.0, 1.0) ?? -1.0
+        assert unit >= 0.0
+        let scales: Vec<f64> = [1.2e308, 1e-320]
+        for scale in scales {
+            let scaled = std.rand.seeded(seed)
+            let expected = unit * scale
+            if expected.is_finite() {
+                assert (gamma(mut scaled, 2.0, scale) ?? -1.0) == expected
+            } else {
+                assert gamma(mut scaled, 2.0, scale) is .None
+            }
+        }
+    }
+}
