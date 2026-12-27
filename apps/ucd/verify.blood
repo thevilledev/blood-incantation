@@ -1,0 +1,52 @@
+namespace ucd
+
+priv fn decode(column: str) -> str {
+    let result = ""
+    for token in column.trim().split(" ") {
+        result.push_scalar(scalar(token).to_u32())
+    }
+    result
+}
+
+priv fn check(input: str, form: incantation.normalize.Form, expected: str) {
+    assert incantation.normalize.normalize(input, form) == expected
+    assert incantation.normalize.is_normalized(input, form) == (input == expected)
+}
+
+priv fn verify(tests: str) -> str {
+    let listed = Vec.filled<bool>(0x110000, false)
+    let part_one = false
+    let rows: u64 = 0
+    for line in tests.lines() {
+        if line.starts_with("@") {
+            part_one = line.starts_with("@Part1 ")
+            continue
+        }
+        if line.is_empty() || line.starts_with("#") { continue }
+        let fields = line.split(";")
+        if part_one { listed[scalar(fields[0])] = true }
+        let columns: Vec<str> = []
+        for i: u64 in 0..5 { columns.push(decode(fields[i])) }
+        // All five columns are inputs, including each expected fixed point.
+        for i: u64 in 0..5 {
+            let canonical: u64 = if i < 3 { 1 } else { 3 }
+            check(columns[i], .Nfc, columns[canonical])
+            check(columns[i], .Nfd, columns[canonical + 1])
+            check(columns[i], .Nfkc, columns[3])
+            check(columns[i], .Nfkd, columns[4])
+        }
+        rows += 1
+    }
+    let count: u64 = 0
+    for cp in 0..listed.len() {
+        if listed[cp] || (cp >= 0xd800 && cp < 0xe000) { continue }
+        let s = ""
+        s.push_scalar(cp.to_u32())
+        check(s, .Nfc, s)
+        check(s, .Nfd, s)
+        check(s, .Nfkc, s)
+        check(s, .Nfkd, s)
+        count += 1
+    }
+    "Verified $rows rows and $count scalars outside Part 1.\n"
+}

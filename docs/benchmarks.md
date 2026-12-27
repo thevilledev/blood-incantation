@@ -10,6 +10,7 @@ Run each suite in a separate process for memory measurements. The default
 | `./bench aho` | 10, 1,000 and 10,000 keys. Each scan reads 1 MiB. The miss case compares two full scans with Blood regex. The dense case counts all 131,072 hits. Peak RSS includes both engines and inputs. |
 | `./bench suffix` | Build a suffix array over 128 KiB, then count all overlapping hits for 1,000 eight-byte queries using the index and a direct byte search. |
 | `./bench minhash` | 1,010 sets with known intersection sizes. Report mean absolute Jaccard error, recall and false positives for 16 bands of 8 rows at a 0.7 threshold. |
+| `./bench normalize` | Convert 1 MiB each of ASCII, accented NFC and NFD to NFC. Five isolated runs on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17) gave medians of 0.60 ms, 4.19 ms and 41.09 ms respectively. |
 | `./bench hnsw` | 5,000 vectors with 16 dimensions. Compare recall@10 and p95 latency against exhaustive search over 100 held-out queries. RSS growth per vector includes allocator overhead and appears when measurable. |
 | `./bench iradix` | Retain 100,000 snapshots of service routes and query each newly inserted key in its own version. Five isolated runs on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17) gave median build and lookup totals of 104.6 ms and 46.6 ms. Peak process RSS including input strings was 140 MB. |
 
