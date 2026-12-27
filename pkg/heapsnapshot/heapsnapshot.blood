@@ -1,0 +1,288 @@
+namespace incantation.heapsnapshot
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Hidden, Array, String, Object, Code, Closure, Regexp, Number, Native,
+    Synthetic, Concatenated, Sliced, Symbol, Bigint, Shape, Other
+}
+
+@derive(Copy)
+pub struct Node {
+    pub kind: Kind
+    pub id: u64
+    pub self_size: u64
+    pub detached: bool
+}
+
+@derive(Copy)
+pub struct Edge {
+    pub from: u64
+    pub to: u64
+    pub label: u64
+    pub indexed: bool
+    pub weak: bool
+}
+
+@derive(Copy, Eq)
+priv enum Relation { Named, Indexed, Weak, Shortcut }
+
+@derive(Copy)
+priv struct Reference {
+    priv label: u64
+    priv target: u32
+    priv relation: Relation
+}
+
+pub struct Snapshot {
+    priv nodes: Vec<Node>
+    priv names: Vec<u64>
+    priv first: Vec<u64>
+    priv refs: Vec<Reference>
+    priv strings: Vec<u8>
+    priv offsets: Vec<u64>
+}
+
+pub fn Snapshot.len(s: Snapshot) -> u64 { s.nodes.len() }
+
+pub fn Snapshot.node(s: Snapshot, at: u64) -> Option<Node> {
+    s.nodes.get_cloned(at)
+}
+
+/// Decode just the requested name, replacing unpaired UTF-16 surrogates.
+pub fn Snapshot.name(s: Snapshot, at: u64) -> Option<str> {
+    if at >= s.len() { return .None }
+    let start = s.offsets[s.names[at]]
+    let reader = std.json.Pull.with_surrogates(s.strings.view_of()[start..], .Replace)
+    .Some(reader.read_str() ?? "")
+}
+
+/// Outgoing edges in file order. An indexed label is a numeric key.
+/// Other labels are indices in the V8 string table.
+pub fn Snapshot.edges(s: Snapshot, at: u64) -> Vec<Edge> {
+    if at >= s.len() { return [] }
+    let result: Vec<Edge> = Vec.with_capacity(s.first[at + 1] - s.first[at])
+    for i in s.first[at]..s.first[at + 1] {
+        let r = s.refs[i]
+        result.push(Edge {
+            from: at, to: r.target.to_u64(), label: r.label,
+            indexed: r.relation == .Indexed, weak: r.relation == .Weak
+        })
+    }
+    result
+}
+
+/// Bytes reserved by the snapshot's backing buffers, excluding allocator overhead.
+pub fn Snapshot.storage_bytes(s: Snapshot) -> u64 {
+    s.nodes.cap() * std.mem.size_of<Node>() + s.refs.cap() * std.mem.size_of<Reference>()
+        + (s.names.cap() + s.first.cap() + s.offsets.cap()) * 8 + s.strings.cap()
+}
+
+priv fn node_kind(name: str) -> Kind {
+    match name {
+        "hidden" => .Hidden
+        "array" => .Array
+        "string" => .String
+        "object" => .Object
+        "code" => .Code
+        "closure" => .Closure
+        "regexp" => .Regexp
+        "number" => .Number
+        "native" => .Native
+        "synthetic" => .Synthetic
+        "concatenated string" => .Concatenated
+        "sliced string" => .Sliced
+        "symbol" => .Symbol
+        "bigint" => .Bigint
+        "object shape" => .Shape
+        _ => .Other
+    }
+}
+
+priv fn relation(name: str) -> Relation {
+    match name {
+        "element" | "hidden" => .Indexed
+        "weak" => .Weak
+        "shortcut" => .Shortcut
+        _ => .Named
+    }
+}
+
+@derive(Copy)
+priv struct Span {
+    priv start: u64
+    priv end: u64
+}
+
+// Pull validates JSON, including skipped sections. Record absolute ranges so
+// metadata and strings can appear in any order without copying the big arrays.
+priv fn sections(data: [u8]) -> Map<str, Span> fails { std.json.Bad, std.Malformed } {
+    let p = std.json.Pull.with_surrogates(data, .Replace)
+    p.enter_object()?
+    let fields: Map<str, Span> = Map.new()
+    let scratch = std.bytes.Bytes.new()
+    while p.next_field_key_bytes(mut scratch)? is .Some(key) {
+        let name = std.text.from_utf8_slice(key)?
+        let length = p.read_raw()?.len()
+        let end = p.offset()
+        if name is "snapshot" | "nodes" | "edges" | "strings" {
+            if fields.contains(name) { fail std.Malformed { at: end - length } }
+            fields.insert(move name, Span { start: end - length, end })
+        }
+    }
+    if !p.at_end() { fail std.Malformed { at: std.json.skip_ws(data, p.offset()) } }
+    fields
+}
+
+priv fn column(fields: Vec<str>, key: str, at: u64) -> u64 fails { std.Malformed } {
+    for i in 0..fields.len() {
+        if fields[i] == key { return i }
+    }
+    fail std.Malformed { at }
+}
+
+priv struct Layout {
+    priv nodes: Vec<str>
+    priv edges: Vec<str>
+    priv node_type: u64
+    priv edge_type: u64
+    priv kinds: Vec<Kind>
+    priv relations: Vec<Relation>
+    priv node_count: Option<u64>
+    priv edge_count: Option<u64>
+}
+
+priv fn layout(bytes: [u8], at: u64) -> Layout fails { std.json.Bad, std.Malformed } {
+    let header = std.json.Cursor.new(bytes)
+    let meta = header.field("meta")?
+    let nodes = meta.field("node_fields")?.decode<Vec<str>>()?
+    let edges = meta.field("edge_fields")?.decode<Vec<str>>()?
+    let node_type = column(nodes, "type", at)?
+    let edge_type = column(edges, "type", at)?
+    let kinds: Vec<Kind> = []
+    for name in meta.field("node_types")?.index(node_type)?.decode<Vec<str>>()? {
+        kinds.push(node_kind(name))
+    }
+    let relations: Vec<Relation> = []
+    for name in meta.field("edge_types")?.index(edge_type)?.decode<Vec<str>>()? {
+        relations.push(relation(name))
+    }
+    Layout {
+        nodes: move nodes, edges: move edges, node_type, edge_type,
+        kinds: move kinds, relations: move relations,
+        node_count: header.opt_u64("node_count")?, edge_count: header.opt_u64("edge_count")?
+    }
+}
+
+// The enclosing JSON is already validated. Accept only flat unsigned integer
+// arrays here. Reuse one row even when the producer adds extra columns.
+priv fn row(data: [u8], mut at: u64, mut values: Vec<u64>) fails { std.Malformed } {
+    for slot in mut values {
+        if data[at] != '[' && data[at] != ',' { fail std.Malformed { at } }
+        at = std.json.skip_ws(data, at + 1)
+        if at >= data.len() || data[at] < '0' || data[at] > '9' { fail std.Malformed { at } }
+        let value: u64 = 0
+        while at < data.len() && data[at] >= '0' && data[at] <= '9' {
+            let digit = (data[at] - '0').to_u64()
+            value = value.checked_mul(10) catch {
+                std.Overflow {} => { fail std.Malformed { at } }
+            }
+            value = value.checked_add(digit) catch {
+                std.Overflow {} => { fail std.Malformed { at } }
+            }
+            at += 1
+        }
+        slot = value
+        at = std.json.skip_ws(data, at)
+        if at >= data.len() { fail std.Malformed { at } }
+    }
+}
+
+priv fn array_start(data: [u8], span: Span) -> u64 fails { std.Malformed } {
+    if data[span.start] != '[' { fail std.Malformed { at: span.start } }
+    if std.json.skip_ws(data, span.start + 1) == span.end - 1 { return span.end - 1 }
+    span.start
+}
+
+priv fn read_nodes(data: [u8], span: Span, m: Layout, mut s: Snapshot) fails { std.Malformed } {
+    let at = array_start(data, span)?
+    let id = column(m.nodes, "id", at)?
+    let name = column(m.nodes, "name", at)?
+    let size = column(m.nodes, "self_size", at)?
+    let count = column(m.nodes, "edge_count", at)?
+    let detached = column(m.nodes, "detachedness", at) ?? m.nodes.len()
+    let values: Vec<u64> = Vec.filled(m.nodes.len(), 0)
+    while at < span.end - 1 {
+        row(data, mut at, mut values)?
+        let t = values[m.node_type]
+        if t >= m.kinds.len() || values[name] >= s.offsets.len() || s.len() > std.u32.MAX.to_u64() {
+            fail std.Malformed { at }
+        }
+        let next = s.first[s.len()].checked_add(values[count]) catch {
+            std.Overflow {} => { fail std.Malformed { at } }
+        }
+        s.first.push(next)
+        s.names.push(values[name])
+        s.nodes.push(Node {
+            kind: m.kinds[t], id: values[id], self_size: values[size],
+            detached: detached < values.len() && values[detached] == 2
+        })
+    }
+    if at != span.end - 1 || s.len() != (m.node_count ?? s.len()) { fail std.Malformed { at } }
+}
+
+priv fn read_edges(data: [u8], span: Span, m: Layout, mut s: Snapshot) fails { std.Malformed } {
+    let at = array_start(data, span)?
+    let to = column(m.edges, "to_node", at)?
+    let label = column(m.edges, "name_or_index", at)?
+    let width = m.nodes.len()
+    let values: Vec<u64> = Vec.filled(m.edges.len(), 0)
+    while at < span.end - 1 {
+        row(data, mut at, mut values)?
+        let t = values[m.edge_type]
+        let target = values[to] / width
+        if t >= m.relations.len() || values[to] % width != 0 || target >= s.len() {
+            fail std.Malformed { at }
+        }
+        let kind = m.relations[t]
+        if kind != .Indexed && values[label] >= s.offsets.len() { fail std.Malformed { at } }
+        s.refs.push(Reference { target: target.to_u32(), label: values[label], relation: kind })
+    }
+    if at != span.end - 1 || s.refs.len() != s.first[s.len()] || s.refs.len() != (m.edge_count ?? s.refs.len()) {
+        fail std.Malformed { at }
+    }
+}
+
+/// Parse a V8 heap snapshot. The result owns the encoded string table and
+/// compact outgoing references, so callers can release the input immediately.
+pub fn Snapshot.parse(data: [u8]) -> Snapshot fails { std.Malformed } {
+    let fields = sections(data) catch { std.json.Bad { at, .. } => { fail std.Malformed { at } }, _ => ? }
+    let .Some(header) = fields.lookup("snapshot") else { fail std.Malformed { at: data.len() } }
+    let .Some(nodes) = fields.lookup("nodes") else { fail std.Malformed { at: data.len() } }
+    let .Some(edges) = fields.lookup("edges") else { fail std.Malformed { at: data.len() } }
+    let .Some(strings) = fields.lookup("strings") else { fail std.Malformed { at: data.len() } }
+    let m = layout(data[header.start..header.end], header.start) catch {
+        std.json.Bad { at, .. } => { fail std.Malformed { at: header.start + at } }
+        _ => ?
+    }
+    let at = array_start(data, strings)?
+    let offsets: Vec<u64> = []
+    while at < strings.end - 1 {
+        at = std.json.skip_ws(data, at + 1)
+        let .Some(span) = std.json.scan_string_span(data, at, .Replace) else { fail std.Malformed { at } }
+        offsets.push(at - strings.start)
+        at = std.json.skip_ws(data, span.end)
+    }
+    // Bound allocation hints by the input even if the header lies. Each
+    // column needs at least a digit and one delimiter.
+    let n = std.num.min(m.node_count ?? 0, (nodes.end - nodes.start) / m.nodes.len() / 2)
+    let e = std.num.min(m.edge_count ?? 0, (edges.end - edges.start) / m.edges.len() / 2)
+    let s = Snapshot {
+        nodes: Vec.with_capacity(n), names: Vec.with_capacity(n),
+        first: Vec.with_capacity(n + 1), refs: Vec.with_capacity(e),
+        strings: data[strings.start..strings.end].to_vec(), offsets: move offsets
+    }
+    s.first.push(0)
+    read_nodes(data, nodes, m, mut s)?
+    read_edges(data, edges, m, mut s)?
+    move s
+}
