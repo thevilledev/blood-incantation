@@ -26,6 +26,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [segment](pkg/segment) | Find Unicode 18 word and sentence boundaries and visit alphanumeric word spans |
 | [stats](pkg/stats) | Merge running summaries, evaluate distribution tails and normal quantiles, run Welch and KS tests and compute Pearson and Spearman correlations |
 | [stem](pkg/stem) | Stem lowercase English words with Snowball Porter2 3.2.1 |
+| [subword](pkg/subword) | Encode preprocessed text with WordPiece or Unigram and decode Unigram IDs |
 | [suffixarray](pkg/suffixarray) | Search a fixed byte corpus and compare suffix prefixes |
 | [disjoint_set](pkg/disjoint_set) | Union–find and Kruskal minimum spanning forests |
 | [graph](pkg/graph) | PageRank, betweenness, all-pairs distances, minimum spanning forests, max flow and Leiden communities |
