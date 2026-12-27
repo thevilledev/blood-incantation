@@ -1,0 +1,26 @@
+namespace bench
+
+priv fn run_erasure() needs { std.sys.Stdio } fails { std.sys.IoError, incantation.erasure.Error } {
+    let codec = incantation.erasure.Codec.new(10, 4)?
+    let size: u64 = 1_048_576
+    let data: Vec<Vec<u8>> = []
+    for i: u64 in 0..10 {
+        let shard: Vec<u8> = Vec.with_capacity(size)
+        for j: u64 in 0..size { shard.push((std.hash.mix64(i * size + j) & 255).to_u8()) }
+        data.push(move shard)
+    }
+    let start = std.perf.now_ns()
+    let parity = codec.encode(data)?
+    let encode_ns = std.perf.now_ns() - start
+    let slots: Vec<Option<Vec<u8>>> = []
+    for i: u64 in 0..10 {
+        if i < 4 { slots.push(.None) } else { slots.push(.Some(data[i].clone())) }
+    }
+    for shard in parity { slots.push(.Some(shard.clone())) }
+    let rebuild_start = std.perf.now_ns()
+    codec.reconstruct(mut slots)?
+    let rebuild_ns = std.perf.now_ns() - rebuild_start
+    for i: u64 in 0..4 { assert slots[i] is .Some(s) && s == data[i] }
+    let rate = 10 * size * 1000
+    report("erasure 10+4 shard_bytes=$size encode_MB/s=${rate / encode_ns} rebuild_MB/s=${rate / rebuild_ns}")?
+}
