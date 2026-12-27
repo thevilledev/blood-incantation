@@ -1,0 +1,32 @@
+namespace bench
+
+priv fn run_linalg() needs { std.sys.Stdio } fails { std.sys.IoError, incantation.linalg.Error, std.Overflow } {
+    let sizes: Vec<u64> = [64, 256]
+    for n in sizes {
+        let a = incantation.linalg.Matrix.identity(n)
+        for i: u64 in 0..n {
+            a.data[i * n + i] = n.to_f64()
+            for j: u64 in 0..i {
+                let value = (std.hash.mix64(i * n + j) % 1000).to_f64() / 1000.0 - 0.5
+                a.data[i * n + j] = value
+                a.data[j * n + i] = value
+            }
+        }
+        let b = incantation.linalg.Matrix.new(n, 1, Vec.filled(n, 1.0))?
+        let start = std.perf.now_ns()
+        let x = a.lu()?.solve(b)?
+        let middle = std.perf.now_ns()
+        let y = a.cholesky()?.solve(b)?
+        let end = std.perf.now_ns()
+        assert (x.data[0] - y.data[0]).abs() < 1e-12
+        report("linalg n=$n lu_ns=${middle - start} cholesky_ns=${end - middle}")?
+    }
+    let data: Vec<f64> = []
+    for i: u64 in 0..20000 { data.push((std.hash.mix64(i) % 1000).to_f64() / 1000.0) }
+    let tall = incantation.linalg.Matrix.new(1000, 20, move data)?
+    let start = std.perf.now_ns()
+    let qr = tall.qr()?
+    let elapsed = std.perf.now_ns() - start
+    assert qr.rank() == 20
+    report("linalg rows=1000 cols=20 qr_ns=$elapsed")?
+}
