@@ -4,73 +4,24 @@ priv fn report(message: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("$message\n")?
 }
 
-priv fn id(i: u64) -> graph.NodeId { graph.NodeId.from_u32(i.to_u32()) }
-
-priv fn sparse(n: u64) needs { std.sys.Stdio } fails { std.sys.IoError, graph.Error, incantation.graph.Error, std.Overflow } {
-    let edges: Vec<(graph.NodeId, graph.NodeId, u64)> = []
-    for i: u64 in 0..n {
-        edges.push((id(i), id((i + 1) % n), 1))
-        for j: u64 in 0..7 {
-            edges.push((id(i), id(std.hash.mix64(7 * i + j) % n), 2))
-        }
-    }
-    let g = graph.CsrDiGraph.from_weighted_edges(n, edges.view_of())?
-    let start = std.perf.now_ns()
-    let rank = incantation.graph.pagerank(g, 0.85, 1e-10, 100)?
-    let elapsed = std.perf.now_ns() - start
-    report("PageRank n=$n edges=${edges.len()} iterations=${rank.iterations} ns=$elapsed rank0=${rank.scores[0]}")?
-    let flow_start = std.perf.now_ns()
-    let cut = incantation.graph.max_flow(g, 0, n - 1)?
-    let flow_ns = std.perf.now_ns() - flow_start
-    report("Dinic n=$n ns=$flow_ns flow=${cut.value}")?
-    if n <= 1000 {
-        let central_start = std.perf.now_ns()
-        let central = incantation.graph.betweenness(g)?
-        let central_ns = std.perf.now_ns() - central_start
-        report("Brandes n=$n ns=$central_ns score0=${central[0]}")?
-    }
-}
-
-priv fn dense(n: u64) needs { std.sys.Stdio } fails { std.sys.IoError, graph.Error, incantation.graph.Error, std.Overflow, std.NotFound } {
-    let edges: Vec<(graph.NodeId, graph.NodeId, i64)> = []
-    for i: u64 in 0..n {
-        for j: u64 in 0..n {
-            if i != j { edges.push((id(i), id(j), (std.hash.mix64(i * n + j) % 1000).to_i64())) }
-        }
-    }
-    let g = graph.CsrDiGraph.from_weighted_edges(n, edges.view_of())?
-    let start = std.perf.now_ns()
-    let costs = incantation.graph.floyd_warshall(g)?
-    let elapsed = std.perf.now_ns() - start
-    let cost = costs.get(0, n - 1) ?? -1
-    report("Floyd-Warshall n=$n ns=$elapsed distance=$cost")?
-    let u = graph.CsrUnGraph.from_weighted_edges(n, edges.view_of())?
-    let mst_start = std.perf.now_ns()
-    let forest = incantation.graph.minimum_spanning_forest(u)?
-    let mst_ns = std.perf.now_ns() - mst_start
-    report("Kruskal edges=${edges.len()} ns=$mst_ns selected=${forest.len()}")?
-}
-
 @derive(Copy)
 priv struct UsageError {}
 
 pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { UsageError, std.sys.IoError, graph.Error, incantation.graph.Error, std.Overflow, std.NotFound } {
     let args = std.os.args()
     let suite = if args.len() == 0 { "all" } else { args[0] }
-    if args.len() > 1 || (suite != "all" && suite != "graph" && suite != "aho" && suite != "suffix" && suite != "minhash" && suite != "hnsw" && suite != "iradix") {
-        report("usage: bench [all|graph|aho|suffix|minhash|hnsw|iradix]")?
+    let suites: Vec<str> = ["all", "graph", "aho", "suffix", "minhash", "hnsw", "iradix"]
+    if args.len() > 1 || !suites.contains(suite) {
+        let usage = "usage: bench [${suites[0]}"
+        for i: u64 in 1..suites.len() {
+            usage.push("|")
+            usage.push(suites[i])
+        }
+        report("$usage]")?
         fail UsageError {}
     }
-    if suite == "all" || suite == "graph" {
-        sparse(500)?
-        sparse(100000)?
-        dense(256)?
-    }
-    if suite == "all" || suite == "aho" {
-        matching(10)?
-        matching(1000)?
-        matching(10000)?
-    }
+    if suite == "all" || suite == "graph" { run_graph()? }
+    if suite == "all" || suite == "aho" { run_aho()? }
     if suite == "all" || suite == "suffix" { suffix()? }
     if suite == "all" || suite == "minhash" { sketches()? }
     if suite == "all" || suite == "hnsw" { vectors()? }
