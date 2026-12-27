@@ -1,0 +1,7 @@
+.blood/
+.blood-db/
+target/
+*.o
+*.so
+*.a
+.DS_Store
