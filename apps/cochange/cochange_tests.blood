@@ -1,0 +1,77 @@
+namespace cochange
+
+test "staged check requires its flag and accepts repeated exclusions" {
+    assert parse([]).is_none()
+    assert parse(["check"]).is_none()
+    assert parse(["groups", "--exclude"]).is_none()
+    assert parse(["related"]).is_none()
+    assert parse(["score", "extra"]).is_none()
+    let opts = parse(["check", "--exclude", "lock", "--staged", "--exclude", "CHANGELOG.md"]) ?? Options { command: "" }
+    assert opts.paths.is_empty()
+    assert !eligible("lock", opts.excluded)
+    assert !eligible("sub/CHANGELOG.md", opts.excluded)
+    assert eligible("sub/clock", opts.excluded)
+}
+
+test "no history and unseen held-out pairs have no questions" {
+    let data = History { ids: Map.new() }
+    record(mut data, ["alone"])
+    record(mut data, Vec.filled(31, "file"))
+    assert data.changes.is_empty()
+    assert clusters(data, train(data, 0))?.is_empty()
+    record(mut data, ["a", "b"])
+    record(mut data, ["b", "c"])
+    assert evaluate(data, 1, train(data, 1))?.questions == 0
+    let groups = clusters(data, train(data, 0))?
+    assert groups.len() == 1 && groups[0].len() == 3
+}
+
+test "held-out changes cannot train their own predictions" {
+    let data = History { ids: Map.new() }
+    record(mut data, ["a", "c"])
+    record(mut data, ["a", "b"])
+    record(mut data, ["c", "d"])
+    let score = evaluate(data, 1, train(data, 1))?
+    assert score.questions == 2 && score.hits == 0 && score.baseline == 2
+    assert rate(2, 3) == "66.7%"
+}
+
+// Recount all training groups for each candidate and rank by counting
+// how many other files beat the target. All groups here have two paths.
+priv fn naive_hit(data: History, held: u64, seed: u64, target: u64, baseline: bool) -> bool {
+    let counts: Vec<u64> = Vec.filled(data.names.len(), 0)
+    for group in data.changes.view_of()[held..data.changes.len()] {
+        if baseline || group.contains(seed) {
+            for id in group { counts[id] += 1 }
+        }
+    }
+    if counts[target] == 0 { return false }
+    let ahead: u64 = 0
+    for id: u64 in 0..counts.len() {
+        if id == seed { continue }
+        if counts[id] > counts[target] || (counts[id] == counts[target] && id < target) { ahead += 1 }
+    }
+    ahead < 5
+}
+
+test "top five and busiest baseline match naive pair ranks across splits" {
+    let data = History { ids: Map.new() }
+    for i: u64 in 0..127 {
+        let a = i % 13
+        let b = (a + 1 + (i / 13) % 9) % 13
+        record(mut data, ["$a", "$b"])
+    }
+    for held: u64 in 1..25 {
+        let score = evaluate(data, held, train(data, held))?
+        let hits: u64 = 0
+        let baseline: u64 = 0
+        for group in data.changes.view_of()[0..held] {
+            for i: u64 in 0..2 {
+                if naive_hit(data, held, group[i], group[1 - i], false) { hits += 1 }
+                if naive_hit(data, held, group[i], group[1 - i], true) { baseline += 1 }
+            }
+        }
+        assert score.questions == held * 2
+        assert score.hits == hits && score.baseline == baseline
+    }
+}

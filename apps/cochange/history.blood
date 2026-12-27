@@ -1,0 +1,92 @@
+namespace cochange
+
+priv struct History {
+    names: Vec<str> = []
+    ids: Map<str, u64>
+    changes: Vec<Vec<u64>> = []
+    commits: u64 = 0
+    shallow: bool = false
+}
+
+priv fn eligible(path: str, excluded: Vec<str>) -> bool {
+    for pattern in excluded {
+        if path == pattern || path.ends_with("/$pattern") { return false }
+    }
+    true
+}
+
+// Historical names can be stale even in a clean checkout. The index also
+// omits staged deletions, and lstat catches unstaged deletions.
+priv fn present(repo: git.Repo, ix: git.index.Index, excluded: Vec<str>) -> Set<str>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let paths: Set<str> = Set.new()
+    for file in ix.list("", git.index.Options {}) {
+        let path = std.text.from_utf8_slice(file.path(ix))?
+        if !eligible(path, excluded) { continue }
+        let stat = try { std.sys.Fs.lstat(std.path.join(repo.root, path))? } catch {
+            std.sys.IoError { kind: .NotFound, .. } => continue,
+            std.sys.IoError { kind: .NotDir, .. } => continue,
+            _ => ?,
+        }
+        if stat.kind != .Dir { paths.insert(path) }
+    }
+    paths
+}
+
+priv fn record(mut history: History, paths: Vec<str>) {
+    if paths.len() < 2 || paths.len() > 30 { return }
+    let group: Vec<u64> = []
+    for path in paths {
+        let id = history.ids.lookup(path) ?? history.names.len()
+        if id == history.names.len() {
+            history.ids.insert(path.clone(), id)
+            history.names.push(path.clone())
+        }
+        group.push(id)
+    }
+    history.changes.push(move group)
+}
+
+priv fn history(mut queries: Vec<str>, staged: bool, excluded: Vec<str>) -> History
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, git.Error, git.index.Error } {
+    let repo = git.open(".")?
+    let store = git.object.Store.open(repo)?
+    let result = History { ids: Map.new() }
+    let .Some(head) = git.refs.resolve_head(repo)? else { return result }
+    let ix = git.index.read_with(repo.git_dir, git.index.Options { include_oids: true })?
+    let paths = present(repo, ix, excluded)?
+    if staged {
+        let tip = store.read_commit(head)?
+        for file in git.diff.diff_tree_to_index(mut store, .Some(tip.tree), ix, git.diff.TreeDiffOptions {})? {
+            if eligible(file.path, excluded) {
+                // A staged deletion can provide evidence but is itself a seed.
+                paths.insert(file.path.clone())
+                queries.push(file.path.clone())
+            }
+        }
+    }
+    let walk = git.rev.Walk.new(git.rev.WalkOptions {})
+    walk.push(head)
+    let entries = walk.walk(mut store)?
+    result.commits = entries.len()
+    for entry in entries {
+        if store.is_shallow(entry.oid) {
+            result.shallow = true
+            continue
+        }
+        if entry.commit.parents.len() > 1 { continue }
+        let old: Option<git.Oid> = .None
+        if entry.commit.parents.len() == 1 {
+            let parent = store.read_commit(entry.commit.parents[0])?
+            old = .Some(parent.tree)
+        }
+        let diff = git.diff.diff_trees(mut store, old, .Some(entry.commit.tree), git.diff.TreeDiffOptions {})?
+        if diff.len() > 30 || diff.len() < 2 { continue }
+        let changed: Vec<str> = []
+        for file in diff {
+            if paths.contains(file.path) { changed.push(file.path.clone()) }
+        }
+        record(mut result, changed)
+    }
+    result
+}
