@@ -70,7 +70,7 @@ priv fn inside_run(text: str, at: u64) -> bool {
 priv struct Route { priv score: f64, priv residual: f64 = 0.0, priv end: u64, priv known: bool }
 
 // TwoSum keeps rounding from changing tie order when equal factors
-// occur in different orders. Compare the rounded compensated sums.
+// occur in different orders. Preserve the low part for score differences.
 priv fn prepend(weight: f64, tail: Route, end: u64, known: bool) -> Route {
     let sum = weight + tail.score
     let part = sum - tail.score
@@ -84,6 +84,9 @@ priv fn prepend(weight: f64, tail: Route, end: u64, known: bool) -> Route {
 pub fn Lexicon.segment(l: Lexicon, text: str) -> Vec<Span> {
     let total = std.num.max(l.total, 1).to_f64()
     let unknown = (1.0 / total).ln()
+    // Bound log rounding by four machine epsilons at the largest
+    // single token cost. A shared suffix must never widen this bound.
+    let tolerance = unknown.abs() * 8.881784197001252e-16
     let routes = Vec.filled(text.len(), Route { score: 0.0, end: 0, known: false })
     routes.push(Route { score: 0.0, end: text.len(), known: false })
     let start = text.len()
@@ -103,9 +106,8 @@ pub fn Lexicon.segment(l: Lexicon, text: str) -> Vec<Span> {
             if count == 0 || inside_run(text, end) { continue }
             let candidate = prepend((count.to_f64() / total).ln(), routes[end], end, true)
             // Increasing end prefers longer ties and known count-one matches.
-            // Allow four machine epsilons for rounding in division and ln.
-            let tolerance = best.score.abs() * 8.881784197001252e-16
-            if candidate.score >= best.score - tolerance { best = candidate }
+            let delta = (candidate.score - best.score) + (candidate.residual - best.residual)
+            if delta >= -tolerance { best = candidate }
         }
         routes[start] = best
     }

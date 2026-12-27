@@ -122,3 +122,17 @@ test "equal probability survives rounding of individual logarithms" {
     // (2/56) * (28/56) == 1/56.
     check_spans(l, "甲乙", ["甲乙"], [true])
 }
+
+test "a common suffix preserves a narrow probability advantage" {
+    let l = Lexicon.new()
+    assert l.insert("甲", 20000000000)
+    assert l.insert("乙", 280000000000)
+    assert l.insert("甲乙", 10000000000)
+    assert l.insert("丙", 249999999999)
+    // One below the total that would tie the two paths.
+    check_spans(l, "甲乙", ["甲", "乙"], [true, true])
+    let text = "甲乙"
+    for _ in 0..100 { text.push("丁") }
+    let spans = l.segment(text)
+    assert spans.len() == 102
+}
