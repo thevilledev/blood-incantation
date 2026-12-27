@@ -1,0 +1,25 @@
+namespace bench
+
+priv fn time_split(text: str, label: str, measure: (view str) -> u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let calls: u64 = 0
+    let start = std.perf.now_ns()
+    let result = incantation.textsplit.split(text, 512, 0) { piece =>
+        calls += 1
+        measure(piece)
+    }
+    let elapsed = std.perf.now_ns() - start
+    let spans = result ?? []
+    assert spans.len() > 0
+    let average = calls.to_f64() / spans.len().to_f64()
+    report("textsplit $label bytes=${text.len()} chunks=${spans.len()} ns=$elapsed calls/chunk=$average")?
+}
+
+priv fn run_textsplit() needs { std.sys.Stdio } fails { std.sys.IoError, incantation.bpe.Error } {
+    let prose = "The rain in the morning and the wind in the evening kept us inside. We read until the sun returned. "
+    let size: u64 = 1048576
+    let text = std.text.repeat(prose, size / prose.len())
+    text.push(prose[..size % prose.len()])
+    let encoder = synthetic_encoder()?
+    time_split(text, "characters", { piece => std.text.grapheme_count(piece) })?
+    time_split(text, "bpe", { piece => encoder.count(piece, .Cl100k) })?
+}

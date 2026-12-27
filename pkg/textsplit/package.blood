@@ -1,0 +1,6 @@
+Package {
+    name: "incantation.textsplit"
+    src: "."
+    caps: []
+    deps: [Dep { name: "incantation.segment" }]
+}
