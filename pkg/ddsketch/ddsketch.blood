@@ -1,0 +1,158 @@
+namespace incantation.ddsketch
+
+priv struct Store {
+    priv bins: Vec<u64>
+    priv low: i64
+    priv high: i64
+    priv total: u64
+    priv collapsed: bool
+}
+
+priv fn empty_store() -> Store {
+    Store { bins: [], low: 0, high: 0, total: 0, collapsed: false }
+}
+
+/// Each sign keeps a contiguous window of log-magnitude bins. Zero is exact.
+pub struct Sketch {
+    priv error: f64
+    priv step: f64
+    priv log_scale: f64
+    priv limit: u64
+    priv positive: Store
+    priv negative: Store
+    priv zeros: u64
+    priv total: u64
+    priv sum_value: f64
+}
+
+/// Accept errors in [1e-10, 1) and 1..1,048,576 bins per sign, allocated on first use.
+pub fn Sketch.new(relative_error: f64, max_bins: u64) -> Option<Sketch> {
+    if !relative_error.is_finite() || relative_error < 1e-10 || relative_error >= 1.0 { return .None }
+    if max_bins == 0 || max_bins > 1048576 { return .None }
+    // Reserve a few ulps at log(f64.MAX) for rounding near bin boundaries.
+    // The minimum error keeps all indices below 2^43 even at the extremes.
+    let a = relative_error - 4e-13
+    let log_scale = (-a).log1p()
+    .Some(Sketch {
+        error: relative_error, step: a.log1p() - log_scale, log_scale,
+        limit: max_bins, positive: empty_store(), negative: empty_store(),
+        zeros: 0, total: 0, sum_value: 0.0,
+    })
+}
+
+pub fn Sketch.count(s: Sketch) -> u64 { s.total }
+pub fn Sketch.sum(s: Sketch) -> f64 { s.sum_value }
+
+/// Allocated counter payload in bytes, excluding fixed metadata.
+pub fn Sketch.memory_bytes(s: Sketch) -> u64 {
+    (s.positive.bins.len() + s.negative.bins.len()) * 8
+}
+
+/// Collapse forfeits the error bound for the lowest magnitudes of the affected
+/// sign (low positive quantiles or negative quantiles nearest zero).
+pub fn Sketch.collapsed(s: Sketch) -> bool { s.positive.collapsed || s.negative.collapsed }
+
+// Circular addressing keeps the window contiguous in index space without
+// copying surviving counters each time a new maximum arrives.
+priv fn slot(key: i64, limit: u64) -> u64 {
+    let r = key % limit.to_i64()
+    if r < 0 { (r + limit.to_i64()).to_u64() } else { r.to_u64() }
+}
+
+priv fn insert(mut store: Store, key: i64, count: u64, limit: u64) {
+    if store.total == 0 {
+        store.bins = Vec.filled(limit, 0)
+        store.low = key
+        store.high = key
+    }
+    let high = std.num.max(key, store.high)
+    let floor = high - limit.to_i64() + 1
+    if floor > store.low {
+        // A large jump visits at most the previous window, never the gap.
+        let dropped: u64 = 0
+        for k: i64 in store.low..std.num.min(floor, store.high + 1) {
+            let i = slot(k, limit)
+            dropped += store.bins[i]
+            store.bins[i] = 0
+        }
+        store.bins[slot(floor, limit)] += dropped
+        store.low = floor
+        store.collapsed = true
+    }
+    if key < floor { store.collapsed = true }
+    let target = std.num.max(key, floor)
+    store.low = std.num.min(store.low, target)
+    store.high = high
+    store.bins[slot(target, limit)] += count
+    store.total += count
+}
+
+/// Reject nonfinite values, nonzero subnormals and count or weighted sum overflow.
+pub fn Sketch.add(mut s: Sketch, value: f64, count: u64) -> bool {
+    if !value.is_finite() { return false }
+    if count == 0 { return true }
+    if value != 0.0 && value.abs() < std.f64.MIN_POSITIVE { return false }
+    let total = s.total.checked_add(count) catch { std.Overflow {} => { return false } }
+    let sum = s.sum_value + value * count.to_f64()
+    if !sum.is_finite() { return false }
+    // All counter additions are bounded by the checked total.
+    if value == 0.0 {
+        s.zeros += count
+    } else {
+        let key = (value.abs().ln() / s.step).ceil().to_i64()
+        if value < 0.0 { insert(mut s.negative, key, count, s.limit) }
+        else { insert(mut s.positive, key, count, s.limit) }
+    }
+    s.total = total
+    s.sum_value = sum
+    true
+}
+
+priv fn magnitude(s: Sketch, store: Store, rank: u64) -> f64 {
+    let remaining = rank
+    let key = store.low
+    while key < store.high {
+        let count = store.bins[slot(key, s.limit)]
+        if remaining < count { break }
+        remaining -= count
+        key += 1
+    }
+    // Multiply by (1-a) in log space so the upper edge may exceed MAX.
+    std.num.min((key.to_f64() * s.step + s.log_scale).exp(), std.f64.MAX)
+}
+
+/// Zero-based floor(q * (count - 1)), with exact endpoints.
+pub fn Sketch.quantile(s: Sketch, q: f64) -> Option<f64> {
+    if !q.is_finite() || q < 0.0 || q > 1.0 || s.total == 0 { return .None }
+    let last = s.total - 1
+    let rank = if q == 1.0 { last } else { std.num.min(last, (q * last.to_f64()).to_u64()) }
+    if rank < s.negative.total {
+        return .Some(-magnitude(s, s.negative, s.negative.total - 1 - rank))
+    }
+    let rest = rank - s.negative.total
+    if rest < s.zeros { return .Some(0.0) }
+    .Some(magnitude(s, s.positive, rest - s.zeros))
+}
+
+priv fn combine(mut dest: Store, src: Store, limit: u64) {
+    if src.total == 0 { return }
+    for key: i64 in src.low..src.high + 1 {
+        let count = src.bins[slot(key, limit)]
+        if count > 0 { insert(mut dest, key, count, limit) }
+    }
+    dest.collapsed = dest.collapsed || src.collapsed
+}
+
+/// Both parameters must match. The sum follows floating-point addition order.
+pub fn Sketch.merge(mut s: Sketch, other: Sketch) -> bool {
+    if s.error != other.error || s.limit != other.limit { return false }
+    let total = s.total.checked_add(other.total) catch { std.Overflow {} => { return false } }
+    let sum = s.sum_value + other.sum_value
+    if !sum.is_finite() { return false }
+    combine(mut s.negative, other.negative, s.limit)
+    combine(mut s.positive, other.positive, s.limit)
+    s.zeros += other.zeros
+    s.total = total
+    s.sum_value = sum
+    true
+}

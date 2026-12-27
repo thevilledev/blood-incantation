@@ -6,11 +6,13 @@ Package {
     deps: [
         Dep { name: "graph", source: .Blood, caps: [] },
         Dep { name: "regex", source: .Blood, caps: [] },
+        Dep { name: "sketch", source: .Blood, caps: [] },
         Dep { name: "incantation.graph" },
         Dep { name: "incantation.aho_corasick" },
         Dep { name: "incantation.bm25" },
         Dep { name: "incantation.bpe" },
         Dep { name: "incantation.chunk" },
+        Dep { name: "incantation.ddsketch" },
         Dep { name: "incantation.distance" },
         Dep { name: "incantation.erasure" },
         Dep { name: "incantation.fft" },

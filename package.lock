@@ -18,5 +18,14 @@ Lock {
       hash: "blake3:e872fa29f55fc1729be6d6f2e55ee4ea6b66c0b7a0e097bbde3ee8ccb839b60d"
       path: "pkg/regex"
     }
+    LockedDep {
+      name: "sketch"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.25"
+      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
+      hash: "blake3:e0127c5b7dc91449b218e11c0abee95335966c322cb7281a763782c9c1f22234"
+      path: "pkg/sketch"
+    }
   ]
 }

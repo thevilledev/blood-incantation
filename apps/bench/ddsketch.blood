@@ -1,0 +1,28 @@
+namespace bench
+
+priv fn run_ddsketch() needs { std.sys.Stdio } fails { std.sys.IoError, sketch.Error, std.Overflow } {
+    let values: Vec<f64> = []
+    for i: u64 in 1..100001 {
+        let u = (std.hash.mix64(2 * i) % 1000000 + 1).to_f64() / 1000001.0
+        let v = (std.hash.mix64(2 * i + 1) % 1000000).to_f64() / 1000000.0
+        values.push(((-2.0 * u.ln()).sqrt() * (6.283185307179586 * v).cos()).exp())
+    }
+    let .Some(dd) = incantation.ddsketch.Sketch.new(0.01, 512) else { fail std.Overflow {} }
+    let kll = sketch.Kll.new(200, 42)?
+    let start = std.perf.now_ns()
+    for x in values {
+        if !dd.add(x, 1) { fail std.Overflow {} }
+    }
+    let middle = std.perf.now_ns()
+    for x in values { kll.add(x)? }
+    let end = std.perf.now_ns()
+    values.sort_by { a, b =>
+        if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    let exact = values[((values.len() - 1).to_f64() * 0.99).to_u64()]
+    let .Some(p99) = dd.quantile(0.99) else { fail std.Overflow {} }
+    let estimate = kll.quantile(0.99)?
+    let scale = values.len() * 1000000000
+    report("DDSketch n=${values.len()} adds/s=${scale / (middle - start)} bytes=${dd.memory_bytes()} p99_relative_error=${(p99 - exact).abs() / exact} collapsed=${dd.collapsed()}")?
+    report("KLL n=${values.len()} adds/s=${scale / (end - middle)} bytes=${kll.memory_bytes()} p99_relative_error=${(estimate - exact).abs() / exact}")?
+}
