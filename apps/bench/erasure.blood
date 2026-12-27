@@ -2,7 +2,11 @@ namespace bench
 
 priv fn run_erasure() needs { std.sys.Stdio } fails { std.sys.IoError, incantation.erasure.Error } {
     let codec = incantation.erasure.Codec.new(10, 4)?
-    let size: u64 = 1_048_576
+    measure_erasure(codec, 1_048_576)?
+    measure_erasure(codec, 32_799)?
+}
+
+priv fn measure_erasure(codec: incantation.erasure.Codec, size: u64) needs { std.sys.Stdio } fails { std.sys.IoError, incantation.erasure.Error } {
     let data: Vec<Vec<u8>> = []
     for i: u64 in 0..10 {
         let shard: Vec<u8> = Vec.with_capacity(size)

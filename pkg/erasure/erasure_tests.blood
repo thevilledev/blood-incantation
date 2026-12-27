@@ -23,6 +23,24 @@ priv fn multiply(a: u64, b: u64) -> u64 {
     product
 }
 
+// Compare with the byte loop from blood-incantation c498695. The last
+// length covers every input byte for every field coefficient.
+test "SIMD accumulation matches byte lookups across shard boundaries" {
+    let c = Codec.new(4, 2)?
+    let lengths: Vec<u64> = [1, 31, 32, 33, 95, 256]
+    for n in lengths {
+        let src: Vec<u8> = []
+        for i: u64 in 0..n { src.push(((i * 73 + 19) & 255).to_u8()) }
+        for table in c.products {
+            let expected: Vec<u8> = Vec.filled(n, 0xA5)
+            let actual = expected.clone()
+            for i: u64 in 0..n { expected[i] ^= table[src[i].to_u64()] }
+            accumulate(mut actual, src, table)
+            assert actual == expected
+        }
+    }
+}
+
 // Each byte column samples a polynomial of degree below k. Evaluate it
 // independently by Horner's rule at both data and parity positions.
 priv fn samples(k: u64, start: u64, end: u64) -> Vec<Vec<u8>> {
