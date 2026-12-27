@@ -4,49 +4,84 @@ pub struct Index {
     priv text: Vec<u8>
     priv order: Vec<u64>
     priv rank: Vec<u64>
-    priv adjacent: Vec<u64>
+    priv minima: Vec<u64>
 }
 
 priv fn tail(rank: Vec<u64>, pos: u64, width: u64) -> u64 {
     if pos + width < rank.len() { rank[pos + width] } else { 0 }
 }
 
-/// Prefix doubling. Rank zero is reserved for the end of the corpus.
-pub fn Index.new(data: [u8]) -> Index {
-    let text: Vec<u8> = []
-    let rank: Vec<u64> = []
-    let order: Vec<u64> = []
-    let n = data.len()
-    for i: u64 in 0..n {
-        text.push(data[i])
-        rank.push(data[i].to_u64() + 1)
-        order.push(i)
+priv fn counting_sort(input: Vec<u64>, rank: Vec<u64>, classes: u64,
+                      mut counts: Vec<u64>, mut order: Vec<u64>) {
+    for key: u64 in 1..=classes { counts[key] = 0 }
+    for i: u64 in 0..rank.len() { counts[rank[i]] += 1 }
+    let start: u64 = 0
+    for key: u64 in 1..=classes {
+        let size = counts[key]
+        counts[key] = start
+        start += size
     }
+    for i: u64 in 0..input.len() {
+        let pos = input[i]
+        let key = rank[pos]
+        order[counts[key]] = pos
+        counts[key] += 1
+    }
+}
+
+// Prefix doubling. Rank zero is reserved for the end of the corpus.
+priv fn sort_suffixes(mut rank: Vec<u64>, mut order: Vec<u64>) {
+    let n = rank.len()
+    if n < 2 { return }
+    let classes: u64 = 256
+    let counts: Vec<u64> = Vec.filled(std.num.max(n, classes + 1), 0)
+    let scratch: Vec<u64> = Vec.with_capacity(n)
+    for i: u64 in 0..n { scratch.push(i) }
+    counting_sort(scratch, rank, classes, mut counts, mut order)
     let width: u64 = 1
     while width < n {
-        order.sort_by { i, j =>
-            if rank[i] != rank[j] { rank[i].cmp(rank[j]) }
-            else { tail(rank, i, width).cmp(tail(rank, j, width)) }
+        // Empty tails come first. Shifting the previous order by width
+        // gives the rest in tail order, so only the head needs sorting.
+        for i: u64 in 0..width { scratch[i] = n - width + i }
+        let at = width
+        for k: u64 in 0..n {
+            if order[k] >= width {
+                scratch[at] = order[k] - width
+                at += 1
+            }
         }
-        let next: Vec<u64> = Vec.filled(n, 0)
-        let group: u64 = 1
-        next[order[0]] = group
+        counting_sort(scratch, rank, classes, mut counts, mut order)
+        classes = 1
+        scratch[order[0]] = classes
         for k: u64 in 1..n {
             let i = order[k - 1]
             let j = order[k]
             if rank[i] != rank[j] || tail(rank, i, width) != tail(rank, j, width) {
-                group += 1
+                classes += 1
             }
-            next[j] = group
+            scratch[j] = classes
         }
-        rank = move next
-        if group == n { break }
+        if classes == n { break }
+        std.mem.swap(mut rank, mut scratch)
         width *= 2
     }
+}
+
+/// Build a byte suffix index in O(n log n) time and O(n) space.
+pub fn Index.new(data: [u8]) -> Index {
+    let n = data.len()
+    let text: Vec<u8> = Vec.with_capacity(n)
+    let rank: Vec<u64> = Vec.with_capacity(n)
+    let order: Vec<u64> = Vec.filled(n, 0)
+    for i: u64 in 0..n {
+        text.push(data[i])
+        rank.push(data[i].to_u64() + 1)
+    }
+    sort_suffixes(mut rank, mut order)
 
     // Kasai's algorithm computes all adjacent LCP lengths in linear time.
     for i: u64 in 0..n { rank[order[i]] = i }
-    let adjacent: Vec<u64> = Vec.filled(n, 0)
+    let minima: Vec<u64> = Vec.filled(2 * n, 0)
     let common: u64 = 0
     for i: u64 in 0..n {
         if rank[i] == 0 { common = 0; continue }
@@ -54,22 +89,40 @@ pub fn Index.new(data: [u8]) -> Index {
         while i + common < n && j + common < n && data[i + common] == data[j + common] {
             common += 1
         }
-        adjacent[rank[i]] = common
+        minima[n + rank[i]] = common
         if common > 0 { common -= 1 }
     }
-    Index { text: move text, order: move order, rank: move rank, adjacent: move adjacent }
+    // Adjacent lengths occupy the leaves of an iterative segment tree.
+    let node = n
+    while node > 1 {
+        node -= 1
+        minima[node] = std.num.min(minima[2 * node], minima[2 * node + 1])
+    }
+    Index { text: move text, order: move order, rank: move rank, minima: move minima }
 }
 
-/// Longest common prefix of suffixes starting at two byte offsets.
+/// Longest common prefix of suffixes starting at two byte offsets in O(log n).
 pub fn Index.lcp(index: Index, a: u64, b: u64) -> Option<u64> {
     let n = index.text.len()
     if a >= n || b >= n { return .None }
     let lo = index.rank[a]
     let hi = index.rank[b]
     if lo > hi { std.mem.swap(mut lo, mut hi) }
+    // The LCP is the minimum adjacent length over ranks (lo, hi].
+    lo += n + 1
+    hi += n + 1
     let length = n - a
-    for k: u64 in lo + 1..=hi {
-        if index.adjacent[k] < length { length = index.adjacent[k] }
+    while lo < hi {
+        if lo % 2 == 1 {
+            length = std.num.min(length, index.minima[lo])
+            lo += 1
+        }
+        if hi % 2 == 1 {
+            hi -= 1
+            length = std.num.min(length, index.minima[hi])
+        }
+        lo /= 2
+        hi /= 2
     }
     .Some(length)
 }
