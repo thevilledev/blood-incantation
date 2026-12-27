@@ -1,0 +1,77 @@
+namespace incantation.graph
+
+// Scale by the largest weight before summing so finite inputs near the
+// f64 maximum can still be normalized, including repeated seed IDs.
+priv fn restart_distribution(n: u64, seeds: [(u64, f64)]) -> Vec<f64> fails { Error } {
+    let largest = 0.0
+    for (vertex, weight) in seeds {
+        if vertex >= n || !weight.is_finite() || weight < 0.0 { fail Error.InvalidParameters {} }
+        if weight > largest { largest = weight }
+    }
+    if largest == 0.0 { fail Error.InvalidParameters {} }
+    let restart: Vec<f64> = Vec.filled(n, 0.0)
+    for (vertex, weight) in seeds { restart[vertex] += weight / largest }
+    let total = 0.0
+    for mass in restart { total += mass }
+    for mass in mut restart { mass /= total }
+    restart
+}
+
+@derive(Copy)
+priv struct RankRow { priv largest: f64, priv scaled_total: f64 }
+
+priv fn rank_row(weights: [f64]) -> RankRow fails { Error } {
+    let largest = 0.0
+    for w in weights {
+        if !w.is_finite() || w < 0.0 { fail Error.InvalidParameters {} }
+        if w > largest { largest = w }
+    }
+    let total = 0.0
+    if largest > 0.0 {
+        for w in weights { total += w / largest }
+    }
+    RankRow { largest, scaled_total: total }
+}
+
+/// Weighted PageRank from a uniform start. Restarts and dangling mass
+/// follow the combined seed weights. Stop at an absolute L1 residual.
+/// All weights must be finite and nonnegative with positive seed mass.
+pub fn personalized_pagerank<N>(g: graph.CsrDiGraph<N, f64>, seeds: [(u64, f64)], damping: f64, tolerance: f64, limit: u64) -> Ranking fails { graph.Error, Error } {
+    if !damping.is_finite() || damping < 0.0 || damping >= 1.0 || !tolerance.is_finite() || tolerance < 0.0 {
+        fail Error.InvalidParameters {}
+    }
+    let n = g.node_count()
+    let restart = restart_distribution(n, seeds)?
+    let rows: Vec<RankRow> = Vec.with_capacity(n)
+    for u: u64 in 0..n { rows.push(rank_row(g.edge_weights_of(node(u))?)?) }
+    let scores: Vec<f64> = Vec.filled(n, 1.0 / n.to_f64())
+    let next: Vec<f64> = Vec.filled(n, 0.0)
+    for step: u64 in 0..limit {
+        let dangling = 0.0
+        for u: u64 in 0..n {
+            let row = rows[u]
+            if row.largest == 0.0 {
+                dangling += scores[u]
+                continue
+            }
+            let neighbors = g.neighbor_ids_raw(node(u))?
+            let weights = g.edge_weights_of(node(u))?
+            let share = damping * scores[u] / row.scaled_total
+            for i: u64 in 0..neighbors.len() {
+                next[neighbors[i].to_u64()] += share * (weights[i] / row.largest)
+            }
+        }
+        let base = 1.0 - damping + damping * dangling
+        let residual = 0.0
+        for u: u64 in 0..n {
+            let updated = next[u] + base * restart[u]
+            residual += (updated - scores[u]).abs()
+            scores[u] = updated
+            next[u] = 0.0
+        }
+        if residual <= tolerance {
+            return Ranking { scores: move scores, iterations: step + 1, converged: true }
+        }
+    }
+    Ranking { scores: move scores, iterations: limit, converged: false }
+}

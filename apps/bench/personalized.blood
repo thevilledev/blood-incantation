@@ -1,0 +1,23 @@
+namespace bench
+
+priv fn run_personalized() needs { std.sys.Stdio } fails { std.sys.IoError, graph.Error, incantation.graph.Error } {
+    let n: u64 = 100000
+    let edges: Vec<(graph.NodeId, graph.NodeId, f64)> = Vec.with_capacity(800000)
+    for u: u64 in 0..n {
+        edges.push((id(u), id((u + 1) % n), 1.0))
+        for j: u64 in 0..7 {
+            let v = std.hash.mix64(7 * u + j) % n
+            edges.push((id(u), id(v), (j + 2).to_f64()))
+        }
+    }
+    let g = graph.CsrDiGraph.from_weighted_edges(n, edges.view_of())?
+    let counts: Vec<u64> = [1, 100]
+    for count in counts {
+        let seeds: Vec<(u64, f64)> = []
+        for i: u64 in 0..count { seeds.push((i * (n / count), 1.0)) }
+        let start = std.perf.now_ns()
+        let rank = incantation.graph.personalized_pagerank(g, seeds, 0.85, 1e-10, 100)?
+        let elapsed = std.perf.now_ns() - start
+        report("Personalized PageRank n=$n edges=${edges.len()} seeds=$count iterations=${rank.iterations} converged=${rank.converged} ns=$elapsed rank0=${rank.scores[0]}")?
+    }
+}
