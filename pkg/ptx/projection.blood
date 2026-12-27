@@ -1,0 +1,139 @@
+namespace incantation.ptx
+
+@derive(Copy, Eq)
+pub enum Error { Shape, IndexLimit }
+
+/// Launch dimensions and minimum buffer lengths in f32 elements.
+pub struct Projection {
+    priv rows: u64
+    priv inputs: u64
+    priv outputs: u64
+    pub input_len: u64
+    pub weight_len: u64
+    pub output_len: u64
+    pub bias_len: u64
+    pub grid_x: u32
+    pub grid_y: u32
+    pub threads: u32
+}
+
+/// Plan X[rows, inputs] times W[outputs, inputs] transposed, with optional bias.
+pub fn Projection.new(rows: u64, inputs: u64, outputs: u64) -> Projection fails { Error } {
+    if rows == 0 || inputs == 0 || outputs == 0 || inputs % 4 != 0 || outputs % 64 != 0 {
+        fail .Shape
+    }
+    // Element offsets use u32 before widening to byte addresses. Divide first
+    // so even an oversized caller-supplied dimension cannot overflow the check.
+    let limit: u64 = 1 << 32
+    if rows > 65535 * 32 || rows > limit / inputs || rows > limit / outputs || inputs > limit / outputs {
+        fail .IndexLimit
+    }
+    Projection {
+        rows, inputs, outputs,
+        input_len: rows * inputs, weight_len: outputs * inputs,
+        output_len: rows * outputs, bias_len: outputs,
+        grid_x: (outputs / 64).to_u32(), grid_y: ((rows + 31) / 32).to_u32(), threads: 128
+    }
+}
+
+/// Pack row-major W into [outputs / 16, inputs, 16] for the vector loads.
+pub fn Projection.pack(p: Projection, weights: [f32]) -> Vec<f32> fails { Error } {
+    if weights.len() != p.inputs * p.outputs { fail .Shape }
+    let packed: Vec<f32> = Vec.with_capacity(weights.len())
+    for panel: u64 in 0..p.outputs / 16 {
+        for col: u64 in 0..p.inputs {
+            for lane: u64 in 0..16 {
+                packed.push(weights[(panel * 16 + lane) * p.inputs + col])
+            }
+        }
+    }
+    packed
+}
+
+/// Write these seven u64 words to module global params before launching project.
+/// Device addresses must be 16-byte aligned. Pass zero for absent bias.
+pub fn Projection.params(p: Projection, x: u64, weights: u64, bias: u64, dest: u64) -> Vec<u64> {
+    [x, weights, bias, dest, p.rows, p.inputs, p.outputs]
+}
+
+priv fn registers(prefix: str, start: u64) -> str {
+    "{$prefix$start, $prefix${start + 1}, $prefix${start + 2}, $prefix${start + 3}}"
+}
+
+// Each 128-thread block computes 32 rows by four packed 16-channel panels.
+// Each thread accumulates a 4x4 tile in input order. Only rows can end mid-tile.
+/// NUL-terminated PTX 7.0 module targeting sm_75 with a single project entry.
+pub fn projection_ptx() -> std.bytes.Bytes {
+    let code = std.bytes.Bytes.new()
+    code.push_str("""
+        .version 7.0
+        .target sm_75
+        .address_size 64
+        .visible .global .align 8 .u64 params[7];
+        .visible .entry project() {
+        .reg .u64 x<4>, out<4>, weights, bias, base, offset, dest;
+        .reg .u32 panel, lane, row, col, idx, rows, inputs, outputs, j, tmp;
+        .reg .pred valid<4>, has_bias, again;
+        .reg .f32 acc<16>, val<16>, w<16>, b<4>;
+        ld.global.u64 base, [params];
+        ld.global.u64 weights, [params+8];
+        ld.global.u64 bias, [params+16];
+        ld.global.u64 dest, [params+24];
+        ld.global.u32 rows, [params+32];
+        ld.global.u32 inputs, [params+40];
+        ld.global.u32 outputs, [params+48];
+        mov.u32 panel, %ctaid.x;
+        mov.u32 idx, %tid.x;
+        and.b32 lane, idx, 15;
+        mul.lo.u32 lane, lane, 4;
+        mad.lo.u32 col, panel, 64, lane;
+        shr.u32 row, idx, 4;
+        mov.u32 tmp, %ctaid.y;
+        mad.lo.u32 row, tmp, 32, row;
+        and.b32 tmp, col, 0xfffffff0;
+        and.b32 lane, col, 15;
+        mad.lo.u32 tmp, tmp, inputs, lane;
+        mul.wide.u32 offset, tmp, 4;
+        add.u64 weights, weights, offset;
+        mov.f32 b0, 0f00000000;
+        mov.f32 b1, 0f00000000;
+        mov.f32 b2, 0f00000000;
+        mov.f32 b3, 0f00000000;
+        setp.ne.u64 has_bias, bias, 0;
+        mul.wide.u32 offset, col, 4;
+        add.u64 bias, bias, offset;
+        @has_bias ld.global.v4.f32 {b0,b1,b2,b3}, [bias];
+        mov.u32 j, 0;
+        """)
+    for i: u64 in 0..4 {
+        code.push_str("\nsetp.lt.u32 valid$i, row, rows;\n")
+        code.push_str("mul.lo.u32 tmp, row, inputs;\nmul.wide.u32 offset, tmp, 4;\nadd.u64 x$i, base, offset;\n")
+        code.push_str("mad.lo.u32 tmp, row, outputs, col;\nmul.wide.u32 offset, tmp, 4;\nadd.u64 out$i, dest, offset;\n")
+        for j: u64 in 0..4 { code.push_str("mov.f32 acc${i * 4 + j}, b$j;\n") }
+        code.push_str("add.u32 row, row, 8;\n")
+    }
+    code.push_str("dot_loop:\n")
+    for i: u64 in 0..4 {
+        let values = registers("val", i * 4)
+        let weights = registers("w", i * 4)
+        code.push_str("@valid$i ld.global.v4.f32 $values, [x$i];\n")
+        code.push_str("ld.global.v4.f32 $weights, [weights+${i * 64}];\n")
+    }
+    for k: u64 in 0..4 {
+        for i: u64 in 0..4 {
+            for j: u64 in 0..4 {
+                let dst = i * 4 + j
+                code.push_str("fma.rn.f32 acc$dst, val${i * 4 + k}, w${k * 4 + j}, acc$dst;\n")
+            }
+        }
+    }
+    for i: u64 in 0..4 { code.push_str("add.u64 x$i, x$i, 16;\n") }
+    code.push_str("add.u64 weights, weights, 256;\nadd.u32 j, j, 4;\nsetp.lt.u32 again, j, inputs;\n@again bra dot_loop;\n")
+    for i: u64 in 0..4 {
+        let tile = registers("acc", i * 4)
+        code.push_str("@valid$i st.global.v4.f32 [out$i], $tile;\n")
+    }
+    code.push_str("ret;\n}\n")
+    code.push_str("\0")
+    code
+}

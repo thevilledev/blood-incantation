@@ -1,0 +1,63 @@
+namespace incantation.ptx
+
+test "projection plans cover complete and partial tiles" {
+    for rows: u64 in [1u64, 31, 32, 33, 64, 65] {
+        let p = Projection.new(rows, 12, 128)?
+        assert p.grid_x == 2 && p.threads == 128
+        assert p.grid_y.to_u64() == (rows - 1) / 32 + 1
+        assert p.input_len == rows * 12 && p.weight_len == 1536
+        assert p.output_len == rows * 128 && p.bias_len == 128
+        let args = p.params(16, 32, 48, 64)
+        assert args.len() == 7 && args[0] == 16 && args[1] == 32
+        assert args[2] == 48 && args[3] == 64
+        assert args[4] == rows && args[5] == 12 && args[6] == 128
+        assert p.params(16, 32, 0, 64)[2] == 0
+    }
+}
+
+test "projection rejects invalid shapes and overflowing launch or element indices" {
+    assert (try Projection.new(0, 4, 64)) is .Err(.Shape)
+    assert (try Projection.new(1, 0, 64)) is .Err(.Shape)
+    assert (try Projection.new(1, 4, 0)) is .Err(.Shape)
+    assert (try Projection.new(1, 6, 64)) is .Err(.Shape)
+    assert (try Projection.new(1, 4, 80)) is .Err(.Shape)
+    assert Projection.new(65535 * 32, 4, 64)?.grid_y == 65535
+    assert (try Projection.new(65535 * 32 + 1, 4, 64)) is .Err(.IndexLimit)
+    assert (try Projection.new(std.u64.MAX, 4, 64)) is .Err(.IndexLimit)
+    assert (try Projection.new(1, std.u64.MAX - 3, 64)) is .Err(.IndexLimit)
+    assert Projection.new(1, 65536, 65536)?.weight_len == 4294967296
+    assert (try Projection.new(1, 65540, 65536)) is .Err(.IndexLimit)
+    assert (try Projection.new(65537, 65536, 64)) is .Err(.IndexLimit)
+    assert (try Projection.new(65537, 4, 65536)) is .Err(.IndexLimit)
+}
+
+test "packed projection matches row-major dot products across panels" {
+    let p = Projection.new(1, 8, 128)?
+    let weights: Vec<f32> = []
+    for i: u64 in 0..p.weight_len { weights.push(i.to_f32()) }
+    let packed = p.pack(weights)?
+    assert packed.len() == p.weight_len
+    for channel: u64 in 0..128 {
+        let expected: f32 = 0.0
+        let actual: f32 = 0.0
+        for k: u64 in 0..8 {
+            let x = k.to_f32() - 3.0
+            expected += x * weights[channel * 8 + k]
+            actual += x * packed[(channel / 16 * 8 + k) * 16 + channel % 16]
+        }
+        assert actual == expected
+    }
+    assert (try p.pack(weights[1..weights.len()])) is .Err(.Shape)
+}
+
+test "projection module exports the launch ABI and all register tile FMAs" {
+    let code = projection_ptx()
+    let bytes = code.view_of()
+    assert bytes[bytes.len() - 1] == 0
+    let source = std.bytes.to_str(bytes[0..bytes.len() - 1])?
+    assert !source.contains("\0")
+    assert source.contains(".target sm_75") && source.contains(".visible .entry project()")
+    assert source.contains(".u64 params[7]") && source.contains("[params+48]")
+    assert source.split("fma.rn.f32").len() == 65
+    assert source.contains("@valid3 st.global.v4.f32") && source.contains("@has_bias ld.global.v4.f32")
+}
