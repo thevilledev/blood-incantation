@@ -24,6 +24,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [rtree](pkg/rtree) | Search static closed rectangles for intersections and nearest boxes with a packed Hilbert R-tree |
 | [sample](pkg/sample) | Draw weighted choices, uniform subsets, reservoirs and exponential, gamma, Poisson and binomial variates. Seeded streams differ from NumPy and are unsuitable for secrets. |
 | [segment](pkg/segment) | Find Unicode 18 word and sentence boundaries and visit alphanumeric word spans |
+| [textsplit](pkg/textsplit) | Split text into trimmed UTF-8 spans with a caller-supplied token budget and optional overlap |
 | [stats](pkg/stats) | Merge running summaries, evaluate distribution tails and normal quantiles, run Welch and KS tests and compute Pearson and Spearman correlations |
 | [stem](pkg/stem) | Stem lowercase English words with Snowball Porter2 3.2.1 |
 | [suffixarray](pkg/suffixarray) | Search a fixed byte corpus and compare suffix prefixes |

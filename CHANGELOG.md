@@ -5,6 +5,7 @@
 - Add an in-memory BM25 index with removal and reciprocal rank fusion.
 - Compact BM25 postings to eight bytes and recycle document slots after list compaction.
 - Add byte-pair tokenization with tiktoken vocabulary loading and Cl100k and O200k text splitting.
+- Add textsplit for overlapping, token-budgeted chunks at Unicode boundaries.
 - Add streaming FastCDC 2020 level 2 content-defined chunking.
 - Add jump, weighted rendezvous and Maglev consistent hashing.
 - Add DDSketch for weighted relative-error quantiles with bounded bins per sign.

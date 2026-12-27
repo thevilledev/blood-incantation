@@ -1,0 +1,135 @@
+namespace incantation.textsplit
+
+/// Half-open UTF-8 byte offsets into the original text.
+@derive(Copy, Eq)
+pub struct Span { pub start: u64, pub end: u64 }
+
+priv const GRAPHEME: u8 = 0
+priv const WORD: u8 = 1
+priv const SENTENCE: u8 = 2
+priv const LINE: u8 = 3
+priv const PARAGRAPH: u8 = 4
+
+@derive(Copy)
+priv struct Cluster {
+    priv start: u64
+    priv end: u64
+    priv rank: u8 = GRAPHEME
+}
+
+priv fn whitespace(piece: str) -> bool {
+    for c in piece.chars() {
+        if !std.text.is_whitespace(c) { return false }
+    }
+    true
+}
+
+// Keep only non-space clusters. A break anywhere in the intervening
+// whitespace attaches to the preceding cluster. CRLF is one grapheme.
+priv fn boundaries(text: str) -> Vec<Cluster> {
+    let clusters: Vec<Cluster> = []
+    let word: u64 = 0
+    let sentence: u64 = 0
+    let rank = GRAPHEME
+    let start: u64 = 0
+    while start < text.len() {
+        if word == start { rank = std.num.max(rank, WORD) }
+        if sentence == start { rank = std.num.max(rank, SENTENCE) }
+        let end = std.text.next_grapheme(text, start)
+        if whitespace(text[start..end]) {
+            let cp = std.text.decode_char(text, start).c.to_u64()
+            if (cp >= 10 && cp <= 13) || cp == 0x85 || cp == 0x2028 || cp == 0x2029 {
+                rank = if rank >= LINE { PARAGRAPH } else { LINE }
+            }
+        } else {
+            let n = clusters.len()
+            if n > 0 { clusters[n - 1].rank = rank }
+            clusters.push(Cluster { start, end })
+            rank = GRAPHEME
+        }
+        while word < end { word = incantation.segment.next_word_boundary(text, word) }
+        while sentence < end { sentence = incantation.segment.next_sentence_boundary(text, sentence) }
+        start = end
+    }
+    clusters
+}
+
+priv fn cost(text: str, clusters: [Cluster], fixed: u64, backwards: bool,
+             n: u64, measure: (view str) -> u64) -> u64 {
+    if backwards { return measure(text[clusters[clusters.len() - n].start..fixed]) }
+    measure(text[fixed..clusters[n - 1].end])
+}
+
+// Gallop until the first failed probe, then refine within the bracket.
+// Only promote lengths that actually fit, even for nonmonotone counters.
+priv fn fit(text: str, clusters: [Cluster], fixed: u64, backwards: bool,
+            budget: u64, measure: (view str) -> u64) -> u64 {
+    let count = clusters.len()
+    let low: u64 = 0
+    let high: u64 = 1
+    while high <= count {
+        if cost(text, clusters, fixed, backwards, high, measure) > budget {
+            // A merge with the next cluster can undo a local spike.
+            if high == 1 || high == count { break }
+            if cost(text, clusters, fixed, backwards, high + 1, measure) > budget { break }
+            high += 1
+        }
+        low = high
+        if low == count { return low }
+        high = low + std.num.min(low, count - low)
+    }
+    while high - low > 1 {
+        let mid = low + (high - low) / 2
+        if cost(text, clusters, fixed, backwards, mid, measure) <= budget { low = mid } else { high = mid }
+    }
+    low
+}
+
+priv fn preferred(clusters: [Cluster], covered: u64, bound: u64) -> u64 {
+    if bound == clusters.len() { return bound }
+    let best = bound
+    let i = bound
+    while i > covered {
+        if clusters[i - 1].rank > clusters[best - 1].rank { best = i }
+        if clusters[best - 1].rank == PARAGRAPH { break }
+        i -= 1
+    }
+    best
+}
+
+/// Prefer blank lines, line breaks, sentences, words, then graphemes.
+/// Measure trimmed slices with a deterministic counter. Nonmonotone counts
+/// may hide a longer fit. An oversized grapheme is emitted alone.
+/// Overlap uses a proper suffix within budget and is dropped if it prevents
+/// progress. Zero limit or overlap >= limit returns None.
+pub fn split(text: str, limit: u64, overlap: u64, measure: (view str) -> u64) -> Option<Vec<Span>> {
+    if limit == 0 || overlap >= limit { return .None }
+    let clusters = boundaries(text)
+    let spans: Vec<Span> = []
+    let first: u64 = 0
+    let covered: u64 = 0
+    while covered < clusters.len() {
+        let start = clusters[first].start
+        let length = fit(text, clusters.view_of()[covered..], start, false, limit, measure)
+        if length == 0 && first < covered {
+            first = covered
+            continue
+        }
+        let bound = covered + std.num.max(length, 1)
+        let next = preferred(clusters, covered, bound)
+        // Backing up to a stronger cut can increase the token count.
+        if measure(text[start..clusters[next - 1].end]) > limit {
+            next = bound
+        }
+        let end = clusters[next - 1].end
+        spans.push(Span { start, end })
+        if next == clusters.len() { break }
+        let keep: u64 = 0
+        if overlap > 0 {
+            keep = fit(text, clusters.view_of()[first + 1..next], end, true, overlap, measure)
+        }
+        first = next - keep
+        covered = next
+    }
+    .Some(spans)
+}
