@@ -6,10 +6,12 @@ Each library is a separate pure Blood package with `caps: []`.
 | Package | Use it for |
 | --- | --- |
 | [aho_corasick](pkg/aho_corasick) | Find every matching pattern ID across byte chunks |
+| [bpe](pkg/bpe) | Encode, count and decode ordinary text with caller-supplied byte-pair vocabularies and Cl100k or O200k splitting |
 | [distance](pkg/distance) | Unicode Levenshtein with a cutoff, Jaro–Winkler, indel distance and ranked fuzzy ratios preserving case and punctuation |
 | [interval](pkg/interval) | Insert, delete and query half-open intervals |
 | [iradix](docs/iradix.md) | Branch immutable radix snapshots and scan byte prefixes in order |
 | [linalg](pkg/linalg) | Solve dense systems with LU or Cholesky and fit least squares with pivoted QR. Jacobi symmetric eigenvalues, thin SVD and PCA for up to a few hundred columns |
+| [normalize](pkg/normalize) | Normalize and check Unicode 18.0.0 text in NFC, NFD, NFKC and NFKD |
 | [suffixarray](pkg/suffixarray) | Search a fixed byte corpus and compare suffix prefixes |
 | [disjoint_set](pkg/disjoint_set) | Union–find and Kruskal minimum spanning forests |
 | [graph](pkg/graph) | PageRank, betweenness, all-pairs distances, minimum spanning forests and max flow |

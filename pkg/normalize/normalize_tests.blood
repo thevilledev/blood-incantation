@@ -1,0 +1,60 @@
+namespace incantation.normalize
+
+priv fn check_form(input: str, form: Form, expected: str) -> bool {
+    let actual = normalize(input, form)
+    actual == expected && normalize(actual, form) == actual
+        && is_normalized(actual, form) && is_normalized(input, form) == (input == expected)
+}
+
+priv fn golden(s: str, nfc: str, nfd: str, nfkc: str, nfkd: str) -> bool {
+    check_form(s, .Nfc, nfc) && check_form(s, .Nfd, nfd)
+        && check_form(s, .Nfkc, nfkc) && check_form(s, .Nfkd, nfkd)
+}
+
+// Python 3.13 unicodedata.normalize, with all forms in UAX #15 column order.
+test "canonical and compatibility forms are idempotent" {
+    assert unicode_version() == std.text.unicode_version()
+    assert golden("", "", "", "", "")
+    assert golden("abc", "abc", "abc", "abc", "abc")
+    assert golden("Å", "Å", "Å", "Å", "Å")
+    assert golden("ﬁ", "ﬁ", "ﬁ", "fi", "fi")
+    assert golden("각", "각", "각", "각", "각")
+    assert golden("q̣̇", "q̣̇", "q̣̇", "q̣̇", "q̣̇")
+    assert golden("ẛ̣", "ẛ̣", "ẛ̣", "ṩ", "ṩ")
+}
+
+test "composition respects blocking and exclusions" {
+    assert check_form("A̅̊", .Nfc, "A̅̊")
+    assert check_form("Å̧", .Nfc, "Å̧")
+    assert check_form("क़", .Nfc, "क़")
+    assert check_form("각", .Nfc, "각")
+    assert check_form("각", .Nfc, "각")
+    assert check_form("é", .Nfc, "é")
+}
+
+// Independent NFD oracle on a q followed by marks of classes 220 and 230.
+// Scan once per class, emitting marks in input order.
+priv fn naive(marks: Vec<u32>) -> str {
+    let out = "q"
+    for cls: u64 in 0..2 {
+        for cp in marks {
+            if (cp == 0x323) == (cls == 0) { out.push_scalar(cp) }
+        }
+    }
+    out
+}
+
+test "short and long runs agree with stable class selection" {
+    let alphabet: Vec<u32> = [0x307, 0x323, 0x301]
+    let marks: Vec<u32> = []
+    let s = "q"
+    for i: u64 in 0..9000 {
+        let cp = alphabet[i % 3]
+        marks.push(cp)
+        s.push_scalar(cp)
+        if i < 65 {
+            assert check_form(s, .Nfd, naive(marks))
+        }
+    }
+    assert check_form(s, .Nfd, naive(marks))
+}

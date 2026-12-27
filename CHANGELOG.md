@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add byte-pair tokenization with tiktoken vocabulary loading and Cl100k and O200k text splitting.
 - Add Unicode indel and fuzzy ratios, ranked extraction and bit-parallel Levenshtein to distance.
 - Add scalar XXH3-64/128 with streaming and MurmurHash3 x86-32 and x64-128.
 - Add immutable radix tree snapshots with ordered scans and prefix deletion.
@@ -10,3 +11,4 @@
 - Add streaming multi-pattern matching, string distances, interval trees and suffix arrays.
 - Add union–find, minimum spanning forests, PageRank, betweenness, all-pairs shortest paths and max flow.
 - Add MinHash with locality-sensitive hashing and HNSW with an exact search baseline.
+- Add Unicode 18.0.0 normalization and conformance checks for all four UAX #15 forms.

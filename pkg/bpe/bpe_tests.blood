@@ -1,0 +1,142 @@
+namespace incantation.bpe
+
+priv fn vocabulary(extra: Vec<str>) -> Vec<Vec<u8>> {
+    let tokens: Vec<Vec<u8>> = []
+    for i: u64 in 0..256 { tokens.push([i.to_u8()]) }
+    for token in extra { tokens.push(std.bytes.of_str(token)) }
+    tokens
+}
+
+// Token IDs and ordinary split patterns checked against OpenAI tiktoken 0.14.0.
+test "lowest adjacent rank wins before longer tokens" {
+    let e = Encoder.new(vocabulary(["th", "the", " the", "in", "ing", " t", "he"]))?
+    assert e.encode("the thing", .Whole) == [257u32, 32, 256, 260]
+    assert e.encode(" the", .Whole) == [258u32]
+    assert e.encode("theing", .Whole) == [257u32, 260]
+    assert e.encode("aaaa", .Whole) == [97u32, 97, 97, 97]
+    assert e.encode_piece("").is_empty()
+}
+
+priv fn invalid(move tokens: Vec<Vec<u8>>) -> bool fails { Error } {
+    let _ = Encoder.new(move tokens) catch { Error.InvalidVocabulary {} => return true, _ => ? }
+    false
+}
+
+test "require distinct nonempty tokens and every byte" {
+    assert invalid(vocabulary(["th", "th"]))?
+    assert invalid(vocabulary(["a"]))?
+    assert invalid(vocabulary([""]))?
+    let missing = vocabulary(["th"])
+    missing[255] = [1, 2]
+    assert invalid(move missing)?
+}
+
+priv fn bad_file(file: [u8]) -> bool fails { Error } {
+    let _ = Encoder.from_tiktoken(file) catch { Error.InvalidVocabulary {} => return true, _ => ? }
+    false
+}
+
+test "tiktoken rows may be unordered but ranks are unique and dense" {
+    let rows = "YWI= 256\r\n"
+    for i: u64 in 0..256 {
+        let bytes: Vec<u8> = [i.to_u8()]
+        let token = std.enc.base64_str(bytes, .Standard)
+        rows.push("$token ${255 - i}\n")
+    }
+    let e = Encoder.from_tiktoken(rows)?
+    assert e.encode_piece("ab!") == [256u32, 222]
+    let unknown = try {
+        let _ = e.decode([257u32])?
+        false
+    } catch { Error.UnknownToken {} => true, _ => ? }
+    assert unknown
+    assert bad_file("${rows}YWM= 256")?
+    assert bad_file("${rows}YWM= 258")?
+    assert bad_file("${rows}YWM= -1")?
+    assert bad_file("${rows}*** 257")?
+    assert bad_file("${rows}YWM= 257 extra")?
+    assert bad_file([255u8])?
+}
+
+// Deliberately rebuild byte strings and search the entire vocabulary on each merge.
+priv fn naive(tokens: Vec<Vec<u8>>, piece: [u8]) -> Vec<u32> fails { std.NotFound } {
+    let ids: Vec<u32> = []
+    for b in piece { ids.push(b.to_u32()) }
+    while ids.len() > 1 {
+        let rank = tokens.len()
+        let pos: u64 = 0
+        for i: u64 in 0..(ids.len() - 1) {
+            let pair = tokens[ids[i].to_u64()].clone()
+            pair.append_copy(tokens[ids[i + 1].to_u64()])
+            for j: u64 in 256..rank {
+                if tokens[j] == pair {
+                    pos = i
+                    rank = j
+                    break
+                }
+            }
+        }
+        if rank == tokens.len() { break }
+        ids[pos] = rank.to_u32()
+        let _ = ids.remove(pos + 1)?
+    }
+    ids
+}
+
+test "scan and heap agree with leftmost full rescans" {
+    let tokens = vocabulary(["aa", "ba", "ab", "aaa", "aaaa", "aba", "aaba", "baba", "bb"])
+    let e = Encoder.new(tokens.clone())?
+    assert e.encode_piece("aaa") == [259u32]
+    let state: u64 = 42
+    for size: u64 in 0..80 {
+        let piece: Vec<u8> = []
+        for _ in 0..size {
+            state = std.hash.mix64(state)
+            piece.push(97 + (state % 2).to_u8())
+        }
+        assert e.encode_piece(piece) == naive(tokens, piece)?
+    }
+    let run = std.text.repeat("a", 100001)
+    let ids = e.encode_piece(run)
+    assert ids.len() == 25001 && ids[0] == 260 && ids[24999] == 256 && ids[25000] == 259
+}
+
+test "ordinary text and arbitrary bytes round trip" {
+    let e = Encoder.new(vocabulary(["<|", "en", "do", "te", "|>", "th", "he"]))?
+    let text = "<|endoftext|> the!\r\n안녕하세요 猫 😀 १२३४ Ελληνικά Á"
+    let splits: Vec<Split> = [.Whole, .Cl100k, .O200k]
+    for split in splits {
+        let ids = e.encode(text, split)
+        assert e.count(text, split) == ids.len()
+        assert e.decode(ids)? == std.bytes.of_str(text)
+        assert e.count("", split) == 0
+    }
+    let bytes: Vec<u8> = [255, 0, 128, 192, 254]
+    assert e.decode(e.encode_piece(bytes))? == bytes
+}
+
+priv fn pieces(e: Encoder, text: str, split: Split) -> Vec<str> {
+    let at: u64 = 0
+    let parts: Vec<str> = []
+    while at < text.len() {
+        let end = next_piece(e, text, at, split)
+        parts.push(text[at..end].clone())
+        at = end
+    }
+    parts
+}
+
+test "case transitions, contractions, marks, numbers and whitespace" {
+    let e = Encoder.new(vocabulary(["iY", "a1", "aa"]))?
+    let text = "HiYOU'LL  １２34á² \r\n///\n/\t  猫!  \n  "
+    assert pieces(e, text, .Cl100k) == [
+        "HiYOU", "'LL", " ", " ", "１２3", "4", "a", "́", "²", " \r\n", "///\n", "/", "\t ", " 猫", "!", "  \n  ",
+    ]
+    assert pieces(e, text, .O200k) == [
+        "Hi", "YOU'LL", " ", " ", "１２3", "4", "á", "²", " \r\n", "///\n/", "\t ", " 猫", "!", "  \n", "  ",
+    ]
+    assert pieces(e, "中A中B ſ中ABCd ́ABC", .O200k) == ["中A中", "B", " ſ中", "ABCd", " ́", "ABC"]
+    assert e.encode("iYa1", .Cl100k) == [256u32, 97, 49]
+    assert e.encode("iYa1", .O200k) == [105u32, 89, 97, 49]
+    assert e.encode_piece("aaa") == [258u32, 97]
+}

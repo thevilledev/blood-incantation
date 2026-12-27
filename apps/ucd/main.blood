@@ -1,0 +1,27 @@
+namespace ucd
+
+priv fn read(dir: str, name: str, digest: str) -> str needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_text("$dir/$name.txt") ?? ""
+    assert std.enc.hex_32(std.crypto.sha256(data)) == digest
+    data
+}
+
+priv fn scalar(token: str) -> u64 {
+    let cp = std.num.parse_u64_radix(token.trim(), 16) ?? std.u64.MAX
+    assert cp < 0x110000
+    cp
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    assert args.len() == 2
+    if args[0] == "generate" {
+        let data = read(args[1], "UnicodeData", "0736451de439ae7baf1425136617da495e09ee5afbe6e394374db7009ea08950")
+        let props = read(args[1], "DerivedNormalizationProps", "98ac7f67d985fe781e317f6182e885e94cabb0c314769e6dd73e48b226931ccd")
+        std.sys.Stdio.write_out(generate(data, props))?
+    } else {
+        assert args[0] == "verify"
+        let tests = read(args[1], "NormalizationTest", "25a50d816764b04abfb4a646d3eb2b2a803284c3873d9a06757b94fe4513dde3")
+        std.sys.Stdio.write_out(verify(tests))?
+    }
+}
