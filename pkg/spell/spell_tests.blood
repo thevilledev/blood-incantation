@@ -1,0 +1,107 @@
+namespace incantation.spell
+
+priv fn check_hits(s: Speller, query: str, words: [str], distances: [u64]) {
+    let hits = s.lookup(query, 2, 100)
+    assert hits.len() == words.len()
+    for i: u64 in 0..words.len() {
+        assert hits[i].word == words[i]
+        assert hits[i].distance == distances[i]
+    }
+}
+
+// symspellpy 6.10.2, Verbosity.ALL, Damerau OSA.
+test "symmetric delete suggestions match SymSpellPy" {
+    let .Some(s) = Speller.new(2, 7) else { fail std.NotFound {} }
+    let words = "the then than spelling spewing spilling house horse".split(" ")
+    let counts: Vec<u64> = [100, 50, 40, 30, 5, 20, 60, 55]
+    for i: u64 in 0..words.len() { assert s.insert(words[i], counts[i]) }
+    check_hits(s, "teh", ["the", "then"], [1, 2])
+    check_hits(s, "speling", ["spelling", "spewing", "spilling"], [1, 1, 2])
+    check_hits(s, "hosue", ["house", "horse"], [1, 2])
+    check_hits(s, "thn", ["the", "then", "than"], [1, 1, 1])
+    assert s.lookup("xyzzy", 2, 10).is_empty()
+}
+
+test "configuration, count replacement, lexical ties and limits" {
+    assert Speller.new(4, 7).is_none()
+    assert Speller.new(2, 2).is_none()
+    assert Speller.new(0, 0).is_none()
+    let .Some(s) = Speller.new(1, 2) else { fail std.NotFound {} }
+    assert s.lookup("", 1, 5).is_empty()
+    assert s.insert("猫a", 10)
+    assert s.insert("a猫", 5)
+    assert s.insert("猫a", 5)
+    let hits = s.lookup("猫", 1, 10)
+    assert hits.len() == 2 && hits[0].word == "a猫" && hits[1].count == 5
+    assert s.lookup("猫a", 1, 1)[0].word == "猫a"
+    assert s.lookup("猫a", 1, 0).is_empty()
+    assert s.lookup("猫a", 2, 5).is_empty()
+    assert s.insert("a猫", 0)
+    assert s.lookup("猫a", 1, 5)[1].count == 0
+    assert s.insert("abcde", 1)
+    assert s.lookup("abxyz", 1, 5).is_empty()
+    assert s.lookup("acbde", 1, 5)[0].distance == 1
+}
+
+// Full scalar matrix independent of the diagonal band and delete generation.
+priv fn matrix(a: [u32], b: [u32]) -> u64 {
+    let width = b.len() + 1
+    let cells: Vec<u64> = Vec.filled((a.len() + 1) * width, 0)
+    for j: u64 in 0..width { cells[j] = j }
+    for i: u64 in 1..=a.len() {
+        cells[i * width] = i
+        for j: u64 in 1..width {
+            let p = i * width + j
+            let change: u64 = if a[i - 1] == b[j - 1] { 0 } else { 1 }
+            cells[p] = std.num.min(cells[p - width - 1] + change,
+                1 + std.num.min(cells[p - width], cells[p - 1]))
+            if i > 1 && j > 1 && a[i - 2] == b[j - 1] && a[i - 1] == b[j - 2] {
+                cells[p] = std.num.min(cells[p], cells[p - 2 * width - 2] + 1)
+            }
+        }
+    }
+    cells[cells.len() - 1]
+}
+
+priv fn draw_word(mut seed: u64) -> str {
+    let alphabet: Vec<str> = ["a", "b", "猫", "é", "𐐀"]
+    let word = ""
+    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1)
+    let length = (seed >> 32) % 11
+    for _ in 0..length {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1)
+        word.push(alphabet[(seed >> 32) % alphabet.len()])
+    }
+    word
+}
+
+test "random dictionaries including empty and short words match a full scan" {
+    let seed: u64 = 842
+    for radius: u64 in 0..=3 {
+        let .Some(s) = Speller.new(radius, radius + 1) else { fail std.NotFound {} }
+        let words: Vec<str> = []
+        for _ in 0..100 {
+            let word = draw_word(mut seed)
+            if words.contains(word) { continue }
+            assert s.insert(word, words.len())
+            words.push(word)
+        }
+        for _ in 0..50 {
+            let query = draw_word(mut seed)
+            let a = scalars(query, query.len())
+            let expected: Vec<Suggestion> = []
+            for i: u64 in 0..words.len() {
+                let distance = matrix(a, scalars(words[i], words[i].len()))
+                expected.push(Suggestion { word: words[i].clone(), distance, count: i })
+            }
+            expected.sort_by { x, y =>
+                if x.distance == y.distance { y.count.cmp(x.count) }
+                else { x.distance.cmp(y.distance) }
+            }
+            for d: u64 in 0..=radius {
+                let accepted = expected.filter { x => x.distance <= d }
+                assert s.lookup(query, d, std.u64.MAX) == accepted
+            }
+        }
+    }
+}
