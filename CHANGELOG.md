@@ -5,6 +5,7 @@
 - Add an in-memory BM25 index with removal and reciprocal rank fusion.
 - Add byte-pair tokenization with tiktoken vocabulary loading and Cl100k and O200k text splitting.
 - Add streaming FastCDC 2020 level 2 content-defined chunking.
+- Add DDSketch for weighted relative-error quantiles with bounded bins per sign.
 - Add Unicode indel and fuzzy ratios, ranked extraction and bit-parallel Levenshtein to distance.
 - Add systematic Reed–Solomon encoding, parity verification and missing shard recovery to erasure.
 - Add mixed-radix and Bluestein FFTs, real transforms and linear convolution.
@@ -14,6 +15,7 @@
 - Add exact k-d tree nearest and radius queries and deterministic DBSCAN clustering.
 - Add dense LU and Cholesky solves, column-pivoted QR and full-rank least squares.
 - Add symmetric eigendecomposition, thin SVD and PCA to linalg.
+- Add Unicode 18 line breaking with greedy and balanced wrapping and UAX #14 conformance checks.
 - Add streaming multi-pattern matching, string distances, interval trees and suffix arrays.
 - Add union–find, minimum spanning forests, PageRank, betweenness, all-pairs shortest paths and max flow.
 - Add MinHash with locality-sensitive hashing and HNSW with an exact search baseline.
