@@ -21,6 +21,7 @@ Run each suite in a separate process for memory measurements. The default
 | `./bench kdtree` | 100,000 3D points in the unit cube. Build 31.03 ms, nearest 10 per query 3.70 µs, DBSCAN (radius 0.02, minimum 5) 87.28 ms. On 5,000 points in 2D, 8D and 16D, nearest 10 took 1.47, 32.64 and 75.68 µs vs HNSW exact scan 19.92, 35.52 and 65.70 µs. Five-run medians on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17), averaging 100 held-out queries per run. |
 | `./bench leiden` | 100,000 vertices and 800,000 unit-weight edges, seven within each vertex’s planted group of 100 and one random per vertex. Median 957.9 ms over five runs, modularity 0.874818 at resolution 1 and seed 42 on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17). |
 | `./bench linalg` | Dense symmetric diagonally dominant systems, factorization and one RHS solve. At n = 64 and 256, LU took 0.110 and 5.20 ms, Cholesky 0.047 and 2.20 ms. Pivoted QR on 1,000 × 20 took 0.724 ms. Medians of seven runs on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17). |
+| `./bench svd` | Dense symmetric eigen at n = 64 and 128 took 4.71 and 44.83 ms. Thin SVD on 1,000 × 32 took 16.05 ms. Medians of seven runs on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17). |
 
 ## Graph measurements
 

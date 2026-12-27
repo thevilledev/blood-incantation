@@ -1,0 +1,28 @@
+namespace bench
+
+priv fn run_svd() needs { std.sys.Stdio } fails { std.sys.IoError, incantation.linalg.Error, std.Overflow } {
+    let sizes: Vec<u64> = [64, 128]
+    for n in sizes {
+        let a = incantation.linalg.Matrix.identity(n)
+        for i: u64 in 0..n {
+            for j: u64 in 0..=i {
+                let x = (std.hash.mix64(i * n + j) % 1000).to_f64() / 1000.0 - 0.5
+                a.data[i * n + j] = x
+                a.data[j * n + i] = x
+            }
+        }
+        let start = std.perf.now_ns()
+        let eigen = a.symmetric_eigen()?
+        let elapsed = std.perf.now_ns() - start
+        assert eigen.values[0] < eigen.values[n - 1]
+        report("svd n=$n eigen_ns=$elapsed")?
+    }
+    let data: Vec<f64> = []
+    for i: u64 in 0..32000 { data.push((std.hash.mix64(i) % 1000).to_f64() / 1000.0) }
+    let tall = incantation.linalg.Matrix.new(1000, 32, move data)?
+    let start = std.perf.now_ns()
+    let f = tall.svd()?
+    let elapsed = std.perf.now_ns() - start
+    assert f.values[31] > 0.0
+    report("svd rows=1000 cols=32 svd_ns=$elapsed")?
+}
