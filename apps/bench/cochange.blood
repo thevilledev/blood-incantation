@@ -1,0 +1,31 @@
+namespace bench
+
+priv fn run_cochange() needs { std.sys.Stdio } fails { std.sys.IoError, std.NotFound } {
+    let groups: Vec<Vec<u64>> = []
+    let state: u64 = 42
+    for _ in 0..10_000 {
+        let group: Vec<u64> = []
+        while group.len() < 5 {
+            state = state * 48271 % 2147483647
+            let id = state % 5000
+            if !group.contains(id) { group.push(id) }
+        }
+        groups.push(move group)
+    }
+
+    let start = std.perf.now_ns()
+    let model = incantation.cochange.Model.new(5000)
+    for group in groups {
+        if !model.add(group) { fail std.NotFound {} }
+    }
+    let built = std.perf.now_ns()
+    let checksum: u64 = 0
+    for seed: u64 in 0..1000 {
+        let .Some(rows) = model.related([seed], 5) else { fail std.NotFound {} }
+        for row in rows { checksum += row.item + row.together }
+    }
+    let queried = std.perf.now_ns()
+    let edges = model.edges(0.25)
+    let end = std.perf.now_ns()
+    report("cochange build_ns=${built - start} query_ns=${queried - built} export_ns=${end - queried} edges=${edges.len()} checksum=$checksum")?
+}

@@ -12,6 +12,7 @@ Package {
         Dep { name: "incantation.bm25" },
         Dep { name: "incantation.bpe" },
         Dep { name: "incantation.chunk" },
+        Dep { name: "incantation.cochange" },
         Dep { name: "incantation.consistent" },
         Dep { name: "incantation.ddsketch" },
         Dep { name: "incantation.distance" },
