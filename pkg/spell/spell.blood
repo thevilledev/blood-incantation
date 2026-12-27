@@ -1,0 +1,151 @@
+namespace incantation.spell
+
+@derive(Eq)
+pub struct Suggestion { pub word: str, pub distance: u64, pub count: u64 }
+
+priv struct Entry { priv word: str, priv count: u64 }
+
+// One-based links reserve zero for the end of a bucket.
+@derive(Copy)
+priv struct Posting { priv hash: u32, priv id: u32, priv next: u32 }
+
+/// Caller handles case and normalization. The index and temporary sets use
+/// deterministic hashes and are not HashDoS-safe for adversarial inputs.
+pub struct Speller {
+    priv max_distance: u64
+    priv prefix: u64
+    priv entries: Vec<Entry>
+    priv heads: Vec<u32>
+    priv postings: Vec<Posting>
+}
+
+/// Try (2, 7). As in SymSpell, prefix must exceed max_distance (0..3).
+pub fn Speller.new(max_distance: u64, prefix: u64) -> Option<Speller> {
+    if max_distance > 3 || prefix <= max_distance { return .None }
+    .Some(Speller { max_distance, prefix, entries: [], heads: Vec.filled(16, 0), postings: [] })
+}
+
+priv fn scalars(word: str, limit: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in word.chars() {
+        if out.len() == limit { break }
+        let scalar: u32 = c
+        out.push(scalar)
+    }
+    out
+}
+
+// Each recursive edge deletes one scalar, so stack depth is at most four.
+// Carry the retained prefix hash forward and skip equivalent deletions in runs.
+priv fn deletes(chars: [u32], remaining: u64, seed: u32, mut keys: Set<u32>) -> u32 {
+    let hash = seed
+    for i: u64 in 0..chars.len() {
+        if remaining > 0 && (i == 0 || chars[i] != chars[i - 1]) {
+            let _ = deletes(chars[i + 1..], remaining - 1, hash, mut keys)
+        }
+        hash = (hash ^ chars[i]).wrapping_mul(16777619)
+    }
+    let _ = keys.insert(hash)
+    hash
+}
+
+priv fn link(mut heads: Vec<u32>, hash: u32, index: u64) -> u32 {
+    let bucket = hash.to_u64() % heads.len()
+    let old = heads[bucket]
+    heads[bucket] = (index + 1).to_u32()
+    old
+}
+
+/// Insert or replace a count (including zero). Returns false only if the
+/// index would exceed its 32-bit posting capacity.
+pub fn Speller.insert(mut s: Speller, word: str, count: u64) -> bool {
+    let chars = scalars(word, s.prefix)
+    let keys: Set<u32> = []
+    let full = deletes(chars, s.max_distance, 2166136261, mut keys)
+    let cursor = s.heads[full.to_u64() % s.heads.len()]
+    while cursor != 0 {
+        let post = s.postings[cursor.to_u64() - 1]
+        let id = post.id.to_u64()
+        if post.hash == full && s.entries[id].word == word {
+            s.entries[id].count = count
+            return true
+        }
+        cursor = post.next
+    }
+
+    // At least one posting per entry, so this also bounds word IDs.
+    if keys.len() > std.u32.MAX.to_u64() - s.postings.len() { return false }
+    let needed = s.postings.len() + keys.len()
+    if needed > s.heads.len() {
+        let size = s.heads.len()
+        while size < needed { size *= 2 }
+        s.heads = Vec.filled(size, 0)
+        for i: u64 in 0..s.postings.len() {
+            s.postings[i].next = link(mut s.heads, s.postings[i].hash, i)
+        }
+    }
+    let id = s.entries.len().to_u32()
+    s.entries.push(Entry { word: word.clone(), count })
+    for hash in keys.items_view() {
+        let next = link(mut s.heads, hash, s.postings.len())
+        s.postings.push(Posting { hash, id, next })
+    }
+    true
+}
+
+// Optimal string alignment. Only diagonals -d..d can lead to an accepted
+// result. Shift by four for a sentinel on each side, including at d = 3.
+priv fn osa(a: [u32], b: [u32], d: u64) -> u64 {
+    if std.num.max(a.len(), b.len()) - std.num.min(a.len(), b.len()) > d { return d + 1 }
+    let older: [u64; 9] = [4; 9]
+    let prev: [u64; 9] = [4; 9]
+    for j: u64 in 0..=std.num.min(d, b.len()) { prev[4 + j] = j }
+    for i: u64 in 1..=a.len() {
+        let row: [u64; 9] = [4; 9]
+        if i <= d { row[4 - i] = i }
+        let start: u64 = if i > d { i - d } else { 1 }
+        for j in start..=std.num.min(b.len(), i + d) {
+            let k = j + 4 - i
+            let cost: u64 = if a[i - 1] == b[j - 1] { 0 } else { 1 }
+            row[k] = std.num.min(prev[k] + cost, std.num.min(row[k - 1], prev[k + 1]) + 1)
+            if i >= 2 && j >= 2 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                row[k] = std.num.min(row[k], older[k] + 1)
+            }
+        }
+        older = prev
+        prev = row
+    }
+    prev[b.len() + 4 - a.len()]
+}
+
+/// Return up to limit suggestions by distance, descending count and word.
+/// A distance beyond the configured radius returns no results.
+pub fn Speller.lookup(s: Speller, word: str, distance: u64, limit: u64) -> Vec<Suggestion> {
+    if distance > s.max_distance || limit == 0 { return [] }
+    let query = scalars(word, word.len())
+    let keys: Set<u32> = []
+    let _ = deletes(query.view_of()[..std.num.min(query.len(), s.prefix)], distance, 2166136261, mut keys)
+    let seen: Set<u32> = []
+    let hits: Vec<Suggestion> = []
+    for hash in keys.items_view() {
+        let cursor = s.heads[hash.to_u64() % s.heads.len()]
+        while cursor != 0 {
+            let post = s.postings[cursor.to_u64() - 1]
+            cursor = post.next
+            if post.hash != hash || !seen.insert(post.id) { continue }
+            let entry: view Entry = s.entries[post.id.to_u64()]
+            let candidate = scalars(entry.word, entry.word.len())
+            let edits = osa(query, candidate, distance)
+            if edits <= distance {
+                hits.push(Suggestion { word: entry.word.clone(), distance: edits, count: entry.count })
+            }
+        }
+    }
+    hits.sort_by { a, b =>
+        if a.distance != b.distance { a.distance.cmp(b.distance) }
+        else if a.count != b.count { b.count.cmp(a.count) }
+        else { a.word.cmp(b.word) }
+    }
+    if hits.len() > limit { hits.truncate(limit) }
+    hits
+}
