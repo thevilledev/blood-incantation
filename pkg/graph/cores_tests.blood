@@ -1,0 +1,98 @@
+namespace incantation.graph
+
+// NetworkX 3.7: core_number, triangles and transitivity on karate_club_graph().
+test "karate club cores and closed triples" {
+    let g = karate_club()?
+    let cores: Vec<u64> = [
+        4, 4, 4, 4, 3, 3, 3, 4, 4, 2, 3, 1, 2, 4, 2, 2, 2,
+        2, 2, 3, 2, 2, 2, 3, 3, 3, 2, 3, 3, 3, 4, 3, 4, 4,
+    ]
+    let counts: Vec<u64> = [
+        18, 12, 11, 10, 2, 3, 3, 6, 5, 0, 2, 0, 1, 6, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 4, 1, 1, 1, 1, 1, 4, 3, 3, 13, 15,
+    ]
+    assert core_numbers(g)? == cores
+    let result = triangles(g)?
+    assert result.per_vertex == counts
+    assert result.total == 45
+    assert (result.transitivity - 0.2556818181818182).abs() < 1e-15
+}
+
+// Recompute surviving degrees from scratch until each k-core stabilizes.
+priv fn naive_cores(adj: Vec<bool>, n: u64) -> Vec<u64> {
+    let cores: Vec<u64> = Vec.filled(n, 0)
+    let active: Vec<bool> = Vec.filled(n, true)
+    for k: u64 in 1..n {
+        loop {
+            let changed = false
+            for u: u64 in 0..n {
+                if !active[u] { continue }
+                let degree: u64 = 0
+                for v: u64 in 0..n {
+                    if active[v] && adj[u * n + v] { degree += 1 }
+                }
+                if degree < k {
+                    active[u] = false
+                    changed = true
+                }
+            }
+            if !changed { break }
+        }
+        for u: u64 in 0..n {
+            if active[u] { cores[u] = k }
+        }
+    }
+    cores
+}
+
+// Enumerate unordered pairs of neighbors at each possible center.
+priv fn naive_triangles(adj: Vec<bool>, n: u64) -> Triangles {
+    let counts: Vec<u64> = Vec.filled(n, 0)
+    let triples: u64 = 0
+    let closed: u64 = 0
+    for u: u64 in 0..n {
+        for v: u64 in 0..n {
+            if !adj[u * n + v] { continue }
+            for w: u64 in 0..v {
+                if !adj[u * n + w] { continue }
+                triples += 1
+                if adj[v * n + w] {
+                    counts[u] += 1
+                    closed += 1
+                }
+            }
+        }
+    }
+    let ratio = if triples == 0 { 0.0 } else { closed.to_f64() / triples.to_f64() }
+    Triangles { per_vertex: move counts, total: closed / 3, transitivity: ratio }
+}
+
+test "cores and triangles match dense oracles on seeded multigraphs including empty graphs" {
+    let seed: u64 = 34
+    for n: u64 in 0..17 {
+        for trial: u64 in 0..16 {
+            let edges: Vec<(graph.NodeId, graph.NodeId, u64)> = []
+            let adj: Vec<bool> = Vec.filled(n * n, false)
+            for i: u64 in 0..n * trial {
+                seed = seed.wrapping_add(0x9e3779b97f4a7c15)
+                let bits = std.hash.mix64(seed)
+                let u = bits % n
+                let v = (bits >> 32) % n
+                edges.push((node(u), node(v), i))
+                edges.push((node(u), node(u), i))
+                edges.push((node(v), node(u), 0))
+                if u != v {
+                    adj[u * n + v] = true
+                    adj[v * n + u] = true
+                }
+            }
+            let g = graph.CsrUnGraph.from_weighted_edges(n, edges.view_of())?
+            assert core_numbers(g)? == naive_cores(adj, n)
+            let got = triangles(g)?
+            let expected = naive_triangles(adj, n)
+            assert got.per_vertex == expected.per_vertex
+            assert got.total == expected.total
+            assert got.transitivity == expected.transitivity
+        }
+    }
+}

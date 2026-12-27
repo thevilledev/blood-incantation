@@ -1,0 +1,27 @@
+namespace bench
+
+priv fn measure_cores(shape: str, hubs: u64) needs { std.sys.Stdio } fails { std.sys.IoError, graph.Error } {
+    let n: u64 = 100_000
+    let edges: Vec<(graph.NodeId, graph.NodeId, u64)> = Vec.with_capacity(800_000)
+    for u: u64 in 0..hubs {
+        for v: u64 in hubs..n { edges.push((id(u), id(v), 1)) }
+    }
+    for i: u64 in edges.len()..800_000 {
+        let bits = std.hash.mix64(i)
+        let u = hubs + bits % (n - hubs)
+        let v = hubs + (bits >> 32) % (n - hubs)
+        edges.push((id(u), id(v), 1))
+    }
+    let g = graph.CsrUnGraph.from_weighted_edges(n, edges.view_of())?
+    let start = std.perf.now_ns()
+    let cores = incantation.graph.core_numbers(g)?
+    let middle = std.perf.now_ns()
+    let result = incantation.graph.triangles(g)?
+    let finish = std.perf.now_ns()
+    report("cores $shape n=$n edges=${edges.len()} core_ns=${middle - start} triangle_ns=${finish - middle} core0=${cores[0]} triangles=${result.total} transitivity=${result.transitivity}")?
+}
+
+priv fn run_cores() needs { std.sys.Stdio } fails { std.sys.IoError, graph.Error } {
+    measure_cores("uniform", 0)?
+    measure_cores("hubs", 4)?
+}
