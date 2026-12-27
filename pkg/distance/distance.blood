@@ -122,6 +122,8 @@ pub fn jaro_winkler(a: str, b: str) -> f64 {
     }
     let count = matched.len().to_f64()
     let score = (count / n.to_f64() + count / y.len().to_f64() + 1.0 - (different / 2).to_f64() / count) / 3.0
-    if score <= 0.7 { return score }
+    // Rounding the three terms can move an exact 0.7 across the bonus threshold.
+    if (score - 0.7).abs() <= 4.0e-16 { return 0.7 }
+    if score < 0.7 { return score }
     score + 0.1 * prefix.to_f64() * (1.0 - score)
 }

@@ -71,3 +71,8 @@ test "Jaro Winkler reference scores" {
     check_score("ab", "ba", 0.0)
     check_score("", "", 1.0)
 }
+
+test "Jaro at the exact threshold receives no prefix bonus" {
+    check_score("abcd", "abcdxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", 0.7)
+    check_score("abcd", "abcdxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", 0.8205128205128205)
+}
