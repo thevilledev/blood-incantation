@@ -1,0 +1,31 @@
+namespace bench
+
+priv fn measure_dominators(label: str, n: u64, edges: Vec<(graph.NodeId, graph.NodeId)>) needs { std.sys.Stdio } fails { std.sys.IoError, graph.Error, incantation.graph.Error } {
+    let g = graph.CsrDiGraph.from_edges(n, edges.view_of())?
+    let start = std.perf.now_ns()
+    let parents = incantation.graph.dominators(g, 0)?
+    let elapsed = std.perf.now_ns() - start
+    let checksum: u64 = 0
+    for parent in parents {
+        if parent is .Some(p) { checksum += p }
+    }
+    report("dominators $label n=$n edges=${edges.len()} ns=$elapsed checksum=$checksum")?
+}
+
+priv fn run_dominators() needs { std.sys.Stdio } fails { std.sys.IoError, graph.Error, incantation.graph.Error } {
+    let n: u64 = 100_000
+    let edges: Vec<(graph.NodeId, graph.NodeId)> = Vec.with_capacity(300_000)
+    for u: u64 in 0..n {
+        edges.push((id(u), id((u + 1) % n)))
+        edges.push((id(u), id(std.hash.mix64(u) % n)))
+        edges.push((id(u), id(std.hash.mix64(n + u) % n)))
+    }
+    measure_dominators("ring", n, edges)?
+    edges.clear()
+    let chain: u64 = 10_000
+    for u: u64 in 1..chain {
+        edges.push((id(u - 1), id(u)))
+        if u >= chain / 2 { edges.push((id(u), id(chain - 1 - u))) }
+    }
+    measure_dominators("nested", chain, edges)?
+}
