@@ -62,13 +62,18 @@ priv fn order_paths(mut data: History) {
     }
 }
 
+@derive(Copy)
+priv struct UnmergedIndex {}
+
 priv fn history(mut queries: Vec<str>, staged: bool, excluded: Vec<str>) -> History
-    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, git.Error, git.index.Error } {
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, git.Error, git.index.Error, UnmergedIndex } {
     let repo = git.open(".")?
     let store = git.object.Store.open(repo)?
     let result = History { ids: Map.new() }
     let .Some(head) = git.refs.resolve_head(repo)? else { return result }
-    let ix = git.index.read_with(repo.git_dir, git.index.Options { include_oids: true })?
+    let options = if staged { git.index.Options.all_with_oids() } else { git.index.Options {} }
+    let ix = git.index.read_with(repo.git_dir, options)?
+    if staged && ix.has_conflicts() { fail UnmergedIndex {} }
     let paths = present(repo, ix, excluded)?
     if staged {
         let tip = store.read_commit(head)?

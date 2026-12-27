@@ -24,7 +24,7 @@ cochange score --exclude CHANGELOG.md --exclude package-lock.json
   seeds. One commit touching two seeds and a candidate counts twice.
 - `check --staged` uses the index diff against HEAD as seeds, including
   staged deletions. It omits all staged paths from suggestions. Empty output
-  means there are no suggestions.
+  means there are no suggestions. Resolve index conflicts before checking.
 - `groups` prints a JSON array for each multi-file Leiden community
   (minimum edge weight 0.5, resolution 1, seed 42).
 - All commands accept repeated `--exclude` arguments. Each matches a whole

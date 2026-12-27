@@ -46,7 +46,13 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs }
         std.sys.Stdio.write_err_bytes("usage: cochange (related PATH... | groups | check --staged | score) [--exclude NAME]...\n")?
         return 2
     }
-    let data = history(mut opts.paths, opts.command == "check", opts.excluded)?
+    let data = try { history(mut opts.paths, opts.command == "check", opts.excluded)? } catch {
+        UnmergedIndex {} => {
+            std.sys.Stdio.eprintln("Resolve index conflicts before checking staged changes.")
+            return 2
+        },
+        _ => ?,
+    }
     if data.shallow { std.sys.Stdio.write_err_bytes("warning: shallow history, skipping boundary commits\n")? }
     let used = data.changes.len()
     if used < 10 { std.sys.Stdio.write_err_bytes("warning: only $used usable commits, predictions may be unreliable\n")? }
