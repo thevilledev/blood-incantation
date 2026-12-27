@@ -17,3 +17,57 @@ test "Jaro Winkler" {
     assert jaro_winkler("", "a") == 0.0
     assert jaro_winkler("x", "x") == 1.0
 }
+
+test "cutoff parity for all binary scalar strings through length four" {
+    let words: Vec<str> = [""]
+    for _ in 0..4 {
+        let size = words.len()
+        for i: u64 in size / 2..size {
+            let word = words[i].clone()
+            words.push("${word}a")
+            words.push("${word}😀")
+        }
+    }
+    for a in words {
+        for b in words {
+            let exact = levenshtein(a, b)
+            for k: u64 in 0..=5 {
+                let result = within(a, b, k)
+                if exact <= k {
+                    assert (result ?? std.u64.MAX) == exact
+                } else {
+                    assert result is .None
+                }
+            }
+        }
+    }
+}
+
+test "trimmed ends and shifted bands" {
+    assert within("😀日本🌍", "😀🌍", 2) is .Some(2)
+    assert within("😀🌍", "😀日本🌍", 1) is .None
+    assert within("a日本b", "日本", 2) is .Some(2)
+    assert within("abcdef", "bcdefa", 2) is .Some(2)
+    assert within("abcdef", "fabcde", 2) is .Some(2)
+    assert within("abcdef", "uvwxyz", 5) is .None
+    assert within("abcdef", "uvwxyz", std.u64.MAX) is .Some(6)
+}
+
+// Reference values from RapidFuzz 3.14.3, including odd transposition
+// counts, repeated scalars and a common prefix longer than four.
+priv fn check_score(a: str, b: str, expected: f64) {
+    let score = jaro_winkler(a, b)
+    assert score > expected - 0.000000000001
+    assert score < expected + 0.000000000001
+}
+
+test "Jaro Winkler reference scores" {
+    check_score("abcdXYZ", "bcadXYZ", 0.9523809523809524)
+    check_score("😀😀日本a", "😀日😀本b", 0.805)
+    check_score("aaaabbbb", "bbaaaabb", 0.8690476190476191)
+    check_score("prefixx", "prefixy", 0.9428571428571428)
+    check_score("a", "abcdefgh", 0.7375)
+    check_score("abcdefgh", "a", 0.7375)
+    check_score("ab", "ba", 0.0)
+    check_score("", "", 1.0)
+}
