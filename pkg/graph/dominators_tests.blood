@@ -81,3 +81,92 @@ test "dominator ancestors match vertex deletion on seeded directed graphs" {
         }
     }
 }
+
+// Parent links always lead to a larger postorder number, except at the root.
+priv fn intersect_dominators(parent: Vec<u64>, post: Vec<u64>, a: u64, b: u64) -> u64 {
+    let left = a
+    let right = b
+    while left != right {
+        if post[left] < post[right] {
+            left = parent[left]
+        } else {
+            right = parent[right]
+        }
+    }
+    left
+}
+
+// Immediate dominators indexed by vertex. None at any index other than
+// root means unreachable. Cooper–Harvey–Kennedy can take quadratic time.
+priv fn reference_dominators(g: graph.CsrDiGraph<(), ()>, root: u64) -> Vec<Option<u64>> fails { graph.Error, Error } {
+    let n = g.node_count()
+    if root >= n { fail Error.InvalidParameters {} }
+    let order = g.dfs_postorder(node(root))?
+    let post: Vec<u64> = Vec.filled(n, 0)
+    let predecessors: Vec<Vec<u64>> = Vec.filled(n, [])
+    // Only reachable sources contribute. Store IDs without cloning weights.
+    for i: u64 in 0..order.len() {
+        let u = order[i].index()
+        post[u] = i
+        for target in g.neighbor_ids_raw(order[i])? {
+            predecessors[target.to_u64()].push(u)
+        }
+    }
+
+    // n marks unknown parents. The DFS tree parent is already known on
+    // the first visit in reverse postorder, even with incoming back edges.
+    let parent: Vec<u64> = Vec.filled(n, n)
+    parent[root] = root
+    loop {
+        let changed = false
+        for step: u64 in 1..order.len() {
+            let v = order[order.len() - 1 - step].index()
+            let candidate = n
+            for p in predecessors[v] {
+                if parent[p] == n { continue }
+                if candidate == n {
+                    candidate = p
+                } else {
+                    candidate = intersect_dominators(parent, post, candidate, p)
+                }
+                if candidate == root { break }
+            }
+            if candidate != parent[v] {
+                parent[v] = candidate
+                changed = true
+            }
+        }
+        if !changed { break }
+    }
+    let result: Vec<Option<u64>> = Vec.filled(n, .None)
+    for v: u64 in 0..n {
+        if v != root && parent[v] != n { result[v] = .Some(parent[v]) }
+    }
+    result
+}
+
+test "dominators of a doubly linked list held at both ends" {
+    let n: u64 = 20_000
+    let pairs: Vec<(u64, u64)> = [(0, 1), (0, n - 1)]
+    for v: u64 in 1..n - 1 {
+        pairs.push((v, v + 1))
+        pairs.push((v + 1, v))
+    }
+    let parents = dominators(dependency_graph(n, pairs)?, 0)?
+    for v: u64 in 1..n { assert parents[v] == .Some(0) }
+}
+
+test "dominators match Cooper–Harvey–Kennedy on larger seeded graphs" {
+    let seed: u64 = 123
+    for trial: u64 in 1..11 {
+        let n = 200 * trial
+        let pairs: Vec<(u64, u64)> = []
+        for _ in 0..n * (2 + trial % 4) {
+            seed = std.hash.mix64(seed.wrapping_add(1))
+            pairs.push((seed % n, (seed >> 32) % n))
+        }
+        let g = dependency_graph(n, pairs)?
+        let root = std.hash.mix64(seed) % n
+        assert dominators(g, root)? == reference_dominators(g, root)?
+    }
+}

@@ -28,4 +28,13 @@ priv fn run_dominators() needs { std.sys.Stdio } fails { std.sys.IoError, graph.
         if u >= chain / 2 { edges.push((id(u), id(chain - 1 - u))) }
     }
     measure_dominators("nested", chain, edges)?
+    edges.clear()
+    let entries: u64 = 20_000
+    edges.push((id(0), id(1)))
+    edges.push((id(0), id(entries)))
+    for v: u64 in 1..entries {
+        edges.push((id(v), id(v + 1)))
+        edges.push((id(v + 1), id(v)))
+    }
+    measure_dominators("linked", entries + 1, edges)?
 }

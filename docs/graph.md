@@ -32,7 +32,7 @@ Here V counts vertices and E counts edges.
 | `personalized_pagerank(g, seeds, damping, tolerance, limit)` | Directed, finite nonnegative f64 weights. Supply (vertex ID, weight) pairs with positive total weight. Duplicate seeds add together. Zero-weight rows restart at the seeds. Stops on total L1 change from a uniform start. | O(V + E) per iteration | O(V) |
 | `transitive_reduction(g)` | DAG. Returns sorted unique pairs preserving reachability. With K retained edges and W = ⌈V/64⌉ words per row. | O((V + K)W + E log(E + 1)) | O(VW + E) |
 | `critical_path(g, durations)` | DAG. One u64 duration per vertex. Returns earliest and latest starts, project length and a critical path. | O(V + E) | O(V) |
-| `dominators(g, root)` | Directed. Each entry holds the closest strict dominator. `None` at the root marks the tree root. Any other `None` means unreachable. Out-of-range roots fail with `InvalidParameters`. | Cooper–Harvey–Kennedy, quadratic worst case on sparse control-flow graphs | O(V + E) |
+| `dominators(g, root)` | Directed. Each entry holds the closest strict dominator. `None` at the root marks the tree root. Any other `None` means unreachable. Out-of-range roots and vertex counts above 2³² − 1 fail with `InvalidParameters`. | Lengauer–Tarjan with path compression, O(V + E log V) | O(V + E) |
 | `betweenness(g)` | Directed, unweighted Brandes scores, unnormalized and excluding endpoints. Parallel arcs count separately. | O(V(V + E)) | O(V) |
 | `floyd_warshall(g)` | Directed i64 costs. Query `get(a, b)` for the cost or `.None` for unreachable or invalid vertices. | O(V³) | O(V²) |
 | `minimum_spanning_forest(g)` | Undirected i64 weights. Returns selected edges across every component. | O(V + E log E) | O(V + E) |
