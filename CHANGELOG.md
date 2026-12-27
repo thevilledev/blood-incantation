@@ -32,6 +32,7 @@
 - Add bipartite matching with minimum vertex covers and rectangular minimum-cost assignment.
 - Add streaming multi-pattern matching, string distances, interval trees and suffix arrays.
 - Add union–find, minimum spanning forests, PageRank, betweenness, all-pairs shortest paths and max flow.
+- Add minimum-cost flow with signed unit costs, a flow limit and per-edge flows in CSR order.
 - Add MinHash with locality-sensitive hashing and HNSW with an exact search baseline.
 - Add Unicode 18.0.0 normalization and conformance checks for all four UAX #15 forms.
 - Add a packed Hilbert R-tree for closed rectangle intersections and nearest boxes.

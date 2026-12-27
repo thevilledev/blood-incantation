@@ -1,0 +1,153 @@
+namespace incantation.graph
+
+priv fn priced_graph(n: u64, input: Vec<(u64, u64, u64, i64)>) -> graph.CsrDiGraph<(), CostArc> fails { graph.Error } {
+    let edges: Vec<(graph.NodeId, graph.NodeId, CostArc)> = []
+    for (u, v, capacity, cost) in input {
+        edges.push((node(u), node(v), CostArc { capacity, cost }))
+    }
+    graph.CsrDiGraph.from_weighted_edges(n, edges.view_of())?
+}
+
+// NetworkX 3.7 max_flow_min_cost and cost_of_flow.
+test "minimum cost transport, capped and exhausted" {
+    let g = priced_graph(4, [(0,1,4,1), (0,2,2,2), (1,2,2,1), (1,3,3,3), (2,3,5,1)])?
+    let full = min_cost_flow(g, 0, 3, std.u64.MAX)?
+    assert full.value == 6 && full.cost == 20
+    assert full.flows == [4,2,2,2,4]
+    let part = min_cost_flow(g, 0, 3, 3)?
+    assert part.value == 3 && part.cost == 9
+    assert min_cost_flow(g, 0, 3, 0)?.flows == [0,0,0,0,0]
+    assert min_cost_flow(g, 3, 0, 1)?.value == 0
+    for sink: u64 in [0u64,4] {
+        let invalid = try {
+            let _ = min_cost_flow(g, 0, sink, 1)?
+            false
+        } catch { Error.InvalidTerminals {} => true, _ => ? }
+        assert invalid
+    }
+}
+
+test "minimum cost reroutes using reverse edges and keeps disconnected prices" {
+    let g = priced_graph(7, [
+        (0,1,1,0), (0,2,1,0), (1,3,1,-5), (1,4,1,-4),
+        (2,3,1,-4), (2,4,1,8), (3,5,1,0), (4,5,1,0), (6,3,1,-20),
+    ])?
+    assert min_cost_flow(g, 0, 5, 1)?.cost == -5
+    let result = min_cost_flow(g, 0, 5, 2)?
+    assert result.cost == -8 && result.flows == [1,1,0,1,1,0,1,1,0]
+    let tie = priced_graph(4, [(0,1,1,1), (0,2,1,1), (1,3,1,0), (2,3,1,0)])?
+    assert min_cost_flow(tie, 0, 3, 1)?.flows == [1,0,1,0]
+}
+
+test "minimum cost rejects spare negative cycles even outside the source component" {
+    let g = priced_graph(4, [(0,1,1,2), (2,3,1,-2), (3,2,1,1)])?
+    let looped = priced_graph(4, [(0,0,1,-1)])?
+    let extreme = priced_graph(4, [(2,3,1,std.i64.MIN), (3,2,1,-1)])?
+    for network in [g, looped, extreme] {
+        let rejected = try {
+            let _ = min_cost_flow(network, 0, 1, 0)?
+            false
+        } catch { Error.NegativeCycle {} => true, _ => ? }
+        assert rejected
+    }
+    let empty = priced_graph(2, [(0,1,2,3), (1,0,0,-5)])?
+    assert min_cost_flow(empty, 0, 1, 4)?.flows == [2,0]
+}
+
+test "minimum cost signed boundaries and checked paths, products and totals" {
+    let free = priced_graph(2, [(0,1,std.u64.MAX,0)])?
+    assert min_cost_flow(free, 0, 1, std.u64.MAX)?.value == std.u64.MAX
+    let lowest = priced_graph(2, [(0,1,1,std.i64.MIN)])?
+    assert min_cost_flow(lowest, 0, 1, 1)?.cost == std.i64.MIN
+    let large = priced_graph(2, [(0,1,std.u64.MAX,-1)])?
+    assert min_cost_flow(large, 0, 1, std.i64.MIN.to_u64())?.cost == std.i64.MIN
+    let path = priced_graph(3, [(0,2,1,std.i64.MAX), (2,1,1,1)])?
+    let product = priced_graph(2, [(0,1,2,std.i64.MAX)])?
+    let total = priced_graph(2, [(0,1,1,std.i64.MAX), (0,1,1,1)])?
+    let underflow = priced_graph(3, [(0,2,1,std.i64.MIN), (2,1,1,-1)])?
+    for network in [path, product, total, large, underflow] {
+        let overflow = try {
+            let _ = min_cost_flow(network, 0, 1, std.u64.MAX)?
+            false
+        } catch { std.Overflow {} => true, _ => ? }
+        assert overflow
+    }
+}
+
+// Mixed-radix enumeration of all integral edge assignments on four vertices.
+priv fn brute_transport(edges: Vec<(u64, u64, u64, i64)>, limit: u64) -> (u64, i64) {
+    let count: u64 = 1
+    for (_, _, capacity, _) in edges { count *= capacity + 1 }
+    let best: u64 = 0
+    let cost: i64 = 0
+    for code: u64 in 0..count {
+        let digits = code
+        let balance: Vec<i64> = [0,0,0,0]
+        let total: i64 = 0
+        for (u, v, capacity, unit) in edges {
+            let amount = (digits % (capacity + 1)).to_i64()
+            digits /= capacity + 1
+            balance[u] -= amount
+            balance[v] += amount
+            total += unit * amount
+        }
+        if balance[1] != 0 || balance[2] != 0 || balance[3] < 0 { continue }
+        let value = balance[3].to_u64()
+        if value > limit { continue }
+        if value > best || (value == best && total < cost) {
+            best = value
+            cost = total
+        }
+    }
+    (best, cost)
+}
+
+test "minimum cost agrees with enumeration, Dinic and residual optimality" {
+    for seed: u64 in 0..100 {
+        let edges: Vec<(u64, u64, u64, i64)> = []
+        let capacities: Vec<(graph.NodeId, graph.NodeId, u64)> = []
+        for j: u64 in 0..7 {
+            let bits = std.hash.mix64(seed * 7 + j)
+            let u = bits % 4
+            let v = (bits / 4) % 4
+            let capacity = (bits / 16) % 3
+            // Vertex differences telescope around cycles.
+            let unit = ((bits / 48) % 5).to_i64() + u.to_i64() - v.to_i64()
+            edges.push((u, v, capacity, unit))
+            capacities.push((node(u), node(v), capacity))
+        }
+        let g = priced_graph(4, edges)?
+        let plain = graph.CsrDiGraph.from_weighted_edges(4, capacities.view_of())?
+        let maximum = max_flow(plain, 0, 3)?.value
+        for limit: u64 in [1u64, std.u64.MAX] {
+            let result = min_cost_flow(g, 0, 3, limit)?
+            let (value, cost) = brute_transport(edges, limit)
+            assert result.value == std.num.min(maximum, limit)
+            assert result.value == value && result.cost == cost
+            let balance: Vec<i64> = [0,0,0,0]
+            let remaining: Vec<(graph.NodeId, graph.NodeId, i64)> = []
+            let total: i64 = 0
+            let index: u64 = 0
+            for u: u64 in 0..4 {
+                let neighbors = g.neighbor_ids_raw(node(u))?
+                let weights = g.edge_weights_of(node(u))?
+                for j: u64 in 0..neighbors.len() {
+                    let v = neighbors[j].to_u64()
+                    let edge = weights[j]
+                    let amount = result.flows[index]
+                    index += 1
+                    assert amount <= edge.capacity
+                    balance[u] -= amount.to_i64()
+                    balance[v] += amount.to_i64()
+                    total += amount.to_i64() * edge.cost
+                    if amount < edge.capacity { remaining.push((node(u), node(v), edge.cost)) }
+                    if amount > 0 { remaining.push((node(v), node(u), -edge.cost)) }
+                }
+            }
+            assert index == result.flows.len() && total == result.cost
+            assert balance == [-value.to_i64(), 0, 0, value.to_i64()]
+            let residual_graph = graph.CsrDiGraph.from_weighted_edges(4, remaining.view_of())?
+            let _ = floyd_warshall(residual_graph)?
+        }
+    }
+}

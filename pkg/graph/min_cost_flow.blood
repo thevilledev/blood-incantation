@@ -1,0 +1,150 @@
+namespace incantation.graph
+
+@derive(Copy)
+pub struct CostArc { pub capacity: u64, pub cost: i64 }
+
+pub struct CostFlow {
+    pub value: u64
+    pub cost: i64
+    /// One entry per original edge in CSR order, including zero capacities.
+    pub flows: Vec<u64>
+}
+
+// Each pair occupies consecutive slots. The odd slot's residual capacity
+// is the original edge's flow. Store the original cost even on the reverse
+// arc so that a cost of i64.MIN never needs to be negated.
+@derive(Copy)
+priv struct CostResidual { priv to: u64, priv spare: u64, priv cost: i64 }
+
+// Bellman-Ford from a virtual zero-cost source adjacent to every vertex.
+priv fn initial_prices(rows: Vec<Vec<u64>>, arcs: Vec<CostResidual>, mut price: Vec<i64>) fails { Error, std.Overflow } {
+    // Keep a signed carry per price during cycle detection. A large
+    // negative cycle can underflow i64 before the final pass.
+    let carry: Vec<i64> = Vec.filled(rows.len(), 0)
+    for pass: u64 in 0..rows.len() {
+        let changed = false
+        for u: u64 in 0..rows.len() {
+            for i in rows[u] {
+                let edge = arcs[i]
+                if edge.spare == 0 { continue }
+                let high = carry[u]
+                let candidate = price[u].checked_add(edge.cost) catch {
+                    std.Overflow {} => {
+                        high = high.checked_add(if edge.cost < 0 { -1 } else { 1 })?
+                        price[u].wrapping_add(edge.cost)
+                    }
+                }
+                if high > carry[edge.to] || (high == carry[edge.to] && candidate >= price[edge.to]) { continue }
+                if pass + 1 == rows.len() { fail Error.NegativeCycle {} }
+                carry[edge.to] = high
+                price[edge.to] = candidate
+                changed = true
+            }
+        }
+        if !changed {
+            for high in carry {
+                if high != 0 { fail std.Overflow {} }
+            }
+            return
+        }
+    }
+}
+
+@derive(Copy, Eq, Ord)
+priv struct CostKey { priv distance: u64, priv vertex: u64 }
+
+// Store tentative new prices instead of reduced distances. Their difference
+// from the old prices is the Dijkstra key. Bias both signed values to get
+// their exact nonnegative difference even when it exceeds i64.MAX.
+priv fn cost_paths(rows: Vec<Vec<u64>>, arcs: Vec<CostResidual>, source: u64, mut price: Vec<i64>, mut parent: Vec<u64>) fails { std.Overflow } {
+    let next = price.clone()
+    let settled = Vec.filled(rows.len(), false)
+    for p in mut parent { p = NONE }
+    let queue: std.BinaryHeap<std.Reverse<CostKey>> = std.BinaryHeap.new()
+    queue.push(std.Reverse.new(CostKey { distance: 0, vertex: source }))
+    while queue.pop() is .Some(entry) {
+        let u = entry.value.vertex
+        if settled[u] { continue }
+        settled[u] = true
+        for i in rows[u] {
+            let edge = arcs[i]
+            let v = edge.to
+            if edge.spare == 0 || settled[v] { continue }
+            let candidate = if i % 2 == 0 {
+                next[u].checked_add(edge.cost)?
+            } else {
+                next[u].checked_sub(edge.cost)?
+            }
+            if parent[v] != NONE && candidate >= next[v] { continue }
+            next[v] = candidate
+            parent[v] = i
+            let sign = std.i64.MIN.to_u64()
+            let distance = (candidate.to_u64() ^ sign).checked_sub(price[v].to_u64() ^ sign)?
+            queue.push(std.Reverse.new(CostKey { distance, vertex: v }))
+        }
+    }
+    // Unreachable vertices retain their old prices.
+    price = move next
+}
+
+priv fn shipment_cost(amount: u64, unit: i64) -> i64 fails { std.Overflow } {
+    if unit == 0 { return 0 }
+    if amount > std.i64.MAX.to_u64() {
+        if amount == std.i64.MIN.to_u64() && unit == -1 { return std.i64.MIN }
+        fail std.Overflow {}
+    }
+    amount.to_i64().checked_mul(unit)?
+}
+
+/// Cheapest flow up to limit (u64.MAX for maximum flow). Rejects negative
+/// cycles anywhere with spare capacity. Each shortest path sends its full
+/// bottleneck, but large capacities can still require many augmentations.
+pub fn min_cost_flow<N>(g: graph.CsrDiGraph<N, CostArc>, source: u64, sink: u64, limit: u64) -> CostFlow fails { graph.Error, Error, std.Overflow } {
+    let n = g.node_count()
+    if source >= n || sink >= n || source == sink { fail Error.InvalidTerminals {} }
+    let rows: Vec<Vec<u64>> = Vec.filled(n, [])
+    let arcs: Vec<CostResidual> = Vec.with_capacity(g.edge_count().checked_mul(2)?)
+    let negative = false
+    for u: u64 in 0..n {
+        let neighbors = g.neighbor_ids_raw(node(u))?
+        let weights = g.edge_weights_of(node(u))?
+        for j: u64 in 0..neighbors.len() {
+            let v = neighbors[j].to_u64()
+            let edge = weights[j]
+            if edge.cost < 0 && edge.capacity > 0 { negative = true }
+            rows[u].push(arcs.len())
+            arcs.push(CostResidual { to: v, spare: edge.capacity, cost: edge.cost })
+            rows[v].push(arcs.len())
+            arcs.push(CostResidual { to: u, spare: 0, cost: edge.cost })
+        }
+    }
+    let price: Vec<i64> = Vec.filled(n, 0)
+    if negative { initial_prices(rows, arcs, mut price)? }
+    let parent = Vec.filled(n, NONE)
+    let value: u64 = 0
+    let cost: i64 = 0
+    while value < limit {
+        cost_paths(rows, arcs, source, mut price, mut parent)?
+        if parent[sink] == NONE { break }
+        let amount = limit - value
+        let v = sink
+        while v != source {
+            let i = parent[v]
+            amount = std.num.min(amount, arcs[i].spare)
+            v = arcs[i ^ 1].to
+        }
+        let unit = price[sink].checked_sub(price[source])?
+        cost = cost.checked_add(shipment_cost(amount, unit)?)?
+        value += amount
+        v = sink
+        while v != source {
+            let i = parent[v]
+            arcs[i].spare -= amount
+            arcs[i ^ 1].spare += amount
+            v = arcs[i ^ 1].to
+        }
+    }
+    let flows: Vec<u64> = Vec.with_capacity(g.edge_count())
+    for j: u64 in 0..g.edge_count() { flows.push(arcs[j * 2 + 1].spare) }
+    CostFlow { value, cost, flows: move flows }
+}

@@ -37,6 +37,7 @@ Here V counts vertices and E counts edges.
 | `minimum_spanning_forest(g)` | Undirected i64 weights. Returns selected edges across every component. | O(V + E log E) | O(V + E) |
 | `leiden(g, resolution, seed)` | Undirected f64 weights. Returns connected communities numbered by first appearance, their count and resolution-adjusted modularity. | O(V + E) per full sweep plus revisited neighborhoods | O(V + E) |
 | `max_flow(g, source, sink)` | Directed u64 capacities. Returns the maximum flow value and source side of a minimum cut. | O(V²E) for Dinic plus graph setup | O(V + E) |
+| `min_cost_flow(g, source, sink, limit)` | Directed `CostArc` edges with u64 capacity and i64 unit cost. Returns value, total cost and flows in CSR edge order. | O(V(V + E)) setup for negative costs, then O(V + E log(E + 1)) per shortest path | O(V + E) |
 
 Use finite damping in [0, 1) and a finite nonnegative absolute L1 tolerance.
 Betweenness uses floating-point path counts and reports overflow if a count becomes
@@ -64,3 +65,11 @@ slack. The path starts at the lowest-ID critical source and follows the lowest-I
 successor that keeps it critical through to a sink. An empty graph has length
 zero and an empty path. A duration count mismatch returns `InvalidParameters`
 and a finish time above u64 returns `std.Overflow`.
+
+For minimum-cost flow, pass `std.u64.MAX` for the cheapest maximum flow.
+If the network cannot carry the limit, the result contains the amount sent.
+Bellman–Ford rejects any negative cycle with spare capacity, even in a
+disconnected component. Prices, path costs, augmentation costs and the
+running total must fit i64. Each Dijkstra search sends the full available
+bottleneck up to the remaining limit. Large capacities can still be slow
+when many augmentations are needed.
