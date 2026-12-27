@@ -27,6 +27,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [sample](pkg/sample) | Draw weighted choices, uniform subsets, reservoirs and exponential, gamma, Poisson and binomial variates. Seeded streams differ from NumPy and are unsuitable for secrets. |
 | [language](pkg/language) | Detect 70 languages with ISO 639-3 codes and whatlang 0.18.0 confidence. Use at least 50 letters when possible. Only the first 8 KiB count. |
 | [segment](pkg/segment) | Find Unicode 18 word and sentence boundaries and visit alphanumeric word spans |
+| [textscore](pkg/textscore) | Compare generated text with BLEU, chrF, ROUGE-N/L and word or character error rates. Use identical tokenization for comparable scores. |
 | [textsplit](pkg/textsplit) | Split text into trimmed UTF-8 spans with a caller-supplied token budget and optional overlap |
 | [stats](pkg/stats) | Merge running summaries, evaluate distribution tails and normal quantiles, run Welch and KS tests and compute Pearson and Spearman correlations |
 | [stem](pkg/stem) | Stem lowercase English words with Snowball Porter2 3.2.1 |

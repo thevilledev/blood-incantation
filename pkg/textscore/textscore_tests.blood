@@ -1,0 +1,121 @@
+namespace incantation.textscore
+
+priv fn close(actual: f64, expected: f64) -> bool {
+    (actual - expected).abs() < 1e-10
+}
+
+priv fn all_fields(score: Rouge, value: f64) -> bool {
+    close(score.precision, value) && close(score.recall, value) && close(score.f1, value)
+}
+
+priv fn split_chars(s: str) -> Vec<str> {
+    let result: Vec<str> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let end = i + std.text.decode_char(s, i).len
+        result.push(s[i..end].clone())
+        i = end
+    }
+    result
+}
+
+// sacrebleu 2.6.0 (tokenize=none), rouge_score 0.1.2, jiwer 4.0.0
+test "corpus and sentence scores match the pinned libraries" {
+    let h: Vec<str> = ["the cat sat on the mat", "there is a cat on a mat"]
+    let r: Vec<str> = ["the cat is on the mat", "there is a cat on the mat"]
+    let words: Vec<Vec<str>> = [h[0].split(" "), h[1].split(" ")]
+    let refs: Vec<Vec<Vec<str>>> = [[r[0].split(" ")], [r[1].split(" ")]]
+    assert close(bleu(words, refs) ?? -1.0, 51.13591498978437)
+    assert close(chrf(h, r) ?? -1.0, 67.77259026247916)
+    assert close(chrf(h.view_of()[..1], r.view_of()[..1]) ?? -1.0, 64.5779420625287)
+    assert all_fields(rouge_n(words[0], refs[0][0], 1), 0.8333333333333334)
+    assert all_fields(rouge_n(words[0], refs[0][0], 2), 0.6)
+    assert all_fields(rouge_l(words[0], refs[0][0]), 0.8333333333333334)
+    let word_errors: f64 = 0.0
+    let char_errors: f64 = 0.0
+    for i in 0..2 {
+        word_errors += (error_rate(words[i], refs[i][0]) ?? -1.0) * refs[i][0].len().to_f64()
+        let chars = split_chars(r[i])
+        char_errors += (error_rate(split_chars(h[i]), chars) ?? -1.0) * chars.len().to_f64()
+    }
+    assert close(word_errors / 13.0, 2.0 / 13.0)
+    assert close(char_errors / 46.0, 0.13043478260869565)
+}
+
+test "BLEU clips by maximum, prefers shorter ties and smooths successive zeros" {
+    let h: Vec<Vec<str>> = ["a a a a a a".split(" ")]
+    let refs: Vec<Vec<Vec<str>>> = [["b b a a a b b".split(" "), "a a a b b".split(" ")]]
+    assert close(bleu(h, refs) ?? -1.0, 30.213753973567677)
+    let four: Vec<Vec<str>> = [["a", "b", "c", "d"]]
+    assert close(bleu(four, [[["a", "x", "y", "z"]]]) ?? -1.0, 15.97357760615681)
+    assert close(bleu(four, [[["a", "b", "c", "d", "e", "f"]]]) ?? -1.0, 60.653065971263366)
+    assert bleu(four, [[["x"]]]) == .Some(0.0)
+    assert bleu([["a"]], [[["a"]]]) == .Some(0.0)
+    assert bleu(four, [[]]).is_none()
+    assert bleu(four, []).is_none()
+    assert bleu([], []).is_none()
+}
+
+test "chrF counts scalars, skips whitespace and uses effective orders" {
+    assert close(chrf(["猫 é\t犬"], ["猫é犬"]) ?? -1.0, 100.0)
+    assert close(chrf(["aaaa", "abc"], ["a", "abc"]) ?? -1.0, 96.77419354838709)
+    assert chrf(["é"], ["ê"]) == .Some(0.0)
+    assert chrf([" "], [" "]) == .Some(0.0)
+    assert chrf(["a"], []).is_none()
+    assert chrf([], []).is_none()
+}
+
+test "empty inputs, token boundaries, repetition and insertions" {
+    assert error_rate(["x"], []).is_none()
+    assert error_rate([], ["x"]) == .Some(1.0)
+    assert error_rate(["a", "b", "c"], ["x"]) == .Some(3.0)
+    assert all_fields(rouge_n(["a"], ["a"], 0), 0.0)
+    assert all_fields(rouge_n([], [], std.u64.MAX), 0.0)
+    assert all_fields(rouge_n(["a b", "c"], ["a", "b c"], 2), 0.0)
+    assert all_fields(rouge_l([], []), 0.0)
+    let repeated = rouge_n(["", "", ""], ["", ""], 2)
+    assert repeated.precision == 0.5 && repeated.recall == 1.0
+    assert close(repeated.f1, 2.0 / 3.0)
+}
+
+// Full tables as an independent oracle for the rolling rows.
+priv fn naive_grid(a: [str], b: [str]) -> (u64, u64) {
+    let stride = b.len() + 1
+    let distance = Vec.filled<u64>((a.len() + 1) * stride, 0)
+    let lcs = distance.clone()
+    for j in 0..stride { distance[j] = j }
+    for i in 1..=a.len() {
+        distance[i * stride] = i
+        for j in 1..stride {
+            let k = i * stride + j
+            let same = a[i - 1] == b[j - 1]
+            let replace = distance[k - stride - 1] + (if same { 0 } else { 1 })
+            distance[k] = std.num.min(replace, 1 + std.num.min(distance[k - 1], distance[k - stride]))
+            lcs[k] = std.num.max(lcs[k - 1], lcs[k - stride])
+            if same { lcs[k] = std.num.max(lcs[k], lcs[k - stride - 1] + 1) }
+        }
+    }
+    (distance[distance.len() - 1], lcs[lcs.len() - 1])
+}
+
+priv fn binary_words(code: u64) -> Vec<str> {
+    let result: Vec<str> = []
+    let bits = code
+    while bits > 1 {
+        result.push(if bits & 1 == 0 { "a" } else { "b" })
+        bits >>= 1
+    }
+    result
+}
+
+test "all binary strings through length four agree with full tables" {
+    for x in 1..32 {
+        let h = binary_words(x)
+        for y in 2..32 {
+            let r = binary_words(y)
+            let (edits, common) = naive_grid(h, r)
+            assert close(error_rate(h, r) ?? -1.0, edits.to_f64() / r.len().to_f64())
+            assert close(rouge_l(h, r).f1, 2.0 * common.to_f64() / (h.len() + r.len()).to_f64())
+        }
+    }
+}
