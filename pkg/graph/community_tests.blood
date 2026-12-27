@@ -1,8 +1,7 @@
 namespace incantation.graph
 
-// Golden partitions and modularity from leidenalg 0.12.0 and igraph 1.0.0.
 // Zachary's undirected club ties, all with unit weight.
-test "Leiden on the karate club and a ring of ten cliques across twenty seeds" {
+priv fn karate_club() -> graph.CsrUnGraph<(), f64> fails { graph.Error } {
     let ties: Vec<(u64, u64)> = [
         (0, 1), (0, 2), (0, 3), (0, 4), (0, 5), (0, 6), (0, 7), (0, 8),
         (0, 10), (0, 11), (0, 12), (0, 13), (0, 17), (0, 19), (0, 21), (0, 31),
@@ -18,8 +17,13 @@ test "Leiden on the karate club and a ring of ten cliques across twenty seeds" {
     ]
     let edges: Vec<(graph.NodeId, graph.NodeId, f64)> = []
     for (a, b) in ties { edges.push((node(a), node(b), 1.0)) }
-    let club = graph.CsrUnGraph.from_weighted_edges(34, edges.view_of())?
-    edges.clear()
+    graph.CsrUnGraph.from_weighted_edges(34, edges.view_of())?
+}
+
+// Golden partitions and modularity from leidenalg 0.12.0 and igraph 1.0.0.
+test "Leiden on the karate club and a ring of ten cliques across twenty seeds" {
+    let club = karate_club()?
+    let edges: Vec<(graph.NodeId, graph.NodeId, f64)> = []
     for c: u64 in 0..10 {
         let first = c * 5
         for i: u64 in first..first + 5 {
