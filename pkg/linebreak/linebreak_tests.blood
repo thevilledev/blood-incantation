@@ -113,3 +113,9 @@ test "balanced cost matches exhaustive search on short paragraphs" {
         }
     }
 }
+
+test "spaces and tabs spanning break opportunities leave no trailing gap" {
+    let expected: Vec<Line> = [Line { start: 0, end: 1 }]
+    assert wrap("a \t", 1.0, columns) == expected
+    assert wrap_balanced("a \t", 10.0, columns) == expected
+}

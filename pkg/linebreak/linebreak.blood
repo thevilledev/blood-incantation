@@ -194,19 +194,25 @@ priv fn trim_end(s: str, start: u64, limit: u64) -> u64 {
 priv fn valid(value: f64) -> bool { value.is_finite() && value >= 0.0 }
 
 priv fn append_fragment(mut parts: Vec<Fragment>, s: str, start: u64, limit: u64,
-    mandatory: bool, width: f64, measure: (view str) -> f64) -> bool {
+    width: f64, measure: (view str) -> f64) -> bool {
     let end = trim_end(s, start, limit)
+    // Defer measuring a gap until there is content on its right. A run of
+    // spaces and tabs can span multiple allowed breaks.
+    if !parts.is_empty() {
+        if end == start { return true }
+        let last = parts.len() - 1
+        if parts[last].end < start {
+            let spaces: view str = s[parts[last].end..start]
+            let gap = measure(spaces)
+            if !valid(gap) { return false }
+            parts[last].gap = gap
+        }
+    }
     let text: view str = s[start..end]
     let size = if end == start { 0.0 } else { measure(text) }
     if !valid(size) { return false }
-    let gap: f64 = 0.0
-    if !mandatory && end < limit {
-        let spaces: view str = s[end..limit]
-        gap = measure(spaces)
-        if !valid(gap) { return false }
-    }
     if size <= width || std.text.next_grapheme(s, start) == end {
-        parts.push(Fragment { start, end, width: size, gap })
+        parts.push(Fragment { start, end, width: size })
         return true
     }
     // Expose emergency opportunities only inside an oversized fragment.
@@ -228,7 +234,6 @@ priv fn append_fragment(mut parts: Vec<Fragment>, s: str, start: u64, limit: u64
         }
         at = next
     }
-    parts[parts.len() - 1].gap = gap
     true
 }
 
@@ -303,7 +308,7 @@ priv fn layout(s: str, width: f64, measure: (view str) -> f64, balance: bool) ->
         while cluster < limit { cluster = std.text.next_grapheme(s, cluster) }
         if cluster > limit { return true }
         let mandatory = kind == .Mandatory
-        if !append_fragment(mut parts, s, start, limit, mandatory, width, measure) { return false }
+        if !append_fragment(mut parts, s, start, limit, width, measure) { return false }
         if mandatory {
             if balance { balanced(parts, width, mut lines) } else { greedy(parts, width, mut lines) }
             parts.clear()
