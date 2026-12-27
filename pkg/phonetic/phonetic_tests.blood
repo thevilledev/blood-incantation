@@ -1,0 +1,72 @@
+namespace incantation.phonetic
+
+priv fn check_keys(word: str, sx: str, mp: str, ny: str) {
+    assert soundex(word) == sx
+    assert metaphone(word) == mp
+    assert nysiis(word) == ny
+}
+
+// Reference: jellyfish 1.3.0 (Python wheel, Rust implementation).
+test "phonetic keys agree with jellyfish" {
+    check_keys("Robert", "R163", "RBRT", "RABAD")
+    check_keys("Ashcraft", "A261", "AXKRFT", "ASCRAFT")
+    check_keys("Tymczak", "T522", "TMKSK", "TYNCSAC")
+    check_keys("Pfister", "P236", "PFSTR", "FASTAR")
+    check_keys("Smith", "S530", "SM0", "SNAT")
+    check_keys("Schmidt", "S530", "SXMTT", "SNAD")
+    check_keys("Knight", "K523", "NT", "NAGT")
+    check_keys("Mackey", "M200", "MK", "MCY")
+    check_keys("Wright", "W623", "RT", "WRAGT")
+    check_keys("Dodge", "D320", "TJ", "DADG")
+    check_keys("Xavier", "X160", "SFR", "XAVAR")
+    check_keys("Whale", "W400", "WL", "WAL")
+    check_keys("Laugh", "L200", "L", "LAG")
+    check_keys("Sign", "S250", "S", "SAGN")
+    check_keys("KND", "K530", "NT", "D")
+}
+
+test "filtering precedes phonetic rules" {
+    check_keys("", "", "", "")
+    check_keys("12?!é東京", "", "", "")
+    check_keys("a", "A000", "A", "A")
+    check_keys(" s-MíI.t h9", "S530", "SM0", "SNAT")
+    check_keys("Pﬁster", "P236", "PFSTR", "FASTAR")
+    check_keys("bwhb", "B000", "BHB", "BWB")
+    check_keys("byb", "B100", "BB", "BYB")
+}
+
+// Independent, multi-pass American Soundex for uppercase A-Z inputs.
+// Remove H/W, encode all remaining letters, then collapse adjacent digits
+// before dropping vowels and replacing the leading digit.
+priv fn naive_soundex(name: str) -> str {
+    let groups = "AEIOUHWY BFPV CGJKQSXZ DT L MN R".split(" ")
+    let digits: Vec<u64> = []
+    for i in 0..name.len() {
+        let letter: view str = name[i..i + 1]
+        if i > 0 && (letter == "H" || letter == "W") { continue }
+        for j in 0..groups.len() {
+            if groups[j].contains(letter) { digits.push(j) }
+        }
+    }
+    let result = name[0..1].clone()
+    for i in 1..digits.len() {
+        if digits[i] != 0 && digits[i] != digits[i - 1] {
+            std.text.push_u64(mut result, digits[i])
+        }
+    }
+    result.push("000")
+    result[0..4].clone()
+}
+
+test "Soundex differential over every pair and separator" {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let separators: Vec<str> = ["", "A", "Y", "H", "W", "WH"]
+    for i in 0..alphabet.len() {
+        for j in 0..alphabet.len() {
+            for sep in separators {
+                let name = "${alphabet[i..i + 1]}$sep${alphabet[j..j + 1]}RDL"
+                assert soundex(name) == naive_soundex(name)
+            }
+        }
+    }
+}

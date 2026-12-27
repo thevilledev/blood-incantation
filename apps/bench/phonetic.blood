@@ -1,0 +1,21 @@
+namespace bench
+
+priv fn measure_names(label: str, names: Vec<str>, encode: str -> str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let bytes: u64 = 0
+    let start = std.perf.now_ns()
+    for _ in 0..10000 {
+        for name in names { bytes += encode(name).len() }
+    }
+    let elapsed = std.perf.now_ns() - start
+    assert bytes > 0
+    let total = names.len() * 10000
+    let rate = total * 1000000000 / std.num.max(elapsed, 1)
+    report("phonetic algorithm=$label names=$total bytes=$bytes names_per_second=$rate")?
+}
+
+priv fn run_phonetic() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let names = "Robert Ashcraft Tymczak Pfister Smith Schmidt Knight Wright Mackey Dodge Xavier Whale Laugh Sign Phillips Church".split(" ")
+    measure_names("soundex", names, incantation.phonetic.soundex)?
+    measure_names("metaphone", names, incantation.phonetic.metaphone)?
+    measure_names("nysiis", names, incantation.phonetic.nysiis)?
+}
