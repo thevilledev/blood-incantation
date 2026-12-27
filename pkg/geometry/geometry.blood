@@ -1,0 +1,210 @@
+namespace incantation.geometry
+
+/// Planar coordinates. Project longitude and latitude before use.
+/// Each component must be zero or have magnitude in [1e-90, 1e90].
+@derive(Copy)
+pub struct Point { pub x: f64, pub y: f64 }
+
+@derive(Copy, Eq)
+pub enum Turn { Left, Right, Straight }
+
+@derive(Copy, Eq)
+pub enum Location { Inside, Boundary, Outside }
+
+// The smallest coordinate bit is at least 2^-351, so even product
+// residuals are normal or zero. Sums of u64-many products fit too.
+priv fn valid(x: f64) -> bool {
+    x == 0.0 || (x.abs() >= 1e-90 && x.abs() <= 1e90)
+}
+
+priv fn accepted(p: Point) -> bool { valid(p.x) && valid(p.y) }
+
+priv fn validate(points: [Point]) -> bool {
+    for p in points {
+        if !accepted(p) { return false }
+    }
+    true
+}
+
+// Shewchuk (1997), Grow-Expansion with zero elimination. Two-Sum
+// reconstructs the rounding error at each step, compacting in place.
+priv fn grow(mut parts: Vec<f64>, value: f64) {
+    let carry = value
+    let used: u64 = 0
+    for i: u64 in 0..parts.len() {
+        let x = parts[i]
+        let sum = carry + x
+        let rounded = sum - carry
+        let error = (carry - (sum - rounded)) + (x - rounded)
+        if error != 0.0 {
+            parts[used] = error
+            used += 1
+        }
+        carry = sum
+    }
+    parts.truncate(used)
+    if carry != 0.0 { parts.push(carry) }
+}
+
+priv fn product(mut parts: Vec<f64>, x: f64, y: f64) {
+    let high = x * y
+    let low = x.fma(y, -high)
+    if low != 0.0 { grow(mut parts, low) }
+    if high != 0.0 { grow(mut parts, high) }
+}
+
+priv fn edge(mut parts: Vec<f64>, a: Point, b: Point) {
+    product(mut parts, a.x, b.y)
+    product(mut parts, -a.y, b.x)
+}
+
+priv fn estimate(parts: [f64]) -> f64 {
+    let sum: f64 = 0.0
+    for x in parts { sum += x }
+    sum
+}
+
+priv fn determinant(a: Point, b: Point, c: Point) -> f64 {
+    let left = (b.x - a.x) * (c.y - a.y)
+    let right = (b.y - a.y) * (c.x - a.x)
+    let det = left - right
+    // Round up Shewchuk's orient2d first bound (3 + 16u)u, u = 2^-53.
+    if det.abs() > 4e-16 * (left.abs() + right.abs()) { return det }
+    // Use original coordinates to retain even bits lost in subtraction.
+    let parts: Vec<f64> = Vec.with_capacity(12)
+    edge(mut parts, a, b)
+    edge(mut parts, b, c)
+    edge(mut parts, c, a)
+    if parts.is_empty() { return 0.0 }
+    parts[parts.len() - 1]
+}
+
+/// Exact orientation of three supported binary64 points.
+pub fn turn(a: Point, b: Point, c: Point) -> Option<Turn> {
+    if !accepted(a) || !accepted(b) || !accepted(c) { return .None }
+    let det = determinant(a, b, c)
+    if det > 0.0 { return .Some(.Left) }
+    if det < 0.0 { return .Some(.Right) }
+    .Some(.Straight)
+}
+
+priv fn extend_chain(mut hull: Vec<Point>, base: u64, p: Point) {
+    while hull.len() - base >= 2 {
+        let n = hull.len()
+        if determinant(hull[n - 2], hull[n - 1], p) > 0.0 { break }
+        hull.truncate(n - 1)
+    }
+    hull.push(p)
+}
+
+/// Counter-clockwise from the lexicographic minimum. Collinear sets
+/// reduce to their distinct extremes. The first point is never repeated.
+pub fn convex_hull(points: [Point]) -> Option<Vec<Point>> {
+    if !validate(points) { return .None }
+    let sorted: Vec<Point> = Vec.with_capacity(points.len())
+    for p in points { sorted.push(p) }
+    sorted.sort_by { a, b =>
+        if a.x < b.x || (a.x == b.x && a.y < b.y) { .Less }
+        else if a.x == b.x && a.y == b.y { .Equal }
+        else { .Greater }
+    }
+    let count: u64 = 0
+    for i: u64 in 0..sorted.len() {
+        let p = sorted[i]
+        if count == 0 || sorted[count - 1].x != p.x || sorted[count - 1].y != p.y {
+            sorted[count] = p
+            count += 1
+        }
+    }
+    sorted.truncate(count)
+    if count <= 2 { return .Some(move sorted) }
+    let hull: Vec<Point> = []
+    for p in sorted { extend_chain(mut hull, 0, p) }
+    let base = hull.len() - 1
+    for i: u64 in 1..count { extend_chain(mut hull, base, sorted[count - 1 - i]) }
+    hull.truncate(hull.len() - 1)
+    .Some(move hull)
+}
+
+/// Signed shoelace area, positive for counter-clockwise rings.
+/// Rings close implicitly. Fewer than three points give zero.
+pub fn signed_area(ring: [Point]) -> Option<f64> {
+    if !validate(ring) { return .None }
+    if ring.len() < 3 { return .Some(0.0) }
+    let parts: Vec<f64> = []
+    let prev = ring[ring.len() - 1]
+    for p in ring {
+        edge(mut parts, prev, p)
+        prev = p
+    }
+    .Some(estimate(parts) * 0.5)
+}
+
+priv fn between(x: f64, a: f64, b: f64) -> bool {
+    (a <= x && x <= b) || (b <= x && x <= a)
+}
+
+/// Even-odd containment, including the closing edge. Degenerate rings
+/// still have a boundary. An empty ring contains nothing.
+pub fn locate(ring: [Point], p: Point) -> Option<Location> {
+    if !accepted(p) || !validate(ring) { return .None }
+    if ring.is_empty() { return .Some(.Outside) }
+    let inside = false
+    let a = ring[ring.len() - 1]
+    for b in ring {
+        if between(p.y, a.y, b.y) {
+            let det = determinant(a, b, p)
+            if det == 0.0 && between(p.x, a.x, b.x) { return .Some(.Boundary) }
+            // Lower endpoint inclusive, upper exclusive, horizontal skipped.
+            if (a.y > p.y) != (b.y > p.y) && (det > 0.0) == (b.y > a.y) {
+                inside = !inside
+            }
+        }
+        a = b
+    }
+    if inside { .Some(.Inside) } else { .Some(.Outside) }
+}
+
+priv fn segment_distance(a: Point, b: Point, p: Point) -> f64 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let ax = p.x - a.x
+    let ay = p.y - a.y
+    if ax * dx + ay * dy <= 0.0 { return (ax * ax + ay * ay).sqrt() }
+    let bx = p.x - b.x
+    let by = p.y - b.y
+    if bx * dx + by * dy >= 0.0 { return (bx * bx + by * by).sqrt() }
+    determinant(a, b, p).abs() / (dx * dx + dy * dy).sqrt()
+}
+
+/// Douglas–Peucker with finite nonnegative tolerance in coordinate units.
+/// Keeps both endpoints. Distances are approximate and simplification
+/// can introduce self-intersections. Worst-case quadratic time.
+pub fn simplify(line: [Point], tolerance: f64) -> Option<Vec<Point>> {
+    if !tolerance.is_finite() || tolerance < 0.0 || !validate(line) { return .None }
+    if line.is_empty() { return .Some([]) }
+    let result: Vec<Point> = [line[0]]
+    if line.len() == 1 { return .Some(move result) }
+    let stack: Vec<u64> = [line.len() - 1]
+    let start: u64 = 0
+    while !stack.is_empty() {
+        let end = stack[stack.len() - 1]
+        let split = end
+        let best = tolerance
+        for i: u64 in start + 1..end {
+            let distance = segment_distance(line[start], line[end], line[i])
+            if distance > best {
+                best = distance
+                split = i
+            }
+        }
+        if split == end {
+            result.push(line[end])
+            start = end
+            stack.truncate(stack.len() - 1)
+        } else {
+            stack.push(split)
+        }
+    }
+    .Some(move result)
+}
