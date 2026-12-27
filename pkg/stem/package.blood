@@ -1,0 +1,5 @@
+Package {
+    name: "incantation.stem"
+    src: "."
+    caps: []
+}

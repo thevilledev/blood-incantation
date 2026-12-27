@@ -1,0 +1,211 @@
+namespace incantation.stem
+
+// Snowball English 3.2.1, https://snowballstem.org/algorithms/english/stemmer.html
+priv fn vowel(c: u8) -> bool {
+    c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'y'
+}
+
+priv fn previous(s: str, end: u64) -> u64 {
+    let i = end - 1
+    while (s.byte(i) & 192) == 128 { i -= 1 }
+    i
+}
+
+priv fn mark_y(s: str) -> str {
+    let result = ""
+    let start: u64 = 0
+    let after_vowel = false
+    for i: u64 in 0..s.len() {
+        let c = s.byte(i)
+        if c == 'y' && (i == 0 || after_vowel) {
+            result.push(s[start..i])
+            result.push("Y")
+            start = i + 1
+            after_vowel = false
+        } else {
+            after_vowel = vowel(c)
+        }
+    }
+    result.push(s[start..])
+    result
+}
+
+priv fn next_region(s: str, start: u64) -> u64 {
+    let seen = false
+    for i: u64 in start..s.len() {
+        if vowel(s.byte(i)) {
+            seen = true
+        } else if seen {
+            // A region starts after the whole consonant, including UTF-8 continuation bytes.
+            let end = i + 1
+            while end < s.len() && (s.byte(end) & 192) == 128 { end += 1 }
+            return end
+        }
+    }
+    s.len()
+}
+
+priv fn first_region(s: str) -> u64 {
+    let prefixes: [str; 9] = ["gener", "commun", "arsen", "past", "univers", "later", "emerg", "organ", "inter"]
+    for prefix in prefixes {
+        if s.starts_with(prefix) { return prefix.len() }
+    }
+    next_region(s, 0)
+}
+
+priv fn short_syllable(s: str) -> bool {
+    if s.ends_with("past") { return true }
+    if s.len() < 2 { return false }
+    let last = previous(s, s.len())
+    if last == 0 { return false }
+    let c = s.byte(last)
+    if vowel(c) || !vowel(s.byte(last - 1)) { return false }
+    last == 1 || (c != 'w' && c != 'x' && c != 'Y' && !vowel(s.byte(last - 2)))
+}
+
+priv fn has_vowel(bytes: [u8]) -> bool {
+    for c in bytes {
+        if vowel(c) { return true }
+    }
+    false
+}
+
+priv fn prefix_of(s: str, end: u64) -> str {
+    let part: view str = s[..end]
+    part.to_owned()
+}
+
+priv fn plural(move s: str) -> str {
+    if s.ends_with("'s'") { s = prefix_of(s, s.len() - 3) }
+    else if s.ends_with("'s") { s = prefix_of(s, s.len() - 2) }
+    else if s.ends_with("'") { s = prefix_of(s, s.len() - 1) }
+
+    let n = s.len()
+    let bytes: [u8] = s
+    if s.ends_with("sses") { return prefix_of(s, n - 2) }
+    if s.ends_with("ied") || s.ends_with("ies") {
+        if n > 3 && previous(s, n - 3) > 0 { return prefix_of(s, n - 2) }
+        return "${s[..n - 3]}ie"
+    }
+    if n > 2 && s.ends_with("s") && !s.ends_with("us") && !s.ends_with("ss") &&
+        has_vowel(bytes[..n - 2]) {
+        return prefix_of(s, n - 1)
+    }
+    move s
+}
+
+priv fn undouble(s: str) -> bool {
+    let n = s.len()
+    if n < 2 || s.byte(n - 1) != s.byte(n - 2) { return false }
+    let c = s.byte(n - 1)
+    if n == 3 && (s.byte(0) == 'a' || s.byte(0) == 'e' || s.byte(0) == 'o') { return false }
+    c == 'b' || c == 'd' || c == 'f' || c == 'g' || c == 'm' ||
+        c == 'n' || c == 'p' || c == 'r' || c == 't'
+}
+
+priv fn verb(move s: str, r1: u64) -> str {
+    let endings: [str; 6] = ["eedly", "eed", "edly", "ed", "ingly", "ing"]
+    for ending in endings {
+        if !s.ends_with(ending) { continue }
+        let cut = s.len() - ending.len()
+        let base: view str = s[..cut]
+        if ending.starts_with("ee") {
+            if cut < r1 || base == "proc" || base == "exc" || base == "succ" { return s }
+            return "${base}ee"
+        }
+        if ending == "ing" {
+            if base == "inn" || base == "out" || base == "cann" ||
+                base == "herr" || base == "earr" || base == "even" { return s }
+            if cut > 1 && base.ends_with("y") && previous(s, cut - 1) == 0 && !vowel(s.byte(0)) {
+                return "${s[..cut - 1]}ie"
+            }
+        }
+        if !has_vowel(base) { return s }
+        if base.ends_with("at") || base.ends_with("bl") || base.ends_with("iz") ||
+            (cut == r1 && short_syllable(base)) { return "${base}e" }
+        if undouble(base) { return prefix_of(s, cut - 1) }
+        return base.to_owned()
+    }
+    move s
+}
+
+// Longer overlapping endings must win even when the region check fails.
+priv const STEP2: [(str, str); 25] = [
+    ("ational", "ate"), ("tional", "tion"), ("enci", "ence"), ("anci", "ance"), ("abli", "able"),
+    ("entli", "ent"), ("izer", "ize"), ("ization", "ize"),
+    ("ation", "ate"), ("ator", "ate"), ("alism", "al"), ("aliti", "al"),
+    ("alli", "al"), ("fulness", "ful"), ("ousli", "ous"), ("ousness", "ous"),
+    ("iveness", "ive"), ("iviti", "ive"), ("biliti", "ble"), ("bli", "ble"),
+    ("ogist", "og"), ("ogi", "og"), ("fulli", "ful"), ("lessli", "less"), ("li", "")
+]
+priv const STEP3: [(str, str); 9] = [
+    ("ational", "ate"), ("tional", "tion"), ("alize", "al"), ("icate", "ic"),
+    ("iciti", "ic"), ("ical", "ic"), ("ful", ""), ("ness", ""), ("ative", "")
+]
+priv const STEP4: [(str, str); 18] = [
+    ("al", ""), ("ance", ""), ("ence", ""), ("er", ""), ("ic", ""), ("able", ""),
+    ("ible", ""), ("ant", ""), ("ement", ""), ("ment", ""), ("ent", ""), ("ism", ""),
+    ("ate", ""), ("iti", ""), ("ous", ""), ("ive", ""), ("ize", ""), ("ion", "")
+]
+
+priv fn valid_li(c: u8) -> bool {
+    let letters: [u8] = "cdeghkmnrt"
+    for letter in letters {
+        if c == letter { return true }
+    }
+    false
+}
+
+priv fn rewrite(move s: str, rules: [(str, str)], start: u64, r2: u64) -> str {
+    for rule in rules {
+        let suffix = rule.0
+        if !s.ends_with(suffix) { continue }
+        let cut = s.len() - suffix.len()
+        if cut < start || (suffix == "ative" && cut < r2) { return s }
+        let c = s.byte(cut - 1)
+        if suffix == "ogi" && c != 'l' { return s }
+        if suffix == "ion" && c != 's' && c != 't' { return s }
+        if suffix == "li" && !valid_li(c) { return s }
+        return "${s[..cut]}${rule.1}"
+    }
+    move s
+}
+
+/// Stem one lowercase English word (Snowball Porter2 3.2.1).
+/// U+2019 acts as an apostrophe. Only ASCII letters participate as vowels.
+pub fn english(word: str) -> str {
+    if word.char_count() <= 2 { return word.clone() }
+    if word == "skis" { return "ski" }
+    if word == "skies" { return "sky" }
+    if word == "idly" { return "idl" }
+    if word == "gently" { return "gentl" }
+    if word == "ugly" { return "ugli" }
+    if word == "early" { return "earli" }
+    if word == "only" { return "onli" }
+    if word == "singly" { return "singl" }
+    if word == "sky" || word == "news" || word == "howe" || word == "atlas" ||
+        word == "cosmos" || word == "bias" || word == "andes" { return word.clone() }
+
+    let normalized = word.replace("’", "'")
+    let s = if normalized.starts_with("'") { mark_y(normalized[1..]) } else { mark_y(normalized) }
+    let r1 = first_region(s)
+    let r2 = next_region(s, r1)
+    s = verb(plural(move s), r1)
+    let n = s.len()
+    if n > 2 && (s.ends_with("y") || s.ends_with("Y")) &&
+        previous(s, n - 1) > 0 && !vowel(s.byte(n - 2)) {
+        s = "${s[..n - 1]}i"
+    }
+    s = rewrite(move s, STEP2, r1, r2)
+    s = rewrite(move s, STEP3, r1, r2)
+    s = rewrite(move s, STEP4, r2, r2)
+    if s.ends_with("e") {
+        let cut = s.len() - 1
+        if cut >= r2 || (cut >= r1 && !short_syllable(s[..cut])) {
+            s = prefix_of(s, cut)
+        }
+    } else if s.ends_with("ll") && s.len() - 1 >= r2 {
+        s = prefix_of(s, s.len() - 1)
+    }
+    s.replace("Y", "y")
+}
