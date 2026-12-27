@@ -8,7 +8,7 @@ priv fn measure_bpe(e: incantation.bpe.Encoder, label: str, text: str) needs { s
     report("BPE $label bytes=${text.len()} tokens=$tokens ns=$elapsed MB/s=$rate")?
 }
 
-priv fn run_bpe() needs { std.sys.Stdio } fails { std.sys.IoError, incantation.bpe.Error } {
+priv fn synthetic_encoder() -> incantation.bpe.Encoder fails { incantation.bpe.Error } {
     let tokens: Vec<Vec<u8>> = []
     for i: u64 in 0..256 { tokens.push([i.to_u8()]) }
     let extra: Vec<str> = [
@@ -17,7 +17,11 @@ priv fn run_bpe() needs { std.sys.Stdio } fails { std.sys.IoError, incantation.b
         "aa", "aaaa", "aaaaaaaa", "aaaaaaaaaaaaaaaa",
     ]
     for word in extra { tokens.push(std.bytes.of_str(word)) }
-    let e = incantation.bpe.Encoder.new(move tokens)?
+    incantation.bpe.Encoder.new(move tokens)?
+}
+
+priv fn run_bpe() needs { std.sys.Stdio } fails { std.sys.IoError, incantation.bpe.Error } {
+    let e = synthetic_encoder()?
     let prose = "The rain in the morning and the wind in the evening.\n"
     let code = "fn add(i: u32) -> u32 {\n    let n = i + 1\n    n\n}\n"
     measure_bpe(e, "prose", std.text.repeat(prose, 2000))?
