@@ -37,7 +37,7 @@ priv fn sample_text(text: str) -> Sample {
     let b: u64 = 32
     // Full lowercase expands dotted I into two scalars.
     for ch in text.replace("İ", "i̇").chars() {
-        let c = std.text.lower_char(ch).to_u64()
+        let c = fold_width(std.text.lower_char(ch).to_u64())
         if stop(c) {
             c = 32
         } else {
@@ -128,7 +128,7 @@ pub fn detect(text: str) -> Option<Guess> {
     let script: u64 = LATIN
     for ch in prefix.chars() {
         if std.text.is_alphabetic(ch) {
-            let id = script_of(ch.to_u64())
+            let id = script_of(fold_width(ch.to_u64()))
             if id != UNKNOWN { votes[id] += 1 }
         }
     }

@@ -28,6 +28,13 @@ priv const KHMER: u64 = 23
 priv const ARMENIAN: u64 = 24
 priv const UNKNOWN: u64 = 25
 
+// Fold the fullwidth ASCII forms before both script voting and scoring.
+priv fn fold_width(c: u64) -> u64 {
+    if c >= 0xFF01 && c <= 0xFF5E { return c - 0xFEE0 }
+    if c == 0x3000 { return 32 }
+    c
+}
+
 priv fn script_of(c: u64) -> u64 {
     if c >= 97 && c <= 122 { return LATIN }
     if c >= 65 && c <= 90 { return LATIN }
@@ -82,7 +89,8 @@ priv fn script_of(c: u64) -> u64 {
     if c >= 0x3200 && c <= 0x32FF { return HANGUL }
     if c >= 0xA960 && c <= 0xA97F { return HANGUL }
     if c >= 0xD7B0 && c <= 0xD7FF { return HANGUL }
-    if c >= 0xFF00 && c <= 0xFFEF { return HANGUL }
+    if c >= 0xFFA0 && c <= 0xFFDC { return HANGUL }
+    if c >= 0xFF66 && c <= 0xFF9F { return KATAKANA }
     if c >= 0x3040 && c <= 0x309F { return HIRAGANA }
     if c >= 0x30A0 && c <= 0x30FF { return KATAKANA }
     if c >= 0x0370 && c <= 0x03FF { return GREEK }
