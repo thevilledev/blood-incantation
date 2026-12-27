@@ -1,0 +1,76 @@
+namespace incantation.qr
+
+// Segno 1.6.6 make_qr(..., boost_error=False), ASCII 0/1 row-major.
+priv fn check_symbol(data: [u8], level: Level, version: u64, mask: u64, expected: str) {
+    let .Some(code) = encode(data, level) else {
+        assert false
+        return
+    }
+    assert code.version == version && code.mask == mask
+    assert code.size == 17 + version * 4
+    assert !code.dark(code.size, 0) && !code.dark(0, std.u64.MAX)
+    let bits: Vec<u8> = []
+    for y in 0..code.size {
+        for x in 0..code.size {
+            bits.push(if code.dark(x, y) { 49 } else { 48 })
+        }
+    }
+    assert std.enc.hex_str(std.crypto.sha256(bits)) == expected
+}
+
+test "Segno byte symbols with format and version information" {
+    check_symbol("https://github.com/thevilledev/blood-incantation", .Medium, 4, 2,
+        "17160afb7aeeef7bff907417b88b45309cfb7f3f4758690a9117b83940db23ce")
+    check_symbol("a".repeat(300), .Low, 11, 1,
+        "4dd080cd02697da6dbb199e86307f85e9ab823a1b87aee7438cdd1328a81eb48")
+}
+
+test "Segno alphanumeric" {
+    check_symbol("HELLO WORLD", .Quartile, 1, 1,
+        "686130b04cbcb1279b58ad2937a36693d7d2d661b59d28767924874ee35abb17")
+}
+
+test "Segno mixed block lengths and arbitrary bytes" {
+    check_symbol("1234567890".repeat(12), .Quartile, 5, 3,
+        "c938f3afdc6a32f06dd9ea10c110f76bc538ea913f76373b34caa1f7386a2e15")
+    let binary: Vec<u8> = [0, 255, 97]
+    check_symbol(binary, .High, 1, 5,
+        "a965435e1f4d4481019776612c9ba859dd2fd9af6d6c44995a7996fb8aa99dce")
+    check_symbol("", .Medium, 1, 4,
+        "dfb68ad59d1340ebfad732bc8b18075561b01c36b4977cc211fc39d55006c33b")
+}
+
+test "version 40 capacities at level L" {
+    for input in ["1".repeat(7089), "Z".repeat(4296), "z".repeat(2953)] {
+        let .Some(code) = encode(input, .Low) else {
+            assert false
+            return
+        }
+        assert code.version == 40
+        assert encode("${input}1", .Low).is_none()
+    }
+}
+
+// Direct long division with an explicit dividend, independent of the
+// streaming remainder. QR degree-7 generator in descending order.
+priv fn naive_block(data: [u8]) -> Vec<u8> {
+    let divisor: Vec<u8> = [1, 127, 122, 154, 164, 11, 68, 117]
+    let work = Vec.filled<u8>(data.len() + 7, 0)
+    for i in 0..data.len() { work[i] = data[i] }
+    for i in 0..data.len() {
+        let lead = work[i]
+        for j in 0..8 {
+            work[i + j] ^= product(lead, divisor[j])
+        }
+    }
+    for i in 0..data.len() { work[i] = data[i] }
+    work
+}
+
+test "streaming parity matches polynomial long division" {
+    let input: Vec<u8> = []
+    for i: u64 in 0..64 {
+        input.push(((i * 73 + 89) % 256).to_u8())
+        assert interleave(input, 1, 7) == naive_block(input)
+    }
+}
