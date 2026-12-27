@@ -85,10 +85,11 @@ priv fn eigen_sweep(mut a: Matrix, mut vectors: Matrix) -> bool {
     for p: u64 in 0..n {
         for q: u64 in p + 1..n {
             let cross = a.data[p * n + q]
-            if cross.abs() <= EPSILON { continue }
-            changed = true
             let x = a.data[p * n + p]
             let y = a.data[q * n + q]
+            // Test the pivot block at its own scale.
+            if cross.abs() <= EPSILON * (x.abs().sqrt() * y.abs().sqrt()) { continue }
+            changed = true
             let r = rotation(y - x, cross)
             rotate(mut vectors, p, q, r)
             rotate(mut a, p, q, r)

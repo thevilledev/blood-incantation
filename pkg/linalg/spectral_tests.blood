@@ -202,3 +202,10 @@ test "PCA resolves two-unit steps around a large offset" {
     assert (p.variance[0] - 8.0 / 3.0).abs() < 1e-13
     close(p.transform(a)?, [-2.0, 0.0, 0.0, 2.0])
 }
+
+test "isolated large eigenvalue preserves a small rank-one block" {
+    let a = Matrix.new(3, 3, [1e20, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0])?
+    let values = check_eigen(a)?
+    assert values[0] == 0.0
+    assert (values[1] - 2.0).abs() < 1e-14
+}
