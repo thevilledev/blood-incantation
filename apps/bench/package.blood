@@ -35,6 +35,7 @@ Package {
         Dep { name: "incantation.rtree" },
         Dep { name: "incantation.sample" },
         Dep { name: "incantation.segment" },
+        Dep { name: "incantation.textscore" },
         Dep { name: "incantation.textsplit" },
         Dep { name: "incantation.subword" },
         Dep { name: "incantation.translit" },
