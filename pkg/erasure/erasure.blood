@@ -1,0 +1,144 @@
+namespace incantation.erasure
+
+@derive(Copy)
+pub enum Error { InvalidShape, ShardSize, TooFewShards }
+
+/// Systematic Reed–Solomon over GF(256). Store data first, then parity in row order.
+pub struct Codec {
+    priv data: u64
+    priv parity: Vec<Vec<u8>>
+    priv products: Vec<Vec<u8>>
+    priv inverse: Vec<u8>
+}
+
+/// Both counts must be positive and sum to at most 256.
+pub fn Codec.new(data: u64, parity: u64) -> Codec fails { Error } {
+    if data == 0 || parity == 0 || data >= 256 || parity > 256 - data {
+        fail .InvalidShape
+    }
+    // Powers of 2 modulo x^8 + x^4 + x^3 + x^2 + 1.
+    let powers: Vec<u8> = []
+    let x: u64 = 1
+    for i: u64 in 0..255 {
+        powers.push(x.to_u8())
+        x <<= 1
+        if x >= 256 { x ^= 0x11D }
+    }
+    let products: Vec<Vec<u8>> = Vec.filled(256, Vec.filled(256, 0))
+    let inverse: Vec<u8> = Vec.filled(256, 0)
+    for i: u64 in 0..255 {
+        let a = powers[i].to_u64()
+        inverse[a] = powers[(255 - i) % 255]
+        for j: u64 in 0..255 {
+            products[a][powers[j].to_u64()] = powers[(i + j) % 255]
+        }
+    }
+    let c = Codec { data, parity: [], products: move products, inverse: move inverse }
+    let nodes: Vec<u64> = []
+    for i: u64 in 0..data { nodes.push(i) }
+    let weights = c.weights(nodes)
+    for r: u64 in data..(data + parity) {
+        let row = c.row(nodes, weights, r)
+        c.parity.push(move row)
+    }
+    c
+}
+
+// Lagrange basis polynomials are the columns of the inverse Vandermonde
+// on the chosen nodes. Cache 1 / product(x_i - x_j) for each column.
+priv fn Codec.weights(c: Codec, nodes: [u64]) -> Vec<u8> {
+    let weights: Vec<u8> = []
+    for x in nodes {
+        let denominator: u8 = 1
+        for y in nodes {
+            if x != y { denominator = c.products[x ^ y][denominator.to_u64()] }
+        }
+        weights.push(c.inverse[denominator.to_u64()])
+    }
+    weights
+}
+
+// Evaluate [1, r, r^2, ...] times that inverse, including 0^0 = 1.
+// r is outside nodes, so every factor removed below is nonzero.
+priv fn Codec.row(c: Codec, nodes: [u64], weights: [u8], r: u64) -> Vec<u8> {
+    let numerator: u8 = 1
+    for x in nodes { numerator = c.products[r ^ x][numerator.to_u64()] }
+    let row: Vec<u8> = []
+    for i: u64 in 0..nodes.len() {
+        let reciprocal = c.inverse[r ^ nodes[i]]
+        let basis = c.products[weights[i].to_u64()][reciprocal.to_u64()]
+        row.push(c.products[numerator.to_u64()][basis.to_u64()])
+    }
+    row
+}
+
+priv fn accumulate(mut dst: Vec<u8>, src: [u8], table: [u8]) {
+    for i: u64 in 0..src.len() { dst[i] ^= table[src[i].to_u64()] }
+}
+
+priv fn Codec.combine(c: Codec, data: [Vec<u8>], row: [u8]) -> Vec<u8> {
+    let dst: Vec<u8> = Vec.filled(data[0].len(), 0)
+    for i: u64 in 0..c.data {
+        accumulate(mut dst, data[i], c.products[row[i].to_u64()])
+    }
+    dst
+}
+
+priv fn validate(shards: [Vec<u8>], count: u64) fails { Error } {
+    if shards.len() != count { fail .InvalidShape }
+    for shard in shards {
+        if shard.is_empty() || shard.len() != shards[0].len() { fail .ShardSize }
+    }
+}
+
+/// Return only the parity shards for equal-length, nonempty data shards.
+pub fn Codec.encode(c: Codec, data: [Vec<u8>]) -> Vec<Vec<u8>> fails { Error } {
+    validate(data, c.data)?
+    let out: Vec<Vec<u8>> = []
+    for row in c.parity { out.push(c.combine(data, row)) }
+    out
+}
+
+/// A mismatch cannot identify which shard is corrupt.
+pub fn Codec.verify(c: Codec, shards: [Vec<u8>]) -> bool fails { Error } {
+    validate(shards, c.data + c.parity.len())?
+    for i: u64 in 0..c.parity.len() {
+        if c.combine(shards, c.parity[i]) != shards[c.data + i] { return false }
+    }
+    true
+}
+
+/// Fill None slots from any data-count of survivors. Check each stored shard
+/// first (e.g. with std.hash.blake3) and mark corrupt shards missing.
+pub fn Codec.reconstruct(c: Codec, mut shards: Vec<Option<Vec<u8>>>) fails { Error } {
+    if shards.len() != c.data + c.parity.len() { fail .InvalidShape }
+    let size: u64 = 0
+    let present: u64 = 0
+    for slot in shards {
+        if slot is .Some(shard) {
+            if shard.is_empty() || (size != 0 && shard.len() != size) { fail .ShardSize }
+            size = shard.len()
+            present += 1
+        }
+    }
+    if present == shards.len() { return }
+    if present < c.data { fail .TooFewShards }
+
+    let nodes: Vec<u64> = []
+    for i: u64 in 0..shards.len() {
+        if shards[i].is_some() { nodes.push(i) }
+        if nodes.len() == c.data { break }
+    }
+    let weights = c.weights(nodes)
+    for r: u64 in 0..shards.len() {
+        if shards[r].is_some() { continue }
+        let row = c.row(nodes, weights, r)
+        let dst: Vec<u8> = Vec.filled(size, 0)
+        for i: u64 in 0..c.data {
+            if shards[nodes[i]] is .Some(src) {
+                accumulate(mut dst, src, c.products[row[i].to_u64()])
+            }
+        }
+        shards[r] = .Some(move dst)
+    }
+}
