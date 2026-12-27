@@ -1,0 +1,27 @@
+namespace bench
+
+priv fn run_hyphen() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let alphabet = "abcdefghijklmnop"
+    let patterns = ""
+    let words: Vec<str> = []
+    for i in 0..alphabet.len() {
+        for j in 0..alphabet.len() {
+            for k in 0..alphabet.len() {
+                let key = "${alphabet[i..i + 1]}${alphabet[j..j + 1]}${alphabet[k..k + 1]}"
+                patterns.push("${key}${1 + k % 5} ")
+                words.push("${key}feeling${key}")
+            }
+        }
+    }
+    let d = incantation.hyphen.Dictionary.new(patterns, "", 2, 3)?
+    let count: u64 = 0
+    let start = std.perf.now_ns()
+    for _ in 0..16 {
+        for word in words { count += d.points(word).len() }
+    }
+    let elapsed = std.perf.now_ns() - start
+    assert count > 0
+    let total = words.len() * 16
+    let rate = total * 1000000000 / std.num.max(elapsed, 1)
+    report("hyphen patterns=${words.len()} words=$total points=$count words_per_second=$rate")?
+}
