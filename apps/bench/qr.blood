@@ -1,0 +1,24 @@
+namespace bench
+
+priv fn measure_qr(version: u64, bytes: u64, count: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let data = "a".repeat(bytes)
+    let checksum: u64 = 0
+    let start = std.perf.now_ns()
+    for _ in 0..count {
+        let .Some(code) = incantation.qr.encode(data, .Medium) else {
+            assert false
+            return
+        }
+        assert code.version == version
+        checksum += code.mask
+    }
+    let elapsed = std.perf.now_ns() - start
+    let rate = count * 1000000000 / std.num.max(1, elapsed)
+    report("qr version=$version level=M bytes=$bytes count=$count codes_per_second=$rate checksum=$checksum")?
+}
+
+priv fn run_qr() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    measure_qr(2, 20, 500)?
+    measure_qr(10, 200, 100)?
+    measure_qr(40, 2300, 10)?
+}

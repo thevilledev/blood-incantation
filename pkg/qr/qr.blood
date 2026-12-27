@@ -1,0 +1,409 @@
+namespace incantation.qr
+
+@derive(Copy, Eq)
+pub enum Level { Low, Medium, Quartile, High }
+
+pub struct Code {
+    pub version: u64
+    pub size: u64
+    pub mask: u64
+    priv modules: Vec<bool>
+}
+
+/// Top-left origin. Outside the symbol is light. Render with a four-module margin.
+pub fn Code.dark(c: Code, x: u64, y: u64) -> bool {
+    x < c.size && y < c.size && c.modules[y * c.size + x]
+}
+
+// ISO/IEC 18004 block parameters derived from Segno 1.6.6 consts.ECC.
+// Versions 1–40, each in L, M, Q, H order.
+priv const DATA_WORDS: [u64; 160] = [
+    19, 16, 13, 9, 34, 28, 22, 16, 55, 44, 34, 26, 80, 64, 48, 36,
+    108, 86, 62, 46, 136, 108, 76, 60, 156, 124, 88, 66, 194, 154, 110, 86,
+    232, 182, 132, 100, 274, 216, 154, 122, 324, 254, 180, 140, 370, 290, 206, 158,
+    428, 334, 244, 180, 461, 365, 261, 197, 523, 415, 295, 223, 589, 453, 325, 253,
+    647, 507, 367, 283, 721, 563, 397, 313, 795, 627, 445, 341, 861, 669, 485, 385,
+    932, 714, 512, 406, 1006, 782, 568, 442, 1094, 860, 614, 464, 1174, 914, 664, 514,
+    1276, 1000, 718, 538, 1370, 1062, 754, 596, 1468, 1128, 808, 628, 1531, 1193, 871, 661,
+    1631, 1267, 911, 701, 1735, 1373, 985, 745, 1843, 1455, 1033, 793, 1955, 1541, 1115, 845,
+    2071, 1631, 1171, 901, 2191, 1725, 1231, 961, 2306, 1812, 1286, 986, 2434, 1914, 1354, 1054,
+    2566, 1992, 1426, 1096, 2702, 2102, 1502, 1142, 2812, 2216, 1582, 1222, 2956, 2334, 1666, 1276,
+]
+
+priv const BLOCKS: [u64; 160] = [
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 1, 2, 2, 4,
+    1, 2, 4, 4, 2, 4, 4, 4, 2, 4, 6, 5, 2, 4, 6, 6,
+    2, 5, 8, 8, 4, 5, 8, 8, 4, 5, 8, 11, 4, 8, 10, 11,
+    4, 9, 12, 16, 4, 9, 16, 16, 6, 10, 12, 18, 6, 10, 17, 16,
+    6, 11, 16, 19, 6, 13, 18, 21, 7, 14, 21, 25, 8, 16, 20, 25,
+    8, 17, 23, 25, 9, 17, 23, 34, 9, 18, 25, 30, 10, 20, 27, 32,
+    12, 21, 29, 35, 12, 23, 34, 37, 12, 25, 34, 40, 13, 26, 35, 42,
+    14, 28, 38, 45, 15, 29, 40, 48, 16, 31, 43, 51, 17, 33, 45, 54,
+    18, 35, 48, 57, 19, 37, 51, 60, 19, 38, 53, 63, 20, 40, 56, 66,
+    21, 43, 59, 70, 22, 45, 62, 74, 24, 47, 65, 77, 25, 49, 68, 81,
+]
+
+priv const PARITY: [u64; 160] = [
+    7, 10, 13, 17, 10, 16, 22, 28, 15, 26, 18, 22, 20, 18, 26, 16,
+    26, 24, 18, 22, 18, 16, 24, 28, 20, 18, 18, 26, 24, 22, 22, 26,
+    30, 22, 20, 24, 18, 26, 24, 28, 20, 30, 28, 24, 24, 22, 26, 28,
+    26, 22, 24, 22, 30, 24, 20, 24, 22, 24, 30, 24, 24, 28, 24, 30,
+    28, 28, 28, 28, 30, 26, 28, 28, 28, 26, 26, 26, 28, 26, 30, 28,
+    28, 26, 28, 30, 28, 28, 30, 24, 30, 28, 30, 30, 30, 28, 30, 30,
+    26, 28, 30, 30, 28, 28, 28, 30, 30, 28, 30, 30, 30, 28, 30, 30,
+    30, 28, 30, 30, 30, 28, 30, 30, 30, 28, 30, 30, 30, 28, 30, 30,
+    30, 28, 30, 30, 30, 28, 30, 30, 30, 28, 30, 30, 30, 28, 30, 30,
+    30, 28, 30, 30, 30, 28, 30, 30, 30, 28, 30, 30, 30, 28, 30, 30,
+]
+
+priv const NUMERIC: u64 = 1
+priv const ALPHA: u64 = 2
+priv const BYTE: u64 = 4
+
+priv fn value(b: u8) -> u64 {
+    if b >= 48 && b <= 57 { return b.to_u64() - 48 }
+    if b >= 65 && b <= 90 { return b.to_u64() - 55 }
+    let extra = " $$%*+-./:"
+    for i in 0..extra.len() {
+        if b == extra.byte(i) { return 36 + i }
+    }
+    45
+}
+
+priv fn mode_for(data: [u8]) -> u64 {
+    if data.len() == 0 { return BYTE }
+    let mode = NUMERIC
+    for b in data {
+        let digit = value(b)
+        if digit == 45 { return BYTE }
+        if digit >= 10 { mode = ALPHA }
+    }
+    mode
+}
+
+priv fn count_width(mode: u64, version: u64) -> u64 {
+    if mode == BYTE { return if version < 10 { 8 } else { 16 } }
+    let base: u64 = if mode == NUMERIC { 10 } else { 9 }
+    if version < 10 { base } else if version < 27 { base + 2 } else { base + 4 }
+}
+
+priv fn put(mut words: Vec<u8>, mut pos: u64, number: u64, width: u64) {
+    for i in 0..width {
+        if ((number >> (width - 1 - i)) & 1) != 0 {
+            words[pos / 8] |= (128 >> (pos % 8)).to_u8()
+        }
+        pos += 1
+    }
+}
+
+priv fn pack(data: [u8], mode: u64, width: u64, capacity: u64) -> Vec<u8> {
+    let words = Vec.filled<u8>(capacity, 0)
+    let pos: u64 = 0
+    put(mut words, mut pos, mode, 4)
+    put(mut words, mut pos, data.len(), width)
+    let at: u64 = 0
+    while at < data.len() {
+        if mode == BYTE {
+            put(mut words, mut pos, data[at].to_u64(), 8)
+            at += 1
+        } else {
+            let numeric = mode == NUMERIC
+            let count = std.num.min(data.len() - at, if numeric { 3 } else { 2 })
+            let number: u64 = 0
+            for i in at..at + count {
+                number = number * (if numeric { 10 } else { 45 }) + value(data[i])
+            }
+            let bits = if numeric { 3 * count + 1 } else { 5 * count + 1 }
+            put(mut words, mut pos, number, bits)
+            at += count
+        }
+    }
+    // Zero terminator (up to four bits). Segno advances to the next byte
+    // even when aligned. Leave that byte zero only if it fits.
+    let start = (pos + 4) / 8 + 1
+    let pad: u8 = 0xec
+    for i in std.num.min(start, capacity)..capacity {
+        words[i] = pad
+        pad ^= 0xfd
+    }
+    words
+}
+
+// GF(256) with primitive polynomial x^8 + x^4 + x^3 + x^2 + 1.
+priv fn product(a: u8, b: u8) -> u8 {
+    let x = a.to_u64()
+    let y = b.to_u64()
+    let result: u64 = 0
+    while y != 0 {
+        if (y & 1) != 0 { result ^= x }
+        x <<= 1
+        if x >= 256 { x ^= 0x11d }
+        y >>= 1
+    }
+    result.to_u8()
+}
+
+priv fn generator(degree: u64) -> Vec<u8> {
+    // Descending coefficients of the product of (x + 2^i).
+    let poly = Vec.filled<u8>(degree + 1, 0)
+    poly[0] = 1
+    let root: u8 = 1
+    for i in 1..=degree {
+        for j in 0..i {
+            let k = i - j
+            poly[k] ^= product(poly[k - 1], root)
+        }
+        root = product(root, 2)
+    }
+    poly
+}
+
+priv fn interleave(data: [u8], blocks: u64, degree: u64) -> Vec<u8> {
+    let short = data.len() / blocks
+    let first_long = blocks - data.len() % blocks
+    let poly = generator(degree)
+    let out = Vec.filled<u8>(data.len() + degree * blocks, 0)
+    let rem = Vec.filled<u8>(degree + 1, 0)
+    let at: u64 = 0
+    for block in 0..blocks {
+        let count = if block < first_long { short } else { short + 1 }
+        for j in 0..degree { rem[j] = 0 }
+        for i in 0..count {
+            let word = data[at]
+            at += 1
+            // The last data column only includes the longer blocks.
+            let column = if i < short { block } else { block - first_long }
+            out[i * blocks + column] = word
+            let factor = rem[0] ^ word
+            for j in 0..degree {
+                rem[j] = rem[j + 1] ^ product(poly[j + 1], factor)
+            }
+        }
+        for j in 0..degree { out[data.len() + j * blocks + block] = rem[j] }
+    }
+    out
+}
+
+priv struct Grid {
+    priv size: u64
+    priv cells: Vec<bool>
+    priv fixed: Vec<bool>
+}
+
+priv fn Grid.mark(mut g: Grid, x: u64, y: u64, dark: bool) {
+    let i = y * g.size + x
+    g.cells[i] = dark
+    g.fixed[i] = true
+}
+
+priv fn distance(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { b - a }
+}
+
+priv fn target(mut g: Grid, cx: u64, cy: u64, finder: bool) {
+    let radius: u64 = if finder { 4 } else { 2 }
+    let size = g.size
+    for y in std.num.max(cy, radius) - radius..std.num.min(size, cy + radius + 1) {
+        for x in std.num.max(cx, radius) - radius..std.num.min(size, cx + radius + 1) {
+            let d = std.num.max(distance(x, cx), distance(y, cy))
+            g.mark(x, y, if finder { d <= 1 || d == 3 } else { d != 1 })
+        }
+    }
+}
+
+priv fn patterns(mut g: Grid, version: u64) {
+    let n = g.size
+    for i in 0..n {
+        g.mark(i, 6, i % 2 == 0)
+        g.mark(6, i, i % 2 == 0)
+    }
+    target(mut g, 3, 3, true)
+    target(mut g, n - 4, 3, true)
+    target(mut g, 3, n - 4, true)
+    if version == 1 { return }
+    // Evenly spaced from the far edge, with the first center fixed at 6.
+    // Version 32 is the exceptional spacing in the alignment table.
+    let intervals = version / 7 + 1
+    let step = if version == 32 { 26 } else { ((n - 13 + 2 * intervals - 1) / (2 * intervals)) * 2 }
+    let centers: Vec<u64> = [6]
+    for i in 0..intervals { centers.push(n - 7 - step * i) }
+    for y in centers {
+        for x in centers {
+            if (x == 6 && (y == 6 || y == n - 7)) || (x == n - 7 && y == 6) { continue }
+            target(mut g, x, y, false)
+        }
+    }
+}
+
+priv fn bch(data: u64, width: u64, poly: u64) -> u64 {
+    let rem = data
+    for _ in 0..width {
+        rem <<= 1
+        if rem >= (1 << width) { rem ^= poly }
+    }
+    (data << width) | rem
+}
+
+// Reserve with zero bits before scoring, then write both copies.
+priv fn metadata(mut g: Grid, format: u64, version_bits: u64, final_bits: bool) {
+    let n = g.size
+    for i: u64 in 0..15 {
+        let dark = ((format >> i) & 1) != 0
+        if i <= 7 {
+            g.mark(8, if i < 6 { i } else { i + 1 }, dark)
+            g.mark(n - 1 - i, 8, dark)
+        } else {
+            g.mark(if i == 8 { 7 } else { 14 - i }, 8, dark)
+            g.mark(8, n - 15 + i, dark)
+        }
+    }
+    g.mark(8, n - 8, final_bits)
+    if n >= 45 {
+        for i: u64 in 0..18 {
+            let a = n - 11 + i % 3
+            let dark = ((version_bits >> i) & 1) != 0
+            g.mark(a, i / 3, dark)
+            g.mark(i / 3, a, dark)
+        }
+    }
+}
+
+priv fn place(mut g: Grid, words: [u8]) {
+    let n = g.size
+    let right = n - 1
+    let upward = true
+    let pos: u64 = 0
+    while right > 0 {
+        if right == 6 { right = 5 }
+        for row in 0..n {
+            let y = if upward { n - 1 - row } else { row }
+            for dx: u64 in 0..2 {
+                let i = y * n + right - dx
+                if g.fixed[i] { continue }
+                if pos < words.len() * 8 {
+                    g.cells[i] = (words[pos / 8].to_u64() & (128 >> (pos % 8))) != 0
+                    pos += 1
+                }
+            }
+        }
+        if right == 1 { break }
+        right -= 2
+        upward = !upward
+    }
+}
+
+priv fn flip(mask: u64, x: u64, y: u64) -> bool {
+    let p = x * y
+    match mask {
+        0 => (x + y) % 2 == 0
+        1 => y % 2 == 0
+        2 => x % 3 == 0
+        3 => (x + y) % 3 == 0
+        4 => (x / 3 + y / 2) % 2 == 0
+        5 => p % 2 + p % 3 == 0
+        6 => (p % 2 + p % 3) % 2 == 0
+        _ => ((x + y) % 2 + p % 3) % 2 == 0
+    }
+}
+
+priv fn light(cells: [bool], start: u64, step: u64, lo: u64, hi: u64) -> bool {
+    for j in lo..hi {
+        if cells[start + j * step] { return false }
+    }
+    true
+}
+
+priv fn line_score(cells: [bool], start: u64, step: u64, n: u64) -> u64 {
+    let score: u64 = 0
+    let run: u64 = 0
+    let last = false
+    let window: u64 = 0
+    for i in 0..n {
+        let bit = cells[start + i * step]
+        run = if bit == last { run + 1 } else { 1 }
+        last = bit
+        if run == 5 { score += 3 }
+        if run > 5 { score += 1 }
+        // N3: 1011101 adjacent to a four-light run (including quiet zone).
+        window = ((window << 1) & 127) | (if bit { 1 } else { 0 })
+        if window == 93 && i >= 6 {
+            if light(cells, start, step, std.num.max(i, 10) - 10, i - 6) ||
+                light(cells, start, step, i + 1, std.num.min(n, i + 5)) {
+                score += 40
+                window = 0
+            }
+        }
+    }
+    score
+}
+
+priv fn penalty(cells: [bool], n: u64) -> u64 {
+    let score: u64 = 0
+    let dark: u64 = 0
+    for y in 0..n {
+        score += line_score(cells, y * n, 1, n) + line_score(cells, y, n, n)
+        for x in 0..n {
+            let i = y * n + x
+            let b = cells[i]
+            if b { dark += 1 }
+            if x > 0 && y > 0 && cells[i - 1] == b && cells[i - n] == b && cells[i - n - 1] == b {
+                score += 3
+            }
+        }
+    }
+    score + 10 * (distance(20 * dark, 10 * n * n) / (n * n))
+}
+
+priv fn symbol(words: [u8], version: u64, level_index: u64) -> Code {
+    let n = 17 + 4 * version
+    let g = Grid { size: n, cells: Vec.filled(n * n, false), fixed: Vec.filled(n * n, false) }
+    patterns(mut g, version)
+    metadata(mut g, 0, 0, false)
+    place(mut g, words)
+    let best = std.u64.MAX
+    let chosen: u64 = 0
+    let candidate = Vec.filled(n * n, false)
+    let winner = Vec.filled(n * n, false)
+    for mask: u64 in 0..8 {
+        for y in 0..n {
+            for x in 0..n {
+                let i = y * n + x
+                candidate[i] = g.cells[i] != (!g.fixed[i] && flip(mask, x, y))
+            }
+        }
+        let score = penalty(candidate, n)
+        if score < best {
+            best = score
+            chosen = mask
+            std.mem.swap(mut candidate, mut winner)
+        }
+    }
+    g.cells = winner
+    let format = bch((level_index ^ 1) * 8 + chosen, 10, 0x537) ^ 0x5412
+    metadata(mut g, format, bch(version, 12, 0x1f25), true)
+    Code { version, size: n, mask: chosen, modules: g.cells }
+}
+
+/// Smallest Model 2 symbol at the requested correction level, or None if
+/// oversized. Uses one numeric, alphanumeric or raw byte segment, without ECI.
+pub fn encode(data: [u8], level: Level) -> Option<Code> {
+    // Largest possible symbol is 7089 digits. This bounds all subsequent
+    // length arithmetic. Dimensions and block counts are bounded by version 40.
+    let len = data.len()
+    if len > 7089 { return .None }
+    let mode = mode_for(data)
+    let bits = if mode == NUMERIC { (10 * len + 2) / 3 }
+        else if mode == ALPHA { (11 * len + 1) / 2 }
+        else { 8 * len }
+    let index: u64 = match level { .Low => 0, .Medium => 1, .Quartile => 2, .High => 3 }
+    for version: u64 in 1..=40 {
+        let k = (version - 1) * 4 + index
+        let width = count_width(mode, version)
+        if bits + width + 4 <= 8 * DATA_WORDS[k] {
+            let payload = pack(data, mode, width, DATA_WORDS[k])
+            let words = interleave(payload, BLOCKS[k], PARITY[k])
+            return .Some(symbol(words, version, index))
+        }
+    }
+    .None
+}
