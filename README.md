@@ -10,6 +10,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [bpe](pkg/bpe) | Encode, count and decode ordinary text with caller-supplied byte-pair vocabularies and Cl100k or O200k splitting |
 | [chunk](pkg/chunk) | Split byte streams into content-defined chunks for deduplication with FastCDC 2020 level 2 |
 | [cochange](docs/cochange.md) | Rank files that change together and export weighted pairs for clustering |
+| [cochange CLI](docs/cochange-cli.md) | Find related files, check staged changes and score predictions. The app uses native code through Blood’s Git package and needs the workspace FFI grants. |
 | [consistent](docs/consistent.md) | Assign keys to shards with jump, weighted rendezvous replicas or Maglev |
 | [ddsketch](pkg/ddsketch) | Merge weighted signed quantiles with relative error bounds and explicit low-magnitude collapse |
 | [distance](pkg/distance) | Unicode Levenshtein with a cutoff, Jaro–Winkler, indel distance and ranked fuzzy ratios preserving case and punctuation |

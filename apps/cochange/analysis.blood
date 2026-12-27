@@ -1,0 +1,77 @@
+namespace cochange
+
+@derive(Copy)
+priv struct Score {
+    questions: u64 = 0
+    hits: u64 = 0
+    baseline: u64 = 0
+}
+
+priv fn train(data: History, held: u64) -> incantation.cochange.Model {
+    let model = incantation.cochange.Model.new(data.names.len())
+    for group in data.changes.view_of()[held..data.changes.len()] {
+        // Git emits each path once and record enforces the size bounds.
+        assert model.add(group.view_of())
+    }
+    model
+}
+
+priv fn popular_hit(group: Vec<u64>, seed: u64, popular: Vec<u64>) -> bool {
+    let taken: u64 = 0
+    for item in popular {
+        if item == seed { continue }
+        if group.contains(item) { return true }
+        taken += 1
+        if taken == 5 { break }
+    }
+    false
+}
+
+priv fn evaluate(data: History, held: u64, model: incantation.cochange.Model) -> Score fails { std.Overflow } {
+    let counts: Vec<u64> = Vec.filled(data.names.len(), 0)
+    for group in data.changes.view_of()[held..data.changes.len()] {
+        for item in group { counts[item] += 1 }
+    }
+    let popular: Vec<u64> = []
+    for i: u64 in 0..counts.len() {
+        if counts[i] > 0 { popular.push(i) }
+    }
+    popular.sort_by { a, b => if counts[a] == counts[b] { a.cmp(b) } else { counts[b].cmp(counts[a]) } }
+
+    let score = Score {}
+    for group in data.changes.view_of()[0..held] {
+        let known: Vec<u64> = []
+        for id in group {
+            if counts[id] > 0 { known.push(id) }
+        }
+        if known.len() < 2 { continue }
+        score.questions = score.questions.checked_add(known.len())?
+        for seed in known {
+            if popular_hit(known, seed, popular) { score.baseline += 1 }
+            let best = model.related([seed], 5) ?? []
+            for item in best {
+                if known.contains(item.item) {
+                    score.hits += 1
+                    break
+                }
+            }
+        }
+    }
+    score
+}
+
+priv fn clusters(data: History, model: incantation.cochange.Model) -> Vec<Vec<u64>>
+    fails { graph.Error, incantation.graph.Error, std.Overflow } {
+    if data.names.is_empty() { return [] }
+    if data.names.len() > 4294967295 { fail std.Overflow {} }
+    let edges: Vec<(graph.NodeId, graph.NodeId, f64)> = []
+    for pair in model.edges(0.5) {
+        edges.push((graph.NodeId.from_u32(pair.0.to_u32()), graph.NodeId.from_u32(pair.1.to_u32()), pair.2))
+    }
+    if edges.is_empty() { return [] }
+    let g = graph.CsrUnGraph.from_weighted_edges(data.names.len(), edges.view_of())?
+    let communities = incantation.graph.leiden(g, 1.0, 42)?
+    let groups: Vec<Vec<u64>> = Vec.filled(communities.count, [])
+    for i: u64 in 0..data.names.len() { groups[communities.labels[i]].push(i) }
+    groups
+}
