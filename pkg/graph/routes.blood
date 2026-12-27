@@ -1,0 +1,222 @@
+namespace incantation.graph
+
+@derive(Eq)
+pub struct Route { pub cost: u64, pub vertices: Vec<u64> }
+
+// Overflow sorts after every representable cost, including u64.MAX.
+// Only report it if the caller actually needs an overflowing route.
+@derive(Copy, Eq, Ord)
+priv struct RouteKey { priv overflow: u64, priv estimate: u64, priv vertex: u64 }
+
+priv fn route_key(v: u64, cost: u64, remaining: u64) -> RouteKey {
+    let estimate = cost.checked_add(remaining) catch {
+        std.Overflow {} => return RouteKey { overflow: 1, estimate: 0, vertex: v }
+    }
+    RouteKey { overflow: 0, estimate, vertex: v }
+}
+
+// Reverse Dijkstra needs only incoming CSR positions, never node payloads.
+// Saturate the lower bound at MAX and track reachability separately.
+priv fn route_bounds<N>(g: graph.CsrDiGraph<N, u64>, target: u64) -> Vec<Option<u64>> fails { graph.Error } {
+    let n = g.node_count()
+    let incoming: Vec<Vec<(u64, u64)>> = Vec.filled(n, [])
+    for u: u64 in 0..n {
+        let row = g.neighbor_ids_raw(node(u))?
+        for i: u64 in 0..row.len() { incoming[row[i].to_u64()].push((u, i)) }
+    }
+    let bounds: Vec<Option<u64>> = Vec.filled(n, .None)
+    let queue: std.BinaryHeap<std.Reverse<RouteKey>> = std.BinaryHeap.new()
+    queue.push(std.Reverse.new(route_key(target, 0, 0)))
+    bounds[target] = .Some(0)
+    while queue.pop() is .Some(entry) {
+        let v = entry.value.vertex
+        let cost = entry.value.estimate
+        if bounds[v] != .Some(cost) { continue }
+        for (u, i) in incoming[v] {
+            let weights = g.edge_weights_of(node(u))?
+            let next = cost.checked_add(weights[i]) ?? std.u64.MAX
+            if bounds[u] is .Some(best) && best <= next { continue }
+            bounds[u] = .Some(next)
+            queue.push(std.Reverse.new(route_key(u, next, 0)))
+        }
+    }
+    bounds
+}
+
+priv struct RouteSearch {
+    priv bounds: Vec<Option<u64>>
+    priv blocked: Vec<bool>
+    // Only edges leaving the current spur need exclusion, keyed by destination.
+    priv excluded: Vec<bool>
+    priv distance: Vec<u64>
+    priv seen: Vec<bool>
+    priv visited: Vec<bool>
+    priv touched: Vec<u64>
+    priv overflow: bool
+}
+
+// Finish the entire optimal f layer. Then DFS over tight edges in vertex
+// order gives the first simple optimum even inside zero-weight components.
+priv fn route_suffix<N>(g: graph.CsrDiGraph<N, u64>, mut s: RouteSearch, spur: u64, target: u64, mut path: Vec<u64>) fails { graph.Error } {
+    let stack: Vec<(u64, u64)> = [(spur, path.len())]
+    let children: Vec<u64> = []
+    while stack.try_pop() is .Some(frame) {
+        let u = frame.0
+        if s.visited[u] { continue }
+        s.visited[u] = true
+        path.truncate(frame.1)
+        path.push(u)
+        if u == target { return }
+        let row = g.neighbor_ids_raw(node(u))?
+        let weights = g.edge_weights_of(node(u))?
+        children.clear()
+        for i: u64 in 0..row.len() {
+            let v = row[i].to_u64()
+            if s.visited[v] || !s.seen[v] || (u == spur && s.excluded[v]) { continue }
+            if s.distance[v] >= s.distance[u] && s.distance[v] - s.distance[u] == weights[i] {
+                children.push(v)
+            }
+        }
+        children.sort()
+        while children.try_pop() is .Some(v) { stack.push((v, path.len())) }
+    }
+}
+
+priv fn route_spur<N>(g: graph.CsrDiGraph<N, u64>, mut s: RouteSearch, spur: u64, target: u64, prefix: [u64], cost: u64) -> Option<Route> fails { graph.Error } {
+    let .Some(bound) = s.bounds[spur] else { return .None }
+    for v in s.touched {
+        s.seen[v] = false
+        s.visited[v] = false
+    }
+    s.touched.clear()
+    let queue: std.BinaryHeap<std.Reverse<RouteKey>> = std.BinaryHeap.new()
+    queue.push(std.Reverse.new(route_key(spur, cost, bound)))
+    s.seen[spur] = true
+    s.distance[spur] = cost
+    s.touched.push(spur)
+    while queue.pop() is .Some(entry) {
+        let key = entry.value
+        let u = key.vertex
+        if s.visited[u] { continue }
+        if s.seen[target] && (key.overflow != 0 || key.estimate > s.distance[target]) { break }
+        s.visited[u] = true
+        if u == target {
+            if key.overflow != 0 {
+                s.overflow = true
+                return .None
+            }
+            continue
+        }
+        let row = g.neighbor_ids_raw(node(u))?
+        let weights = g.edge_weights_of(node(u))?
+        for i: u64 in 0..row.len() {
+            let v = row[i].to_u64()
+            if s.visited[v] || s.blocked[v] || (u == spur && s.excluded[v]) { continue }
+            let .Some(h) = s.bounds[v] else { continue }
+            // Once the lower bound overflows only reachability matters.
+            let candidate: Option<u64> = if key.overflow == 0 {
+                try { .Some(s.distance[u].checked_add(weights[i])?) } catch { std.Overflow {} => .None }
+            } else { .None }
+            let .Some(next) = candidate else {
+                if !s.seen[v] {
+                    queue.push(std.Reverse.new(RouteKey { overflow: 1, estimate: 0, vertex: v }))
+                    s.touched.push(v)
+                }
+                continue
+            }
+            if s.seen[v] && s.distance[v] <= next { continue }
+            if !s.seen[v] { s.touched.push(v) }
+            s.seen[v] = true
+            s.distance[v] = next
+            queue.push(std.Reverse.new(route_key(v, next, h)))
+        }
+    }
+    if !s.seen[target] { return .None }
+    for v in s.touched { s.visited[v] = false }
+    let path: Vec<u64> = []
+    for v in prefix { path.push(v) }
+    route_suffix(g, mut s, spur, target, mut path)?
+    .Some(Route { cost: s.distance[target], vertices: move path })
+}
+
+priv struct RouteCandidate { priv route: Route, priv split: u64 }
+
+priv fn earlier_route(a: Route, b: Route) -> bool {
+    if a.cost != b.cost { return a.cost < b.cost }
+    for i: u64 in 0..std.num.min(a.vertices.len(), b.vertices.len()) {
+        if a.vertices[i] != b.vertices[i] { return a.vertices[i] < b.vertices[i] }
+    }
+    a.vertices.len() < b.vertices.len()
+}
+
+// Lawler partitions the remaining paths by first deviation. Earlier
+// deviations already have a representative in the candidate pool.
+priv fn route_deviations<N>(g: graph.CsrDiGraph<N, u64>, mut s: RouteSearch, accepted: Vec<Route>, split: u64, mut pool: Vec<RouteCandidate>) fails { graph.Error } {
+    let path = accepted[accepted.len() - 1].vertices.view_of()
+    let last = path.len() - 1
+    let shared = identity(accepted.len())
+    let cost: u64 = 0
+    for i: u64 in 0..last {
+        let u = path[i]
+        // Drop paths as soon as they diverge from this root.
+        let count: u64 = 0
+        for j: u64 in 0..shared.len() {
+            let id = shared[j]
+            if accepted[id].vertices[i] == u {
+                shared[count] = id
+                count += 1
+            }
+        }
+        shared.truncate(count)
+        if i >= split {
+            for id in shared { s.excluded[accepted[id].vertices[i + 1]] = true }
+            if route_spur(g, mut s, u, path[last], path[0..i], cost)? is .Some(route) {
+                pool.push(RouteCandidate { route: move route, split: i })
+            }
+            for id in shared { s.excluded[accepted[id].vertices[i + 1]] = false }
+        }
+        s.blocked[u] = true
+        let row = g.neighbor_ids_raw(node(u))?
+        let weights = g.edge_weights_of(node(u))?
+        let weight = std.u64.MAX
+        for j: u64 in 0..row.len() {
+            if row[j].to_u64() == path[i + 1] { weight = std.num.min(weight, weights[j]) }
+        }
+        cost = cost.checked_add(weight) catch { std.Overflow {} => fail graph.Error.DistanceOverflow {} }
+    }
+    for u in path { s.blocked[u] = false }
+}
+
+/// Yen's k shortest simple routes by cost then lexicographic vertex list.
+/// Parallel arcs count once at minimum weight. A requested cost beyond
+/// u64.MAX fails with graph.Error.DistanceOverflow.
+pub fn shortest_routes<N>(g: graph.CsrDiGraph<N, u64>, source: u64, target: u64, k: u64) -> Vec<Route> fails { graph.Error, Error } {
+    let n = g.node_count()
+    if source >= n || target >= n { fail Error.InvalidTerminals {} }
+    if k == 0 { return [] }
+    if source == target { return [Route { cost: 0, vertices: [source] }] }
+    let search = RouteSearch {
+        bounds: route_bounds(g, target)?, blocked: Vec.filled(n, false), excluded: Vec.filled(n, false),
+        distance: Vec.filled(n, 0), seen: Vec.filled(n, false), visited: Vec.filled(n, false),
+        touched: [], overflow: false
+    }
+    let accepted: Vec<Route> = []
+    let empty: Vec<u64> = []
+    let pool: Vec<RouteCandidate> = []
+    if route_spur(g, mut search, source, target, empty.view_of(), 0)? is .Some(first) {
+        pool.push(RouteCandidate { route: move first, split: 0 })
+    }
+    while !pool.is_empty() {
+        let best: u64 = 0
+        for i: u64 in 1..pool.len() {
+            if earlier_route(pool[i].route, pool[best].route) { best = i }
+        }
+        let candidate = pool.swap_remove(best) catch { std.NotFound {} => break }
+        let split = candidate.split
+        accepted.push(move candidate.route)
+        if accepted.len() == k { return accepted }
+        route_deviations(g, mut search, accepted, split, mut pool)?
+    }
+    if search.overflow { fail graph.Error.DistanceOverflow {} }
+    accepted
+}

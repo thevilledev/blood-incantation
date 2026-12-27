@@ -5,6 +5,7 @@
 - Add Model 2 QR encoding for versions 1–40 with numeric, alphanumeric and byte modes.
 - Add planar geometry with exact turn signs, convex hulls, signed area, point location and line simplification.
 - Add immediate dominators for rooted directed graphs in `graph`.
+- Add Yen’s k shortest simple routes with lexicographic ties in `graph`.
 - Add American Soundex, Metaphone and NYSIIS keys for English names in `phonetic`.
 - Add AnyAscii 0.3.3 transliteration and word-aware ASCII slugs in `translit`.
 - Add an in-memory BM25 index with removal and reciprocal rank fusion.
