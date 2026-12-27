@@ -32,6 +32,7 @@ Here V counts vertices and E counts edges.
 | `betweenness(g)` | Directed, unweighted Brandes scores, unnormalized and excluding endpoints. Parallel arcs count separately. | O(V(V + E)) | O(V) |
 | `floyd_warshall(g)` | Directed i64 costs. Query `get(a, b)` for the cost or `.None` for unreachable or invalid vertices. | O(V³) | O(V²) |
 | `minimum_spanning_forest(g)` | Undirected i64 weights. Returns selected edges across every component. | O(V + E log E) | O(V + E) |
+| `leiden(g, resolution, seed)` | Undirected f64 weights. Returns connected communities numbered by first appearance, their count and resolution-adjusted modularity. | O(V + E) per full sweep plus revisited neighborhoods | O(V + E) |
 | `max_flow(g, source, sink)` | Directed u64 capacities. Returns the maximum flow value and source side of a minimum cut. | O(V²E) for Dinic plus graph setup | O(V + E) |
 
 Use finite damping in [0, 1) and a finite nonnegative absolute L1 tolerance.
@@ -40,3 +41,11 @@ nonfinite. Floyd–Warshall reports negative cycles and fails on signed addition
 overflow. Reserve it for graphs whose dense distance matrix fits in memory.
 For max flow, terminals must be distinct valid vertices and total flow must fit
 in u64. Reverse and parallel arcs retain separate capacities.
+
+Leiden requires finite nonnegative weights and resolution, with twice the total
+weight representable as f64. Zero-weight edges are ignored. With no positive
+edges, each vertex stands alone and modularity is zero. Use resolution 1 for
+standard modularity. Higher values favor smaller groups. The search shuffles
+vertices, chooses the highest gain during refinement and ignores gains up to
+1e-14 in normalized edge units. It keeps the best of 32 seeded starts up to
+128 vertices and uses one start for larger graphs. It is a heuristic.

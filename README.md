@@ -13,7 +13,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [normalize](pkg/normalize) | Normalize and check Unicode 18.0.0 text in NFC, NFD, NFKC and NFKD |
 | [suffixarray](pkg/suffixarray) | Search a fixed byte corpus and compare suffix prefixes |
 | [disjoint_set](pkg/disjoint_set) | Union–find and Kruskal minimum spanning forests |
-| [graph](pkg/graph) | PageRank, betweenness, all-pairs distances, minimum spanning forests and max flow |
+| [graph](pkg/graph) | PageRank, betweenness, all-pairs distances, minimum spanning forests, max flow and Leiden communities |
 | [hash](pkg/hash) | Match XXH3 and MurmurHash3 outputs, including streaming XXH3. All variants are unsafe against chosen keys. |
 | [minhash](pkg/minhash) | Estimate Jaccard similarity and retrieve near-duplicate candidates |
 | [hnsw](pkg/hnsw) | Exact and approximate nearest neighbours for dense vectors |

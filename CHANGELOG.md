@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Add Unicode indel and fuzzy ratios, ranked extraction and bit-parallel Levenshtein to distance.
+- Add seeded Leiden community detection and modularity for weighted undirected graphs.
 - Add scalar XXH3-64/128 with streaming and MurmurHash3 x86-32 and x64-128.
 - Add immutable radix tree snapshots with ordered scans and prefix deletion.
 - Add dense LU and Cholesky solves, column-pivoted QR and full-rank least squares.
