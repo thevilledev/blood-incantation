@@ -1,0 +1,14 @@
+namespace incantation.ptx
+
+test "decode entry points use per-launch parameters" {
+    let code = decode_ptx()
+    let bytes = code.view_of()
+    assert bytes[bytes.len() - 1] == 0
+    let source = std.bytes.to_str(bytes[0..bytes.len() - 1])?
+    assert !source.contains("\0")
+    for name in ["embedding", "gemv", "rmsnorm", "rope", "residual", "swiglu", "cached_attention", "argmax"] {
+        assert source.contains(".visible .entry $name(.param")
+    }
+    assert source.contains("cvt.f32.f16")
+    assert source.contains("st.global.f32 [y+384], acc3;")
+}

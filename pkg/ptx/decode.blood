@@ -1,0 +1,319 @@
+namespace incantation.ptx
+
+// XOR butterflies leave the sum in every lane, including the lanes that
+// apply normalization or update a different slice of the attention result.
+priv fn warp_sum(mut code: std.bytes.Bytes) {
+    for distance: u64 in [16u64, 8, 4, 2, 1] {
+        code.push_str("shfl.sync.bfly.b32 peer, sum, $distance, 31, 0xffffffff;\n")
+        code.push_str("add.f32 sum, sum, peer;\n")
+    }
+}
+
+/// PTX 7.0 for single-token inference. See docs/ptx.md for launch contracts.
+pub fn decode_ptx() -> std.bytes.Bytes {
+    let code = std.bytes.Bytes.new()
+    code.push_str("""
+        .version 7.0
+        .target sm_75
+        .address_size 64
+
+        .visible .entry embedding(.param .u64 row, .param .u64 output) {
+            .reg .u64 src, dst, offset;
+            .reg .u32 i;
+            .reg .b16 h;
+            .reg .f32 v;
+            ld.param.u64 src, [row];
+            ld.param.u64 dst, [output];
+            mov.u32 i, %ctaid.x;
+            .reg .u32 threads, tid;
+            mov.u32 threads, %ntid.x;
+            mov.u32 tid, %tid.x;
+            mad.lo.u32 i, i, threads, tid;
+            mul.wide.u32 offset, i, 2;
+            add.u64 src, src, offset;
+            ld.global.b16 h, [src];
+            cvt.f32.f16 v, h;
+            mul.wide.u32 offset, i, 4;
+            add.u64 dst, dst, offset;
+            st.global.f32 [dst], v;
+            ret;
+        }
+
+        .visible .entry gemv(.param .u64 input, .param .u64 matrix,
+                             .param .u64 output, .param .u32 width) {
+            .reg .u32 row, lane, i, n, idx;
+            .reg .u64 x, w, y, offset;
+            .reg .b16 h;
+            .reg .f32 a, b, sum, peer;
+            .reg .pred again, first;
+            ld.param.u64 x, [input];
+            ld.param.u64 w, [matrix];
+            ld.param.u64 y, [output];
+            ld.param.u32 n, [width];
+            mov.u32 lane, %laneid;
+            mov.u32 row, %ctaid.x;
+            .reg .u32 threads, tid;
+            mov.u32 threads, %ntid.x;
+            mov.u32 tid, %tid.x;
+            mad.lo.u32 row, row, threads, tid;
+            shr.u32 row, row, 5;
+            mad.lo.u32 idx, row, n, lane;
+            mul.wide.u32 offset, idx, 2;
+            add.u64 w, w, offset;
+            mul.wide.u32 offset, lane, 4;
+            add.u64 x, x, offset;
+            mov.u32 i, lane;
+            mov.f32 sum, 0f00000000;
+        dot:
+            ld.global.b16 h, [w];
+            ld.global.f32 a, [x];
+            cvt.f32.f16 b, h;
+            fma.rn.f32 sum, a, b, sum;
+            add.u64 x, x, 128;
+            add.u64 w, w, 64;
+            add.u32 i, i, 32;
+            setp.lt.u32 again, i, n;
+            @again bra dot;
+        """)
+    code.push_str("\n")
+    warp_sum(mut code)
+    code.push_str("""
+            setp.eq.u32 first, lane, 0;
+            mul.wide.u32 offset, row, 4;
+            add.u64 y, y, offset;
+            @first st.global.f32 [y], sum;
+            ret;
+        }
+
+        .visible .entry rmsnorm(.param .u64 input, .param .u64 scale,
+                                .param .u64 output, .param .u32 width,
+                                .param .f32 epsilon) {
+            .reg .u32 row, lane, i, n, idx;
+            .reg .u64 x, w, y, offset, ptr;
+            .reg .f32 a, b, sum, peer, denom, eps;
+            .reg .pred again;
+            ld.param.u64 x, [input];
+            ld.param.u64 w, [scale];
+            ld.param.u64 y, [output];
+            ld.param.u32 n, [width];
+            ld.param.f32 eps, [epsilon];
+            mov.u32 lane, %laneid;
+            mov.u32 row, %ctaid.x;
+            mad.lo.u32 idx, row, n, lane;
+            mul.wide.u32 offset, idx, 4;
+            add.u64 x, x, offset;
+            add.u64 y, y, offset;
+            mul.wide.u32 offset, lane, 4;
+            add.u64 w, w, offset;
+            mov.u64 ptr, x;
+            mov.u32 i, lane;
+            mov.f32 sum, 0f00000000;
+        squares:
+            ld.global.f32 a, [ptr];
+            fma.rn.f32 sum, a, a, sum;
+            add.u64 ptr, ptr, 128;
+            add.u32 i, i, 32;
+            setp.lt.u32 again, i, n;
+            @again bra squares;
+        """)
+    code.push_str("\n")
+    warp_sum(mut code)
+    code.push_str("""
+            cvt.rn.f32.u32 denom, n;
+            div.rn.f32 sum, sum, denom;
+            add.f32 sum, sum, eps;
+            rsqrt.approx.f32 sum, sum;
+            mov.u32 i, lane;
+        normalize:
+            ld.global.f32 a, [x];
+            ld.global.f32 b, [w];
+            mul.f32 a, a, sum;
+            mul.f32 a, a, b;
+            st.global.f32 [y], a;
+            add.u64 x, x, 128;
+            add.u64 y, y, 128;
+            add.u64 w, w, 128;
+            add.u32 i, i, 32;
+            setp.lt.u32 again, i, n;
+            @again bra normalize;
+            ret;
+        }
+
+        .visible .entry rope(.param .u64 input, .param .u64 angles, .param .u64 output) {
+            .reg .u32 head, i;
+            .reg .u64 x, table, y, offset;
+            .reg .f32 a, b, cosine, sine, lo, hi;
+            ld.param.u64 x, [input];
+            ld.param.u64 table, [angles];
+            ld.param.u64 y, [output];
+            mov.u32 head, %ctaid.x;
+            mov.u32 i, %tid.x;
+            mul.wide.u32 offset, i, 4;
+            add.u64 table, table, offset;
+            mad.lo.u32 i, head, 128, i;
+            mul.wide.u32 offset, i, 4;
+            add.u64 x, x, offset;
+            add.u64 y, y, offset;
+            ld.global.f32 a, [x];
+            ld.global.f32 b, [x+256];
+            ld.global.f32 cosine, [table];
+            ld.global.f32 sine, [table+256];
+            mul.f32 lo, b, sine;
+            neg.f32 lo, lo;
+            fma.rn.f32 lo, a, cosine, lo;
+            mul.f32 hi, a, sine;
+            fma.rn.f32 hi, b, cosine, hi;
+            st.global.f32 [y], lo;
+            st.global.f32 [y+256], hi;
+            ret;
+        }
+        """)
+    pointwise(mut code, "residual", "add.f32 a, a, b;")
+    pointwise(mut code, "swiglu", """
+        mul.f32 t, a, 0fbfb8aa3b;
+        ex2.approx.f32 t, t;
+        add.f32 t, t, 0f3f800000;
+        div.rn.f32 a, a, t;
+        mul.f32 a, a, b;
+        """)
+    cached_attention(mut code)
+    argmax(mut code)
+    code.push_str("\n\0")
+    code
+}
+
+priv fn pointwise(mut code: std.bytes.Bytes, name: str, operation: str) {
+    code.push_str("\n.visible .entry $name(.param .u64 left, .param .u64 right, .param .u64 output) {\n")
+    code.push_str("""
+        .reg .u64 x, y, dst, offset;
+        .reg .u32 i;
+        .reg .f32 a, b, t;
+        ld.param.u64 x, [left];
+        ld.param.u64 y, [right];
+        ld.param.u64 dst, [output];
+        mov.u32 i, %ctaid.x;
+        .reg .u32 threads, tid;
+        mov.u32 threads, %ntid.x;
+        mov.u32 tid, %tid.x;
+        mad.lo.u32 i, i, threads, tid;
+        mul.wide.u32 offset, i, 4;
+        add.u64 x, x, offset;
+        add.u64 y, y, offset;
+        add.u64 dst, dst, offset;
+        ld.global.f32 a, [x];
+        ld.global.f32 b, [y];
+        """)
+    code.push_str("\n$operation\nst.global.f32 [dst], a;\nret;\n}\n")
+}
+
+// One warp per query head. Maintain a running maximum and denominator so
+// only four numerator components per lane survive between cache positions.
+priv fn cached_attention(mut code: std.bytes.Bytes) {
+    code.push_str("""
+        .visible .entry cached_attention(.param .u64 query, .param .u64 keys,
+            .param .u64 values, .param .u64 output, .param .u32 count,
+            .param .u32 group_size, .param .u32 stride_bytes) {
+            .reg .u64 q, k, v, y, offset, stride;
+            .reg .u32 head, lane, idx, remaining, group_n, step;
+            .reg .f32 a<4>, acc<4>, b, sum, peer, peak, next_peak, old, weight, total;
+            .reg .pred again;
+            ld.param.u64 q, [query];
+            ld.param.u64 k, [keys];
+            ld.param.u64 v, [values];
+            ld.param.u64 y, [output];
+            ld.param.u32 remaining, [count];
+            ld.param.u32 group_n, [group_size];
+            ld.param.u32 step, [stride_bytes];
+            cvt.u64.u32 stride, step;
+            mov.u32 head, %ctaid.x;
+            mov.u32 lane, %laneid;
+            mad.lo.u32 idx, head, 128, lane;
+            mul.wide.u32 offset, idx, 4;
+            add.u64 q, q, offset;
+            add.u64 y, y, offset;
+            div.u32 head, head, group_n;
+            mad.lo.u32 idx, head, 128, lane;
+            mul.wide.u32 offset, idx, 4;
+            add.u64 k, k, offset;
+            add.u64 v, v, offset;
+            mov.f32 peak, 0fff800000;
+            mov.f32 total, 0f00000000;
+        """)
+    for i: u64 in 0..4 {
+        code.push_str("\nld.global.f32 a$i, [q+${128 * i}];\nmov.f32 acc$i, 0f00000000;\n")
+    }
+    code.push_str("token:\nmov.f32 sum, 0f00000000;\n")
+    for i: u64 in 0..4 {
+        code.push_str("ld.global.f32 b, [k+${128 * i}];\nfma.rn.f32 sum, a$i, b, sum;\n")
+    }
+    warp_sum(mut code)
+    // Convert the scaled score to base 2 before applying ex2.
+    code.push_str("""
+        mul.f32 sum, sum, 0f3db504f3;
+        mul.f32 sum, sum, 0f3fb8aa3b;
+        max.f32 next_peak, peak, sum;
+        sub.f32 old, peak, next_peak;
+        ex2.approx.f32 old, old;
+        sub.f32 weight, sum, next_peak;
+        ex2.approx.f32 weight, weight;
+        fma.rn.f32 total, total, old, weight;
+        mov.f32 peak, next_peak;
+        """)
+    for i: u64 in 0..4 {
+        code.push_str("\nld.global.f32 b, [v+${128 * i}];\nmul.f32 acc$i, acc$i, old;\n")
+        code.push_str("fma.rn.f32 acc$i, b, weight, acc$i;\n")
+    }
+    code.push_str("""
+        add.u64 k, k, stride;
+        add.u64 v, v, stride;
+        sub.u32 remaining, remaining, 1;
+        setp.ne.u32 again, remaining, 0;
+        @again bra token;
+        """)
+    for i: u64 in 0..4 {
+        code.push_str("\ndiv.rn.f32 acc$i, acc$i, total;\nst.global.f32 [y+${128 * i}], acc$i;\n")
+    }
+    code.push_str("ret;\n}\n")
+}
+
+priv fn argmax(mut code: std.bytes.Bytes) {
+    code.push_str("""
+        .visible .entry argmax(.param .u64 input, .param .u64 output, .param .u32 count) {
+            .reg .u64 x, y, offset;
+            .reg .u32 i, n, best, other;
+            .reg .f32 value, peak;
+            .reg .pred take, tie, earlier, again, first;
+            ld.param.u64 x, [input];
+            ld.param.u64 y, [output];
+            ld.param.u32 n, [count];
+            mov.u32 i, %laneid;
+            setp.eq.u32 first, i, 0;
+            mov.u32 best, i;
+            mov.f32 peak, 0fff800000;
+            mul.wide.u32 offset, i, 4;
+            add.u64 x, x, offset;
+        scan:
+            ld.global.f32 value, [x];
+            setp.gt.f32 take, value, peak;
+            @take mov.f32 peak, value;
+            @take mov.u32 best, i;
+            add.u64 x, x, 128;
+            add.u32 i, i, 32;
+            setp.lt.u32 again, i, n;
+            @again bra scan;
+        """)
+    for distance: u64 in [16u64, 8, 4, 2, 1] {
+        code.push_str("\nshfl.sync.bfly.b32 value, peak, $distance, 31, 0xffffffff;\n")
+        code.push_str("shfl.sync.bfly.b32 other, best, $distance, 31, 0xffffffff;\n")
+        code.push_str("""
+            setp.gt.f32 take, value, peak;
+            setp.eq.f32 tie, value, peak;
+            setp.lt.u32 earlier, other, best;
+            and.pred tie, tie, earlier;
+            or.pred take, take, tie;
+            @take mov.u32 best, other;
+            @take mov.f32 peak, value;
+            """)
+    }
+    code.push_str("\n@first st.global.u32 [y], best;\nret;\n}\n")
+}
