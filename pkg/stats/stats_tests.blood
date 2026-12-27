@@ -119,3 +119,12 @@ test "KS exact cutoff and asymptotic series" {
     assert close(large.p_value, 2.0 * (-20200.0f64 / 201.0).exp())
     assert close(asymptotic_ks(0.5), 0.9639452436648751)
 }
+
+test "adjacent timestamps retain variance when the mean rounds to an endpoint" {
+    let a: f64 = 4503599627370497.0
+    let b: f64 = 4503599627370498.0
+    let s = Summary.new()
+    assert s.add(a) && s.add(b)
+    assert s.variance() == .Some(0.5)
+    assert welch_t([a, b], [a, a]) is .Some(_)
+}

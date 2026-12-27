@@ -19,8 +19,10 @@ pub fn Summary.add(mut s: Summary, x: f64) -> bool {
     if !x.is_finite() { return false }
     let count = s.count.checked_add(1) catch { std.Overflow {} => { return false } }
     let delta = x - s.mean
-    let mean = s.mean + delta / count.to_f64()
-    let m2 = s.m2 + delta * (x - mean)
+    let step = delta / count.to_f64()
+    let mean = s.mean + step
+    // Subtract the step before rounding the new mean to an endpoint.
+    let m2 = s.m2 + delta * (delta - step)
     if !m2.is_finite() { return false }
     if s.count == 0 || x < s.min { s.min = x }
     if s.count == 0 || x > s.max { s.max = x }
