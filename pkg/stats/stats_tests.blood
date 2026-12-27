@@ -1,0 +1,130 @@
+namespace incantation.stats
+
+priv fn close(actual: f64, expected: f64) -> bool {
+    (actual - expected).abs() <= 1e-10 * expected.abs()
+}
+
+test "online and merged summaries preserve variance under translation" {
+    let left = Summary.new()
+    let right = Summary.new()
+    let all = Summary.new()
+    assert left.min == 0.0 && left.max == 0.0 && left.variance() is .None
+    assert left.add(1000000004.0)
+    assert left.variance() is .None
+    assert left.add(1000000007.0)
+    assert right.add(1000000013.0)
+    assert right.add(1000000016.0)
+    let values: Vec<f64> = [4.0, 7.0, 13.0, 16.0]
+    for x in values { assert all.add(1e9 + x) }
+    assert close(all.variance() ?? -1.0, 30.0)
+    let merged = Summary.new()
+    assert merged.merge(left) && merged.merge(right) && merged.merge(Summary.new())
+    assert merged.mean == all.mean && merged.count == 4
+    assert merged.min == all.min && merged.max == all.max
+    assert close(merged.variance() ?? -1.0, 30.0)
+    assert !merged.add(std.f64.NAN) && !merged.add(-std.f64.INFINITY)
+    assert !merged.add(1e308)
+    assert merged.count == 4 && merged.mean == all.mean && merged.max == all.max
+    assert close(merged.variance() ?? -1.0, 30.0)
+}
+
+// SciPy 1.18.1 stats.norm, stats.t, stats.chi2 and special.
+test "distribution tails and inverse normal" {
+    assert close(normal_cdf(1.96), 0.9750021048517795)
+    assert close(normal_sf(10.0), 7.61985302416047e-24)
+    assert close(normal_quantile(0.975) ?? 0.0, 1.959963984540054)
+    assert close(normal_quantile(1e-300) ?? 0.0, -37.0470962993612)
+    assert close(normal_quantile(0.75) ?? 0.0, 0.6744897501960817)
+    assert close(student_t_sf(2.0, 5.0) ?? 0.0, 0.0509697394149292)
+    assert close(student_t_sf(-2.0, 5.0) ?? 0.0, 0.9490302605850708)
+    assert close(chi_squared_sf(3.84, 1.0) ?? 0.0, 0.05004352124870519)
+    assert close(chi_squared_sf(200.0, 2.0) ?? 0.0, 3.720075976020836e-44)
+    assert close(ln_gamma(0.5), 0.5723649429247001)
+    assert close(beta_inc(2.0, 3.0, 0.5), 0.6875)
+    assert close(gamma_p(1.0, 1.0), 0.6321205588285577)
+    assert gamma_p(1.0, 0.0) == 0.0 && beta_inc(2.0, 1.0, 1.0) == 1.0
+}
+
+// SciPy 1.18.1 ttest_ind(equal_var=False), ks_2samp(method="exact"), pearsonr and spearmanr.
+test "two sample tests and correlations" {
+    let x: [f64; 5] = [2.1, 2.5, 2.2, 2.8, 3.0]
+    let y: [f64; 5] = [1.9, 2.0, 2.3, 1.8, 2.1]
+    let .Some(w) = welch_t(x, y) else { assert false; return }
+    assert close(w.statistic, 2.6064301757134354)
+    assert close(w.p_value, 0.04098391010425986)
+    let .Some(ks) = ks_two_sample(x, y) else { assert false; return }
+    assert close(ks.statistic, 0.6)
+    assert close(ks.p_value, 0.35714285714285715)
+    assert close(pearson(x, y) ?? 0.0, -0.21017069905948133)
+    assert (spearman(x, y) ?? 1.0) == 0.0
+    assert close(spearman([1.0, 1.0, 2.0], [1.0, 2.0, 3.0]) ?? 0.0, 0.8660254037844387)
+}
+
+test "reject invalid domains, nonfinite values, insufficient and constant samples" {
+    let bad: Vec<f64> = [std.f64.NAN, std.f64.INFINITY, -std.f64.INFINITY]
+    for x in bad {
+        assert !normal_cdf(x).is_finite() && !normal_sf(x).is_finite()
+        assert !ln_gamma(x).is_finite() && !beta_inc(1.0, x, 0.5).is_finite()
+        assert !gamma_p(2.0, x).is_finite() && normal_quantile(x) is .None
+        assert student_t_sf(1.0, x) is .None && chi_squared_sf(x, 2.0) is .None
+        assert welch_t([1.0, x], [1.0, 2.0]) is .None
+        assert ks_two_sample([x], [1.0]) is .None
+        assert pearson([1.0, x], [1.0, 2.0]) is .None
+        assert spearman([1.0, 2.0], [x, 2.0]) is .None
+    }
+    assert normal_quantile(0.0) is .None && normal_quantile(1.0) is .None
+    assert student_t_sf(0.0, 0.0) is .None && chi_squared_sf(-1.0, 1.0) is .None
+    assert welch_t([1.0], [2.0, 3.0]) is .None
+    assert welch_t([1.0, 1.0], [3.0, 3.0]) is .None
+    assert ks_two_sample([], [1.0]) is .None
+    assert pearson([1.0, 1.0], [1.0, 2.0]) is .None
+    assert spearman([1.0, 2.0], [1.0, 1.0]) is .None
+    assert pearson([1.0], [1.0, 2.0]) is .None
+}
+
+priv fn naive_cdf(values: [f64], t: f64) -> f64 {
+    let count: f64 = 0.0
+    for x in values {
+        if x <= t { count += 1.0 }
+    }
+    count / values.len().to_f64()
+}
+
+test "KS distance agrees with naive empirical CDFs including ties" {
+    for n: u64 in 1..=40 {
+        let a: Vec<f64> = []
+        let b: Vec<f64> = []
+        for i: u64 in 0..n { a.push((std.hash.mix64(i) % 11).to_f64()) }
+        for j: u64 in 0..n + 3 { b.push((std.hash.mix64(j + 71) % 11).to_f64()) }
+        let expected = 0.0
+        for k: u64 in 0..11 {
+            let diff = naive_cdf(a, k.to_f64()) - naive_cdf(b, k.to_f64())
+            if diff.abs() > expected { expected = diff.abs() }
+        }
+        let .Some(result) = ks_two_sample(a, b) else { assert false; return }
+        assert close(result.statistic, expected)
+        assert result.p_value >= 0.0 && result.p_value <= 1.0
+    }
+}
+
+test "KS exact cutoff and asymptotic series" {
+    let a: Vec<f64> = Vec.filled(100, 0.0)
+    let b: Vec<f64> = Vec.filled(100, 1.0)
+    let .Some(equal) = ks_two_sample(a, a) else { assert false; return }
+    assert equal.statistic == 0.0 && equal.p_value == 1.0
+    let .Some(exact) = ks_two_sample(a, b) else { assert false; return }
+    assert close(exact.p_value, 2.2087606931995054e-59)
+    b.push(1.0)
+    let .Some(large) = ks_two_sample(a, b) else { assert false; return }
+    assert close(large.p_value, 2.0 * (-20200.0f64 / 201.0).exp())
+    assert close(asymptotic_ks(0.5), 0.9639452436648751)
+}
+
+test "adjacent timestamps retain variance when the mean rounds to an endpoint" {
+    let a: f64 = 4503599627370497.0
+    let b: f64 = 4503599627370498.0
+    let s = Summary.new()
+    assert s.add(a) && s.add(b)
+    assert s.variance() == .Some(0.5)
+    assert welch_t([a, b], [a, a]) is .Some(_)
+}
