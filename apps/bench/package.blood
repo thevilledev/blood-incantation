@@ -9,6 +9,7 @@ Package {
         Dep { name: "incantation.graph" },
         Dep { name: "incantation.aho_corasick" },
         Dep { name: "incantation.hnsw" },
+        Dep { name: "incantation.iradix" },
         Dep { name: "incantation.minhash" },
         Dep { name: "incantation.suffixarray" },
     ]

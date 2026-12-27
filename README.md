@@ -8,6 +8,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [aho_corasick](pkg/aho_corasick) | Find every matching pattern ID across byte chunks |
 | [distance](pkg/distance) | Unicode Levenshtein with a cutoff and Jaro–Winkler similarity |
 | [interval](pkg/interval) | Insert, delete and query half-open intervals |
+| [iradix](docs/iradix.md) | Branch immutable radix snapshots and scan byte prefixes in order |
 | [suffixarray](pkg/suffixarray) | Search a fixed byte corpus and compare suffix prefixes |
 | [disjoint_set](pkg/disjoint_set) | Union–find and Kruskal minimum spanning forests |
 | [graph](pkg/graph) | PageRank, betweenness, all-pairs distances, minimum spanning forests and max flow |
