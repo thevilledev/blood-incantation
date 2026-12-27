@@ -14,7 +14,8 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - name: Verify and install Blood 0.0.25
+      - &install-blood
+        name: Verify and install Blood 0.0.25
         working-directory: ${{ runner.temp }}
         run: |
           archive=blood-0.0.25-linux-x86_64.tar.gz
@@ -31,3 +32,21 @@ jobs:
       - run: blood test
       - run: blood build bench.main -o bench
       - run: ./bench
+  unicode:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - *install-blood
+      - run: blood pkg fetch
+      - run: blood build ucd.main -o ucd
+      - name: Regenerate pinned Unicode 18 tables and verify UAX 15
+        run: |
+          for file in UnicodeData DerivedNormalizationProps NormalizationTest; do
+            curl --retry 3 -fsSL "https://www.unicode.org/Public/18.0.0/ucd/$file.txt" -o "$RUNNER_TEMP/$file.txt"
+          done
+          ./ucd generate "$RUNNER_TEMP" > "$RUNNER_TEMP/data.blood"
+          diff -q pkg/normalize/data.blood "$RUNNER_TEMP/data.blood"
+          ./ucd verify "$RUNNER_TEMP"
