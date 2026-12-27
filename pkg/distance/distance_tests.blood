@@ -76,3 +76,111 @@ test "Jaro at the exact threshold receives no prefix bonus" {
     check_score("abcd", "abcdxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", 0.7)
     check_score("abcd", "abcdxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", 0.8205128205128205)
 }
+
+// Golden fuzzy scores from RapidFuzz 4.0.1 without preprocessing.
+priv fn check_ratios(a: str, b: str, plain: f64, partial: f64, sorted: f64, unique: f64) {
+    assert (ratio(a, b, 0.0) - plain).abs() < 1.0e-12
+    assert (partial_ratio(a, b, 0.0) - partial).abs() < 1.0e-12
+    assert (token_sort_ratio(a, b, 0.0) - sorted).abs() < 1.0e-12
+    assert (token_set_ratio(a, b, 0.0) - unique).abs() < 1.0e-12
+}
+
+test "RapidFuzz ratios" {
+    check_ratios("this is a test", "this is a test!", 96.55172413793103, 100.0, 96.55172413793103, 96.55172413793103)
+    check_ratios("fuzzy wuzzy was a bear", "wuzzy fuzzy was a bear", 90.9090909090909, 93.02325581395348, 100.0, 100.0)
+    check_ratios("fuzzy was a bear", "fuzzy fuzzy was a bear", 84.21052631578947, 100.0, 84.21052631578947, 100.0)
+    check_ratios("kitten", "sitting", 61.53846153846154, 66.66666666666667, 61.53846153846154, 61.53846153846154)
+}
+
+test "empty, raw scalars, overhangs and whitespace" {
+    check_ratios("", "", 100.0, 100.0, 100.0, 0.0)
+    check_ratios("", "a", 0.0, 0.0, 0.0, 0.0)
+    check_ratios("A", "a", 0.0, 0.0, 0.0, 0.0)
+    assert indel("😀", "a") == 2
+    assert ratio("😀x", "😀y", 50.0) == 50.0
+    assert partial_ratio("😀a", "x😀a!", 100.0) == 100.0
+    assert partial_ratio("ab", "bcx", 66.0) > 66.0
+    assert partial_ratio("ab", "xca", 66.0) > 66.0
+    assert partial_ratio("abc", "xay", 49.0) == 50.0
+    assert partial_ratio("xay", "abc", 49.0) == 50.0
+    assert token_sort_ratio("β a\t", "a β", 100.0) == 100.0
+    assert token_set_ratio(" a a b", " b c c", 0.0) > 66.0
+    assert token_set_ratio("a a", "a a a", 100.0) == 100.0
+    assert token_set_ratio("  ", " ", 0.0) == 0.0
+}
+
+test "inclusive cutoffs, ties, custom scores and invalid floating inputs" {
+    let choices: Vec<str> = ["ax", "ab", "ay", "xx"]
+    let hits = extract("ab", choices, 2, 50.0, ratio)
+    assert hits.len() == 2
+    assert hits[0].index == 1 && hits[0].score == 100.0
+    assert hits[1].index == 0 && hits[1].score == 50.0
+    assert extract("ab", choices, 0, 0.0, ratio).is_empty()
+    assert extract("ab", choices, 10, 51.0, ratio).len() == 1
+    assert extract("ab", choices, 10, 0.0, ratio).len() == 4
+    assert ratio("ax", "ab", 51.0) == 0.0
+    assert partial_ratio("ax", "ab", 70.0) == 0.0
+    assert token_sort_ratio("ax", "ab", 51.0) == 0.0
+    assert token_set_ratio("ax", "ab", 51.0) == 0.0
+    let infinity = std.f64.from_bits(0x7ff0000000000000)
+    let nan = std.f64.from_bits(0x7ff8000000000000)
+    let invalid: Vec<f64> = [nan, infinity, -infinity]
+    for cutoff in invalid {
+        assert ratio("a", "a", cutoff) == 0.0
+        assert partial_ratio("a", "a", cutoff) == 0.0
+        assert token_sort_ratio("a", "a", cutoff) == 0.0
+        assert token_set_ratio("a", "a", cutoff) == 0.0
+        assert extract("ab", choices, 1, cutoff, ratio).is_empty()
+        let custom = extract("ab", choices, 5, 42.0) { q, s, k =>
+            if q == s { k } else { cutoff }
+        }
+        assert custom.len() == 1 && custom[0].index == 1
+    }
+}
+
+// Scalar Wagner–Fischer with substitution cost 2 for insertion/deletion only.
+priv fn naive_edits(a: str, b: str, substitution: u64) -> u64 {
+    let x = scalars(a, a.len())
+    let y = scalars(b, b.len())
+    let row: Vec<u64> = []
+    for j: u64 in 0..=y.len() { row.push(j) }
+    for i: u64 in 0..x.len() {
+        let diagonal = row[0]
+        row[0] = i + 1
+        for j: u64 in 0..y.len() {
+            let above = row[j + 1]
+            let cost: u64 = if x[i] == y[j] { 0 } else { substitution }
+            row[j + 1] = std.num.min(diagonal + cost, 1 + std.num.min(above, row[j]))
+            diagonal = above
+        }
+    }
+    row[y.len()]
+}
+
+priv fn generated_word(size: u64, seed: u64) -> str {
+    let word = ""
+    let alphabet: Vec<str> = ["a", "は", "😀", "b", "c"]
+    for i: u64 in 0..size {
+        word.push(alphabet[std.hash.mix64(i + seed) % alphabet.len()])
+    }
+    word
+}
+
+test "word boundaries match scalar dynamic programming" {
+    let sizes: Vec<u64> = [1, 63, 64, 65, 128, 129]
+    for n in sizes {
+        for seed: u64 in 0..8 {
+            let a = generated_word(n, seed)
+            let b = generated_word(n + seed, 234)
+            let expected = naive_edits(a, b, 1)
+            assert levenshtein(a, b) == expected
+            assert within(b, a, expected) == .Some(expected)
+            if expected > 0 { assert within(a, b, expected - 1) is .None }
+            assert indel(a, b) == naive_edits(a, b, 2)
+        }
+        let run = std.text.repeat("a", n)
+        assert indel(run, run) == 0
+        assert levenshtein("b$run", "${run}b") == 2
+        assert within("b$run", "${run}b", 2) is .Some(2)
+    }
+}

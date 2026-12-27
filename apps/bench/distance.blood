@@ -1,0 +1,31 @@
+namespace bench
+
+priv fn bench_edits(size: u64, repeats: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let a = ""
+    let b = ""
+    for _ in 0..size / 8 {
+        a.push("abcdefgh")
+        b.push("xbcdefgy")
+    }
+    let total: u64 = 0
+    let start = std.perf.now_ns()
+    for _ in 0..repeats {
+        total += incantation.distance.levenshtein(a, b)
+    }
+    let elapsed = std.perf.now_ns() - start
+    assert total == repeats * (size / 4)
+    report("Levenshtein n=$size ns_per_pair=${elapsed / repeats}")?
+}
+
+priv fn run_distance() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    bench_edits(16, 10000)?
+    bench_edits(64, 2000)?
+    bench_edits(1024, 20)?
+    let names: Vec<str> = []
+    for i: u64 in 0..10000 { names.push("Alex Smith $i") }
+    let start = std.perf.now_ns()
+    let hits = incantation.distance.extract("Alex Smith 4999", names, 5, 0.0, incantation.distance.ratio)
+    let elapsed = std.perf.now_ns() - start
+    assert hits.len() == 5 && hits[0].index == 4999
+    report("Distance best 5 of 10000 names ns=$elapsed")?
+}

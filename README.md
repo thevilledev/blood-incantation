@@ -6,7 +6,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | Package | Use it for |
 | --- | --- |
 | [aho_corasick](pkg/aho_corasick) | Find every matching pattern ID across byte chunks |
-| [distance](pkg/distance) | Unicode Levenshtein with a cutoff and Jaro–Winkler similarity |
+| [distance](pkg/distance) | Unicode Levenshtein with a cutoff, Jaro–Winkler, indel distance and ranked fuzzy ratios preserving case and punctuation |
 | [interval](pkg/interval) | Insert, delete and query half-open intervals |
 | [iradix](docs/iradix.md) | Branch immutable radix snapshots and scan byte prefixes in order |
 | [suffixarray](pkg/suffixarray) | Search a fixed byte corpus and compare suffix prefixes |

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add Unicode indel and fuzzy ratios, ranked extraction and bit-parallel Levenshtein to distance.
 - Add immutable radix tree snapshots with ordered scans and prefix deletion.
 - Add streaming multi-pattern matching, string distances, interval trees and suffix arrays.
 - Add union–find, minimum spanning forests, PageRank, betweenness, all-pairs shortest paths and max flow.
