@@ -120,6 +120,20 @@ priv struct Path {
     priv fallback: bool
 }
 
+// Compare IDs before coalescing fallback runs. Only the literal unknown
+// piece and a fallback can start different paths with the same ID.
+priv fn lower_ids(paths: Vec<Path>, candidate: Path, current: Path) -> bool {
+    let a = candidate
+    let b = current
+    while a.id == b.id {
+        if a.end == b.end { return false }
+        if a.end == paths.len() || b.end == paths.len() { return a.end == paths.len() }
+        a = paths[a.end]
+        b = paths[b.end]
+    }
+    a.id < b.id
+}
+
 /// Apply whitespace conventions before encoding, e.g. "two words" → "▁two▁words".
 /// Backward Viterbi makes equal scores prefer the lowest first differing ID.
 pub fn Unigram.encode(u: Unigram, text: str) -> Vec<u32> {
@@ -138,8 +152,9 @@ pub fn Unigram.encode(u: Unigram, text: str) -> Vec<u32> {
                 let next = i + 1
                 let rest = if next == text.len() { 0.0 } else { paths[next].score }
                 let score = u.pieces[id.to_u64()].score + rest
-                if next == end || score > best.score || (score == best.score && id < best.id) {
-                    best = Path { score, id, end: next, fallback: false }
+                let candidate = Path { score, id, end: next, fallback: false }
+                if next == end || score > best.score || (score == best.score && lower_ids(paths, candidate, best)) {
+                    best = candidate
                 }
             }
         }

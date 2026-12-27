@@ -143,3 +143,11 @@ test "WordPiece matches a descending substring scan" {
         assert w.encode_word(word) == greedy(vocab, word)
     }
 }
+
+test "literal unknown and fallback with the same ID compare suffix IDs" {
+    // Both ab + c and fallback + b + c score zero.
+    let u = Unigram.new([piece("c", 0.0), piece("ab", 0.0), piece("b", 10.0)], 1)?
+    assert u.encode("abc") == [1u32, 0]
+    let v = Unigram.new([piece("b", 10.0), piece("ab", 0.0), piece("c", 0.0)], 1)?
+    assert v.encode("abc") == [1u32, 0, 2]
+}
