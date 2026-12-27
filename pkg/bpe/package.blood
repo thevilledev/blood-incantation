@@ -1,0 +1,8 @@
+Package {
+    name: "incantation.bpe"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "regex", source: .Blood, caps: [] },
+    ]
+}
