@@ -26,6 +26,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [matching](pkg/matching) | Find a maximum bipartite matching and minimum vertex cover or minimize rectangular assignment cost. Use large finite penalties for forbidden pairs. Check for selected penalties and loss of precision at extreme cost ranges. |
 | [natural](pkg/natural) | Sort names by ASCII digit value and Unicode code point, breaking ties by fewer leading zeros |
 | [normalize](pkg/normalize) | Normalize and check Unicode 18.0.0 text in NFC, NFD, NFKC and NFKD |
+| [phonetic](pkg/phonetic) | Match English names with American Soundex, jellyfish 1.3.0 Metaphone (TH → 0) and full NYSIIS. Only A–Z survive uppercasing. Use [translit](pkg/translit) first for accents. |
 | [qr](pkg/qr) | Encode Model 2 QR codes at all four correction levels. [Terminal example](docs/qr.md) |
 | [rtree](pkg/rtree) | Search static closed rectangles for intersections and nearest boxes with a packed Hilbert R-tree |
 | [sample](pkg/sample) | Draw weighted choices, uniform subsets, reservoirs and exponential, gamma, Poisson and binomial variates. Seeded streams differ from NumPy and are unsuitable for secrets. |
