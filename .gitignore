@@ -6,3 +6,5 @@ target/
 *.a
 .DS_Store
 /bench
+/heapsnap
+*.heapsnapshot

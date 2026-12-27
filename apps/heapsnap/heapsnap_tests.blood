@@ -1,0 +1,76 @@
+namespace heapsnap
+
+priv fn fixture(nodes: str, edges: str) -> incantation.heapsnapshot.Snapshot fails { std.Malformed } {
+    let data = r#"{"snapshot":{"meta":{"node_fields":["type","name","id","self_size","edge_count"],"node_types":[["object","string","sliced string","concatenated string"]],"edge_fields":["type","name_or_index","to_node"],"edge_types":[["property","element"]]}},"strings":["root","x\u001b\n\u009b","secret","sessions"],"nodes":["#
+    data.push(nodes)
+    data.push(r#"],"edges":["#)
+    data.push(edges)
+    data.push("]}")
+    incantation.heapsnapshot.Snapshot.parse(data)?
+}
+
+test "strict units, argument counts and checked byte limits" {
+    assert size("5MB") == .Some(5000000)
+    assert size("18446744073709551615") == .Some(std.u64.MAX)
+    assert size("18446744073709551615GB").is_none()
+    assert options(["diff","a","b","--fail-over","5MiB"]).is_none()
+    assert options(["summary","a","--limit","1"]).is_none()
+    assert options(["path","a","10"]).is_none()
+    assert options(["top","a","--limit","0"]).is_none()
+    assert options(["top","a","--limit"]).is_none()
+    assert options(["diff","a","b","--fail-over","0","--json"]).is_some()
+}
+
+test "redaction and escaping apply to JSON and terminal paths" {
+    let s = fixture("0,0,1,0,1,0,1,5,5,1,1,2,7,7,1,2,2,9,9,1,3,2,11,11,0","0,3,5,0,1,10,1,4,15,1,7,20")?
+    let opt = Options { command: "path", file: "", id: 11 }
+    for json in [true, false] {
+        opt.json = json
+        opt.show = false
+        let .Some(report) = single(s, opt) else { assert false; return }
+        assert (try report.output.find("secret")).is_err()
+        assert (try report.output.find(r#"x\u001b\n\u009b"#)).is_ok()
+        opt.show = true
+        let .Some(visible) = single(s, opt) else { assert false; return }
+        assert (try visible.output.find("secret")).is_ok()
+    }
+    opt.id = 8
+    assert single(s, opt).is_none()
+}
+
+test "diff checks the largest group even when limited and chooses its largest example" {
+    let before = fixture("0,0,1,0,0","")?
+    let after = fixture("0,0,1,0,2,0,1,3,2,0,0,1,5,10,0","0,1,5,0,3,10")?
+    let opt = Options { command: "diff", file: "", threshold: .Some(11), limit: 1 }
+    let .Some(over) = diff(before, after, opt) else { assert false; return }
+    assert over.exceeded && (try over.output.find("sessions")).is_ok()
+    opt.threshold = .Some(12)
+    let .Some(equal) = diff(before, after, opt) else { assert false; return }
+    assert !equal.exceeded
+    opt.json = true
+    let .Some(empty) = diff(after, after, opt) else { assert false; return }
+    assert !empty.exceeded && empty.output == r#"{"total":0,"rows":[],"path":null}"#
+}
+
+test "top matches repeated maximum selection on a star with ties" {
+    let nodes = "0,0,1,0,40"
+    let edges = ""
+    for i: u64 in 1..41 {
+        nodes.push(",0,0,${41 - i},${i * 17 % 9},0")
+        if i > 1 { edges.push(",") }
+        edges.push("1,$i,${5 * i}")
+    }
+    let s = fixture(nodes, edges)?
+    let opt = Options { command: "top", file: "", limit: 17 }
+    let .Some(report) = single(s, opt) else { assert false; return }
+    let lines = report.output.lines()
+    let used: Set<u64> = Set.new()
+    for j in 1..18 {
+        let best: u64 = 0
+        for i: u64 in 1..41 {
+            if !used.contains(i) && (best == 0 || i * 17 % 9 >= best * 17 % 9) { best = i }
+        }
+        assert used.insert(best)
+        assert lines[j].starts_with("${best * 17 % 9} retained  @${41 - best} ")
+    }
+}

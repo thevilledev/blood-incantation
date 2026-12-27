@@ -49,6 +49,24 @@ Each library is a separate pure Blood package with `caps: []`.
 | [minhash](pkg/minhash) | Estimate Jaccard similarity and retrieve near-duplicate candidates |
 | [hnsw](pkg/hnsw) | Exact and approximate nearest neighbours for dense vectors |
 
+## Find an Express leak
+
+Build [heapsnap](docs/heapsnap.md) with `blood pkg fetch && blood build heapsnap.main -o heapsnap`.
+With the example snapshots from 200 and 2,200 requests, run
+
+```sh
+./heapsnap summary leak-200.heapsnapshot
+./heapsnap diff leak-200.heapsnapshot leak-2200.heapsnapshot --fail-over 5MB
+```
+
+The diff showed 2,000 new `SessionRecord` objects retaining 8,368,000 bytes.
+The largest group included the Map table. Its path ran through
+`Context → sessions → Map → table`. Deleting each session after use made the check pass.
+
+Snapshots can contain passwords, tokens and customer data. The CLI works
+offline and hides string values unless you pass `--show-strings`. Object
+names and property labels remain visible.
+
 ## Install one package
 
 From your project's package directory, specify both the subdirectory and the declared package name.
