@@ -1,0 +1,5 @@
+Package {
+    name: "incantation.suffixarray"
+    src: "."
+    caps: []
+}

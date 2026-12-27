@@ -1,0 +1,87 @@
+namespace incantation.distance
+
+priv fn scalars(s: str) -> Vec<std.text.Char> {
+    let out: Vec<std.text.Char> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let decoded = std.text.decode_char(s, i)
+        out.push(decoded.c)
+        i += decoded.len
+    }
+    out
+}
+
+/// Unit edit costs on Unicode scalars, without normalization.
+pub fn levenshtein(a: str, b: str) -> u64 {
+    within(a, b, std.u64.MAX) ?? std.u64.MAX
+}
+
+/// Banded dynamic programming. No path within the cutoff can leave the band.
+pub fn within(a: str, b: str, cutoff: u64) -> Option<u64> {
+    let x = scalars(a)
+    let y = scalars(b)
+    let n = x.len()
+    let m = y.len()
+    if n > m && n - m > cutoff || m > n && m - n > cutoff { return .None }
+    let cap = if cutoff > n + m { n + m } else { cutoff }
+    let row: Vec<u64> = Vec.filled(m + 1, cap + 1)
+    for j: u64 in 0..=m { row[j] = j }
+    for i: u64 in 1..=n {
+        let lo = if i > cap { i - cap } else { 1 }
+        let hi = if i + cap < m { i + cap } else { m }
+        let diagonal = row[lo - 1]
+        row[lo - 1] = if lo == 1 { i } else { cap + 1 }
+        let best = row[lo - 1]
+        for j: u64 in lo..=hi {
+            let cost: u64 = if x[i - 1] == y[j - 1] { 0 } else { 1 }
+            let value = diagonal + cost
+            if row[j] + 1 < value { value = row[j] + 1 }
+            if row[j - 1] + 1 < value { value = row[j - 1] + 1 }
+            diagonal = row[j]
+            row[j] = value
+            if value < best { best = value }
+        }
+        if hi < m { row[hi + 1] = cap + 1 }
+        if best > cap { return .None }
+    }
+    if row[m] <= cutoff { .Some(row[m]) } else { .None }
+}
+
+/// Jaro similarity with the standard four-scalar Winkler prefix bonus above 0.7.
+pub fn jaro_winkler(a: str, b: str) -> f64 {
+    if a == b { return 1.0 }
+    let x = scalars(a)
+    let y = scalars(b)
+    let longest = if x.len() > y.len() { x.len() } else { y.len() }
+    let radius = if longest >= 2 { longest / 2 - 1 } else { 0 }
+    let used: Vec<bool> = Vec.filled(y.len(), false)
+    let matched: Vec<std.text.Char> = []
+    for i: u64 in 0..x.len() {
+        let lo = if i > radius { i - radius } else { 0 }
+        let end = i + radius + 1
+        let hi = if end < y.len() { end } else { y.len() }
+        for j: u64 in lo..hi {
+            if !used[j] && x[i] == y[j] {
+                matched.push(x[i])
+                used[j] = true
+                break
+            }
+        }
+    }
+    if matched.len() == 0 { return 0.0 }
+    let pos: u64 = 0
+    let different: u64 = 0
+    for j: u64 in 0..y.len() {
+        if !used[j] { continue }
+        if matched[pos] != y[j] { different += 1 }
+        pos += 1
+    }
+    let count = matched.len().to_f64()
+    let score = (count / x.len().to_f64() + count / y.len().to_f64() + 1.0 - (different / 2).to_f64() / count) / 3.0
+    if score <= 0.7 { return score }
+    let prefix: u64 = 0
+    while prefix < 4 && prefix < x.len() && prefix < y.len() && x[prefix] == y[prefix] {
+        prefix += 1
+    }
+    score + 0.1 * prefix.to_f64() * (1.0 - score)
+}

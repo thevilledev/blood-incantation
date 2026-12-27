@@ -1,0 +1,166 @@
+namespace incantation.graph
+
+pub struct Ranking {
+    pub scores: Vec<f64>
+    pub iterations: u64
+    pub converged: bool
+}
+
+@derive(Copy)
+pub enum Error { InvalidParameters, NegativeCycle, InvalidTerminals }
+
+priv fn node(i: u64) -> graph.NodeId { graph.NodeId.from_u32(i.to_u32()) }
+
+/// Uniform teleport and dangling mass. Stop at an absolute L1 residual.
+pub fn pagerank<N, E>(g: graph.CsrDiGraph<N, E>, damping: f64, tolerance: f64, limit: u64) -> Ranking fails { graph.Error, Error } {
+    if !damping.is_finite() || damping < 0.0 || damping >= 1.0 || !tolerance.is_finite() || tolerance < 0.0 {
+        fail Error.InvalidParameters {}
+    }
+    let n = g.node_count()
+    if n == 0 { return Ranking { scores: [], iterations: 0, converged: true } }
+    let uniform = 1.0 / n.to_f64()
+    let scores: Vec<f64> = Vec.filled(n, uniform)
+    let next: Vec<f64> = Vec.filled(n, 0.0)
+    let scale: Vec<f64> = Vec.filled(n, 0.0)
+    for i: u64 in 0..n {
+        let degree = g.out_degree(node(i))?
+        if degree > 0 { scale[i] = damping / degree.to_f64() }
+    }
+    for step: u64 in 0..limit {
+        let dangling: f64 = 0.0
+        for i: u64 in 0..n {
+            let neighbors = g.neighbor_ids_raw(node(i))?
+            if neighbors.len() == 0 {
+                dangling += scores[i]
+                continue
+            }
+            let contribution = scores[i] * scale[i]
+            for target in neighbors { next[target.to_u64()] += contribution }
+        }
+        let base = (1.0 - damping + damping * dangling) * uniform
+        let residual: f64 = 0.0
+        for i: u64 in 0..n {
+            let updated = next[i] + base
+            residual += (updated - scores[i]).abs()
+            scores[i] = updated
+            next[i] = 0.0
+        }
+        if residual <= tolerance {
+            return Ranking { scores: move scores, iterations: step + 1, converged: true }
+        }
+    }
+    Ranking { scores: move scores, iterations: limit, converged: false }
+}
+
+/// Unnormalized directed Brandes scores. Count parallel edges as distinct paths.
+/// A second pass over outgoing edges avoids materializing predecessor lists.
+pub fn betweenness<N, E>(g: graph.CsrDiGraph<N, E>) -> Vec<f64> fails { graph.Error, std.Overflow } {
+    let n = g.node_count()
+    let score: Vec<f64> = Vec.filled(n, 0.0)
+    let distance: Vec<u64> = Vec.filled(n, std.u64.MAX)
+    let paths: Vec<f64> = Vec.filled(n, 0.0)
+    let dependency: Vec<f64> = Vec.filled(n, 0.0)
+    let queue: Vec<u64> = Vec.with_capacity(n)
+    for source: u64 in 0..n {
+        queue.clear()
+        queue.push(source)
+        distance[source] = 0
+        paths[source] = 1.0
+        let head: u64 = 0
+        while head < queue.len() {
+            let u = queue[head]
+            head += 1
+            for raw in g.neighbor_ids_raw(node(u))? {
+                let v = raw.to_u64()
+                if distance[v] == std.u64.MAX {
+                    distance[v] = distance[u] + 1
+                    paths[v] = 0.0
+                    queue.push(v)
+                }
+                if distance[v] == distance[u] + 1 {
+                    paths[v] += paths[u]
+                    if !paths[v].is_finite() { fail std.Overflow {} }
+                }
+            }
+        }
+        while head > 0 {
+            head -= 1
+            let u = queue[head]
+            let total: f64 = 0.0
+            for raw in g.neighbor_ids_raw(node(u))? {
+                let v = raw.to_u64()
+                if distance[v] == distance[u] + 1 {
+                    total += (paths[u] / paths[v]) * (1.0 + dependency[v])
+                }
+            }
+            dependency[u] = total
+            if u != source { score[u] += total }
+        }
+        for u in queue { distance[u] = std.u64.MAX }
+    }
+    score
+}
+
+/// Convert each undirected edge once, skipping loops.
+pub fn minimum_spanning_forest<N>(g: graph.CsrUnGraph<N, i64>) -> Vec<incantation.disjoint_set.Edge> fails { graph.Error, std.NotFound } {
+    let edges: Vec<incantation.disjoint_set.Edge> = Vec.with_capacity(g.edge_count())
+    for i: u64 in 0..g.node_count() {
+        let neighbors = g.neighbor_ids_raw(node(i))?
+        let weights = g.edge_weights_of(node(i))?
+        for j: u64 in 0..neighbors.len() {
+            let v = neighbors[j].to_u64()
+            if i < v { edges.push(incantation.disjoint_set.Edge { a: i, b: v, weight: weights[j] }) }
+        }
+    }
+    incantation.disjoint_set.kruskal(g.node_count(), edges)?
+}
+
+pub struct Distances {
+    priv n: u64
+    priv costs: Vec<i64>
+    priv reached: Vec<bool>
+}
+
+pub fn Distances.get(d: Distances, from: u64, to: u64) -> Option<i64> {
+    if from >= d.n || to >= d.n { return .None }
+    let i = from * d.n + to
+    if d.reached[i] { .Some(d.costs[i]) } else { .None }
+}
+
+/// Dense row-major all-pairs shortest paths with checked signed costs.
+pub fn floyd_warshall<N>(g: graph.CsrDiGraph<N, i64>) -> Distances fails { graph.Error, Error, std.Overflow } {
+    let n = g.node_count()
+    let cells = n.checked_mul(n)?
+    let costs: Vec<i64> = Vec.filled(cells, 0)
+    let reached: Vec<bool> = Vec.filled(cells, false)
+    for i: u64 in 0..n {
+        reached[i * n + i] = true
+        let neighbors = g.neighbor_ids_raw(node(i))?
+        let weights = g.edge_weights_of(node(i))?
+        for edge: u64 in 0..neighbors.len() {
+            let pos = i * n + neighbors[edge].to_u64()
+            if !reached[pos] || weights[edge] < costs[pos] {
+                costs[pos] = weights[edge]
+                reached[pos] = true
+            }
+        }
+    }
+    for k: u64 in 0..n {
+        let pivot = k * n
+        if costs[pivot + k] < 0 { fail Error.NegativeCycle {} }
+        for i: u64 in 0..n {
+            let row = i * n
+            if !reached[row + k] || i == k { continue }
+            let first = costs[row + k]
+            for j: u64 in 0..n {
+                if !reached[pivot + j] { continue }
+                let candidate = first.checked_add(costs[pivot + j])?
+                if !reached[row + j] || candidate < costs[row + j] {
+                    costs[row + j] = candidate
+                    reached[row + j] = true
+                }
+            }
+        }
+    }
+    Distances { n, costs: move costs, reached: move reached }
+}

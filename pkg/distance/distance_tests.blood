@@ -1,0 +1,19 @@
+namespace incantation.distance
+
+test "Unicode scalars and cutoff" {
+    assert levenshtein("kitten", "sitting") == 3
+    assert levenshtein("ab", "ba") == 2
+    assert levenshtein("日本", "") == 2
+    assert levenshtein("é", "é") == 2
+    assert within("café", "cafe", 1) is .Some(1)
+    assert within("abc", "adc", 0) is .None
+    assert within("", "", 0) is .Some(0)
+    assert within("abcdef", "abdef", 1) is .Some(1)
+}
+
+test "Jaro Winkler" {
+    assert jaro_winkler("MARTHA", "MARHTA") > 0.961
+    assert jaro_winkler("MARTHA", "MARHTA") < 0.962
+    assert jaro_winkler("", "a") == 0.0
+    assert jaro_winkler("x", "x") == 1.0
+}

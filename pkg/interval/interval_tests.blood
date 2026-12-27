@@ -1,0 +1,25 @@
+namespace incantation.interval
+
+test "half-open boundaries, duplicate starts, deletions and reuse" {
+    let tree = Tree.new()
+    assert !tree.insert(Interval { id: 1, start: 3, end: 3 })
+    for i: u64 in 0..500 {
+        let start = (i % 71).to_i64()
+        assert tree.insert(Interval { id: i, start, end: start + 3 })
+    }
+    assert !tree.insert(Interval { id: 0, start: 0, end: 5 })
+    for i: u64 in 0..500 {
+        if i % 3 == 0 { assert tree.remove(i) }
+    }
+    for p: i64 in 0..75 {
+        let count: u64 = 0
+        for i: u64 in 0..500 {
+            let start = (i % 71).to_i64()
+            if i % 3 != 0 && start <= p && p < start + 3 { count += 1 }
+        }
+        assert tree.at(p).len() == count
+    }
+    assert tree.insert(Interval { id: 0, start: -2, end: 0 })
+    assert tree.overlap(-1, 0).len() == 1
+    assert tree.at(std.i64.MAX).len() == 0
+}

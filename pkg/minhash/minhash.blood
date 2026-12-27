@@ -1,0 +1,95 @@
+namespace incantation.minhash
+
+/// A fixed-size sketch of a set of u64 tokens.
+pub struct Signature {
+    priv seed: u64
+    priv minima: Vec<u64>
+    priv empty: bool
+}
+
+pub fn Signature.new(size: u64, seed: u64) -> Option<Signature> {
+    if size == 0 { return .None }
+    .Some(Signature { seed, minima: Vec.filled(size, std.u64.MAX), empty: true })
+}
+
+pub fn Signature.add(mut s: Signature, token: u64) {
+    s.empty = false
+    for i: u64 in 0..s.minima.len() {
+        let salt = std.hash.mix64(s.seed.wrapping_add(i))
+        let value = std.hash.mix64(token ^ salt)
+        if value < s.minima[i] { s.minima[i] = value }
+    }
+}
+
+/// Estimate Jaccard similarity. Two empty sets are identical.
+pub fn Signature.similarity(a: Signature, b: Signature) -> Option<f64> {
+    if a.seed != b.seed || a.minima.len() != b.minima.len() { return .None }
+    if a.empty && b.empty { return .Some(1.0) }
+    if a.empty || b.empty { return .Some(0.0) }
+    let same: u64 = 0
+    for i: u64 in 0..a.minima.len() {
+        if a.minima[i] == b.minima[i] { same += 1 }
+    }
+    .Some(same.to_f64() / a.minima.len().to_f64())
+}
+
+pub struct Lsh {
+    priv seed: u64
+    priv size: u64
+    priv rows: u64
+    priv buckets: Map<u64, u64>
+    priv lists: Vec<Vec<u64>>
+    priv ids: Map<u64, bool>
+}
+
+pub fn Lsh.new(size: u64, rows: u64, seed: u64) -> Option<Lsh> {
+    if rows == 0 || size == 0 || size % rows != 0 { return .None }
+    .Some(Lsh { seed, size, rows, buckets: Map.new(), lists: [], ids: Map.new() })
+}
+
+priv fn bucket(s: Signature, start: u64, rows: u64) -> u64 {
+    let key = std.hash.mix64(start)
+    for i: u64 in start..start + rows {
+        key = std.hash.mix64(key ^ s.minima[i])
+    }
+    key
+}
+
+/// Reject duplicate IDs and incompatible signatures.
+pub fn Lsh.insert(mut index: Lsh, id: u64, s: Signature) -> bool {
+    if index.seed != s.seed || index.size != s.minima.len() || index.ids.contains(id) { return false }
+    index.ids.insert(id, true)
+    let start: u64 = 0
+    while start < index.size {
+        let key = bucket(s, start, index.rows)
+        if index.buckets.lookup(key) is .Some(slot) {
+            index.lists[slot].push(id)
+        } else {
+            index.buckets.insert(key, index.lists.len())
+            index.lists.push([id])
+        }
+        start += index.rows
+    }
+    true
+}
+
+/// Return unique candidates sharing a band. Verify similarity before accepting a match.
+pub fn Lsh.candidates(index: Lsh, s: Signature) -> Option<Vec<u64>> {
+    if index.seed != s.seed || index.size != s.minima.len() { return .None }
+    let seen: Map<u64, bool> = Map.new()
+    let out: Vec<u64> = []
+    let start: u64 = 0
+    while start < index.size {
+        let key = bucket(s, start, index.rows)
+        if index.buckets.lookup(key) is .Some(slot) {
+            for id in index.lists[slot] {
+                if !seen.contains(id) {
+                    seen.insert(id, true)
+                    out.push(id)
+                }
+            }
+        }
+        start += index.rows
+    }
+    .Some(move out)
+}

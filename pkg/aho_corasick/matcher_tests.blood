@@ -1,0 +1,12 @@
+namespace incantation.aho_corasick
+
+test "overlaps, suffixes and duplicate IDs cross chunk boundaries" {
+    let patterns: Vec<Vec<u8>> = [['h','e'], ['s','h','e'], ['h','e']]
+    let .Some(m) = Matcher.compile(patterns) else { assert false; return }
+    let hits: Vec<Hit> = []
+    m.feed("us") { hit => hits.push(hit) }?
+    m.feed("he") { hit => hits.push(hit) }?
+    assert hits.len() == 3
+    assert hits[0].id == 1 && hits[0].start == 1 && hits[0].end == 4
+    assert hits[1].id == 0 && hits[2].id == 2
+}

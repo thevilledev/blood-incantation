@@ -1,0 +1,15 @@
+namespace incantation.suffixarray
+
+test "overlapping suffixes, repeats and LCP" {
+    let index = Index.new("banana")
+    let hits = index.lookup("ana")
+    assert hits.len() == 2 && hits[0] == 3 && hits[1] == 1
+    assert index.lookup("").len() == 0
+    assert index.lookup("bananas").len() == 0
+    assert index.lcp(1, 3) is .Some(3)
+    assert index.lcp(1, 1) is .Some(5)
+    assert index.lcp(6, 1) is .None
+    assert Index.new("").lookup("x").len() == 0
+    assert Index.new("a").lcp(0, 0) is .Some(1)
+    assert Index.new("aaaaaa").lookup("aaa").len() == 4
+}

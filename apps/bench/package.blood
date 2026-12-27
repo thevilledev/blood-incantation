@@ -1,0 +1,15 @@
+Package {
+    name: "bench"
+    src: "."
+    entry: "bench.main"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "graph", source: .Blood, caps: [] },
+        Dep { name: "regex", source: .Blood, caps: [] },
+        Dep { name: "incantation.graph" },
+        Dep { name: "incantation.aho_corasick" },
+        Dep { name: "incantation.hnsw" },
+        Dep { name: "incantation.minhash" },
+        Dep { name: "incantation.suffixarray" },
+    ]
+}

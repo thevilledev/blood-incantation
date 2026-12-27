@@ -1,0 +1,9 @@
+Package {
+    name: "incantation.graph"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "graph", source: .Blood, caps: [] },
+        Dep { name: "incantation.disjoint_set" },
+    ]
+}

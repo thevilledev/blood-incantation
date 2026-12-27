@@ -1,0 +1,100 @@
+namespace incantation.graph
+
+pub struct Cut {
+    pub value: u64
+    /// True for vertices reachable from the source in the final residual network.
+    pub source_side: Vec<bool>
+}
+
+@derive(Copy)
+priv struct Arc { priv to: u64, priv remaining: u64, priv next: u64 }
+
+priv const NONE: u64 = std.u64.MAX;
+
+/// Every arc at index i has its reverse at i XOR 1.
+priv fn residual<N>(g: graph.CsrDiGraph<N, u64>, mut heads: Vec<u64>) -> Vec<Arc> fails { graph.Error } {
+    let arcs: Vec<Arc> = Vec.with_capacity(2 * g.edge_count())
+    for u: u64 in 0..g.node_count() {
+        let neighbors = g.neighbor_ids_raw(node(u))?
+        let weights = g.edge_weights_of(node(u))?
+        for i: u64 in 0..neighbors.len() {
+            let v = neighbors[i].to_u64()
+            if v == u || weights[i] == 0 { continue }
+            arcs.push(Arc { to: v, remaining: weights[i], next: heads[u] })
+            heads[u] = arcs.len() - 1
+            arcs.push(Arc { to: u, remaining: 0, next: heads[v] })
+            heads[v] = arcs.len() - 1
+        }
+    }
+    arcs
+}
+
+priv fn levels(heads: Vec<u64>, arcs: Vec<Arc>, source: u64, mut level: Vec<u64>, mut queue: Vec<u64>) {
+    for i: u64 in 0..heads.len() { level[i] = NONE }
+    level[source] = 0
+    queue.clear()
+    queue.push(source)
+    let head: u64 = 0
+    while head < queue.len() {
+        let u = queue[head]
+        head += 1
+        let edge = heads[u]
+        while edge != NONE {
+            let arc = arcs[edge]
+            if arc.remaining > 0 && level[arc.to] == NONE {
+                level[arc.to] = level[u] + 1
+                queue.push(arc.to)
+            }
+            edge = arc.next
+        }
+    }
+}
+
+/// Iterative Dinic. The cursor at each vertex only advances within a BFS phase.
+pub fn max_flow<N>(g: graph.CsrDiGraph<N, u64>, source: u64, sink: u64) -> Cut fails { graph.Error, Error, std.Overflow } {
+    let n = g.node_count()
+    if source == sink || source >= n || sink >= n { fail Error.InvalidTerminals {} }
+    let heads: Vec<u64> = Vec.filled(n, NONE)
+    let arcs = residual(g, mut heads)?
+    let current: Vec<u64> = Vec.filled(n, NONE)
+    let level: Vec<u64> = Vec.filled(n, NONE)
+    let path: Vec<u64> = Vec.with_capacity(n)
+    let value: u64 = 0
+    loop {
+        levels(heads, arcs, source, mut level, mut path)
+        if level[sink] == NONE { break }
+        for i: u64 in 0..n { current[i] = heads[i] }
+        path.clear()
+        let u = source
+        loop {
+            if u == sink {
+                let amount = std.u64.MAX
+                for edge in path {
+                    if arcs[edge].remaining < amount { amount = arcs[edge].remaining }
+                }
+                value = value.checked_add(amount)?
+                for edge in path {
+                    arcs[edge].remaining -= amount
+                    arcs[edge ^ 1].remaining += amount
+                }
+                path.clear()
+                u = source
+                continue
+            }
+            let edge = current[u]
+            if edge == NONE {
+                let .Some(previous) = path.try_pop() else { break }
+                u = arcs[previous ^ 1].to
+                current[u] = arcs[previous].next
+            } else if arcs[edge].remaining > 0 && level[arcs[edge].to] == level[u] + 1 {
+                path.push(edge)
+                u = arcs[edge].to
+            } else {
+                current[u] = arcs[edge].next
+            }
+        }
+    }
+    let source_side: Vec<bool> = []
+    for depth in level { source_side.push(depth != NONE) }
+    Cut { value, source_side: move source_side }
+}

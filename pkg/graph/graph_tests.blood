@@ -1,0 +1,42 @@
+namespace incantation.graph
+
+test "diamond has two shortest paths and a sink" {
+    let edges: Vec<(graph.NodeId, graph.NodeId)> = [
+        (node(0), node(1)), (node(0), node(2)), (node(1), node(3)), (node(2), node(3)),
+    ]
+    let g = graph.CsrDiGraph.from_edges(4, edges.view_of())?
+    let ranks = pagerank(g, 0.85, 1e-12, 200)?
+    assert ranks.converged
+    assert ranks.scores[1] == ranks.scores[2]
+    assert (ranks.scores[3] - 0.470608456).abs() < 1e-8
+    let scores = betweenness(g)?
+    assert scores[0] == 0.0 && scores[3] == 0.0
+    assert scores[1] == 0.5 && scores[2] == 0.5
+}
+
+test "signed shortest paths and spanning forest" {
+    let edges: Vec<(graph.NodeId, graph.NodeId, i64)> = [
+        (node(0), node(1), 2), (node(1), node(2), -1), (node(0), node(2), 4),
+    ]
+    let g = graph.CsrDiGraph.from_weighted_edges(4, edges.view_of())?
+    let d = floyd_warshall(g)?
+    assert d.get(0, 2) is .Some(1)
+    assert d.get(2, 0) is .None
+    let u = graph.CsrUnGraph.from_weighted_edges(4, edges.view_of())?
+    let forest = minimum_spanning_forest(u)?
+    assert forest.len() == 2 && forest[0].weight + forest[1].weight == 1
+}
+
+test "Dinic finds a minimum cut with reverse and parallel arcs" {
+    let edges: Vec<(graph.NodeId, graph.NodeId, u64)> = [
+        (node(0), node(1), 16), (node(0), node(2), 13), (node(1), node(2), 10),
+        (node(2), node(1), 4), (node(1), node(3), 12), (node(3), node(2), 9),
+        (node(2), node(4), 14), (node(4), node(3), 7), (node(3), node(5), 20),
+        (node(4), node(5), 2), (node(4), node(5), 2), (node(5), node(5), 100),
+    ]
+    let g = graph.CsrDiGraph.from_weighted_edges(6, edges.view_of())?
+    let cut = max_flow(g, 0, 5)?
+    assert cut.value == 23
+    assert cut.source_side[0] && !cut.source_side[5]
+    assert max_flow(g, 5, 0)?.value == 0
+}

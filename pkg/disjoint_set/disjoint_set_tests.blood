@@ -1,0 +1,25 @@
+namespace incantation.disjoint_set
+
+test "incremental connectivity" {
+    let s = Sets.new(5)
+    assert s.union(1, 4)?
+    assert s.union(2, 4)?
+    assert !s.union(1, 2)?
+    assert s.count() == 3
+    assert s.find(1)? == s.find(2)?
+    let missing = s.find(5) catch { std.NotFound {} => 99 }
+    assert missing == 99
+}
+
+test "parallel edges, loops, ties and disconnected vertices" {
+    let edges: Vec<Edge> = [
+        Edge { a: 0, b: 0, weight: -9 },
+        Edge { a: 0, b: 1, weight: 8 },
+        Edge { a: 1, b: 0, weight: -1 },
+        Edge { a: 0, b: 2, weight: 3 },
+        Edge { a: 1, b: 2, weight: 3 },
+    ]
+    let result = kruskal(4, edges)?
+    assert result.len() == 2
+    assert result[0].weight == -1 && result[1].weight == 3
+}

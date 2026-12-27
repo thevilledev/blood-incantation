@@ -1,0 +1,25 @@
+namespace incantation.minhash
+
+test "seeded Jaccard estimates and band collisions" {
+    let .Some(a) = Signature.new(512, 42) else { assert false; return }
+    let .Some(b) = Signature.new(512, 42) else { assert false; return }
+    let .Some(c) = Signature.new(512, 43) else { assert false; return }
+    assert a.similarity(c) is .None
+    assert (a.similarity(b) ?? 0.0) == 1.0
+    for i: u64 in 0..100 {
+        a.add(i)
+        b.add(i + 50)
+    }
+    let similarity = a.similarity(b) ?? 0.0
+    assert similarity > 0.26 && similarity < 0.41
+    a.add(1)
+    assert (a.similarity(a) ?? 0.0) == 1.0
+    let .Some(index) = Lsh.new(512, 2, 42) else { assert false; return }
+    assert index.insert(123, a)
+    assert !index.insert(123, b)
+    assert !index.insert(456, c)
+    let .Some(ids) = index.candidates(b) else { assert false; return }
+    assert ids.len() == 1 && ids[0] == 123
+    assert index.candidates(c) is .None
+    assert Lsh.new(7, 3, 0) is .None
+}

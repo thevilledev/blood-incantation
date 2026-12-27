@@ -1,0 +1,58 @@
+namespace bench
+
+priv fn report(message: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$message\n")?
+}
+
+priv fn id(i: u64) -> graph.NodeId { graph.NodeId.from_u32(i.to_u32()) }
+
+priv fn sparse(n: u64) needs { std.sys.Stdio } fails { std.sys.IoError, graph.Error, incantation.graph.Error, std.Overflow } {
+    let edges: Vec<(graph.NodeId, graph.NodeId, u64)> = []
+    for i: u64 in 0..n {
+        edges.push((id(i), id((i + 1) % n), 1))
+        for j: u64 in 0..7 {
+            edges.push((id(i), id(std.hash.mix64(7 * i + j) % n), 2))
+        }
+    }
+    let g = graph.CsrDiGraph.from_weighted_edges(n, edges.view_of())?
+    let start = std.perf.now_ns()
+    let rank = incantation.graph.pagerank(g, 0.85, 1e-10, 100)?
+    let elapsed = std.perf.now_ns() - start
+    report("PageRank n=$n edges=${edges.len()} iterations=${rank.iterations} ns=$elapsed rank0=${rank.scores[0]}")?
+    let flow_start = std.perf.now_ns()
+    let cut = incantation.graph.max_flow(g, 0, n - 1)?
+    let flow_ns = std.perf.now_ns() - flow_start
+    report("Dinic n=$n ns=$flow_ns flow=${cut.value}")?
+    if n <= 1000 {
+        let central_start = std.perf.now_ns()
+        let central = incantation.graph.betweenness(g)?
+        let central_ns = std.perf.now_ns() - central_start
+        report("Brandes n=$n ns=$central_ns score0=${central[0]}")?
+    }
+}
+
+priv fn dense(n: u64) needs { std.sys.Stdio } fails { std.sys.IoError, graph.Error, incantation.graph.Error, std.Overflow, std.NotFound } {
+    let edges: Vec<(graph.NodeId, graph.NodeId, i64)> = []
+    for i: u64 in 0..n {
+        for j: u64 in 0..n {
+            if i != j { edges.push((id(i), id(j), (std.hash.mix64(i * n + j) % 1000).to_i64())) }
+        }
+    }
+    let g = graph.CsrDiGraph.from_weighted_edges(n, edges.view_of())?
+    let start = std.perf.now_ns()
+    let costs = incantation.graph.floyd_warshall(g)?
+    let elapsed = std.perf.now_ns() - start
+    let cost = costs.get(0, n - 1) ?? -1
+    report("Floyd-Warshall n=$n ns=$elapsed distance=$cost")?
+    let u = graph.CsrUnGraph.from_weighted_edges(n, edges.view_of())?
+    let mst_start = std.perf.now_ns()
+    let forest = incantation.graph.minimum_spanning_forest(u)?
+    let mst_ns = std.perf.now_ns() - mst_start
+    report("Kruskal edges=${edges.len()} ns=$mst_ns selected=${forest.len()}")?
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, graph.Error, incantation.graph.Error, std.Overflow, std.NotFound } {
+    sparse(500)?
+    sparse(100000)?
+    dense(256)?
+}

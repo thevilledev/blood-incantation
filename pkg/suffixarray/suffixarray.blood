@@ -1,0 +1,98 @@
+namespace incantation.suffixarray
+
+pub struct Index {
+    priv text: Vec<u8>
+    priv order: Vec<u64>
+    priv rank: Vec<u64>
+    priv adjacent: Vec<u64>
+}
+
+priv fn tail(rank: Vec<u64>, pos: u64, width: u64) -> u64 {
+    if pos + width < rank.len() { rank[pos + width] } else { 0 }
+}
+
+/// Prefix doubling. Rank zero is reserved for the end of the corpus.
+pub fn Index.new(data: [u8]) -> Index {
+    let text: Vec<u8> = []
+    let rank: Vec<u64> = []
+    let order: Vec<u64> = []
+    let n = data.len()
+    for i: u64 in 0..n {
+        text.push(data[i])
+        rank.push(data[i].to_u64() + 1)
+        order.push(i)
+    }
+    let width: u64 = 1
+    while width < n {
+        order.sort_by { i, j =>
+            if rank[i] != rank[j] { rank[i].cmp(rank[j]) }
+            else { tail(rank, i, width).cmp(tail(rank, j, width)) }
+        }
+        let next: Vec<u64> = Vec.filled(n, 0)
+        let group: u64 = 1
+        next[order[0]] = group
+        for k: u64 in 1..n {
+            let i = order[k - 1]
+            let j = order[k]
+            if rank[i] != rank[j] || tail(rank, i, width) != tail(rank, j, width) {
+                group += 1
+            }
+            next[j] = group
+        }
+        rank = move next
+        if group == n { break }
+        width *= 2
+    }
+
+    // Kasai's algorithm computes all adjacent LCP lengths in linear time.
+    for i: u64 in 0..n { rank[order[i]] = i }
+    let adjacent: Vec<u64> = Vec.filled(n, 0)
+    let common: u64 = 0
+    for i: u64 in 0..n {
+        if rank[i] == 0 { common = 0; continue }
+        let j = order[rank[i] - 1]
+        while i + common < n && j + common < n && data[i + common] == data[j + common] {
+            common += 1
+        }
+        adjacent[rank[i]] = common
+        if common > 0 { common -= 1 }
+    }
+    Index { text: move text, order: move order, rank: move rank, adjacent: move adjacent }
+}
+
+/// Longest common prefix of suffixes starting at two byte offsets.
+pub fn Index.lcp(index: Index, a: u64, b: u64) -> Option<u64> {
+    let n = index.text.len()
+    if a >= n || b >= n { return .None }
+    let lo = index.rank[a]
+    let hi = index.rank[b]
+    if lo > hi { std.mem.swap(mut lo, mut hi) }
+    let length = n - a
+    for k: u64 in lo + 1..=hi {
+        if index.adjacent[k] < length { length = index.adjacent[k] }
+    }
+    .Some(length)
+}
+
+priv fn bound(index: Index, pattern: [u8], upper: bool) -> u64 {
+    let lo: u64 = 0
+    let hi = index.order.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let start = index.order[mid]
+        let i: u64 = 0
+        while i < pattern.len() && start + i < index.text.len() && index.text[start + i] == pattern[i] {
+            i += 1
+        }
+        let before = if i == pattern.len() { upper }
+            else { start + i == index.text.len() || index.text[start + i] < pattern[i] }
+        if before { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// All matching byte offsets in suffix order. An empty pattern yields no matches.
+pub fn Index.lookup(index: Index, pattern: [u8]) -> Vec<u64> {
+    if pattern.len() == 0 { return [] }
+    index.order.slice(bound(index, pattern, false), bound(index, pattern, true))
+}
