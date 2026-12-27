@@ -120,3 +120,8 @@ test "fixed seed mixed Unicode spans cover content in order" {
         }
     }
 }
+
+test "retry earlier word when the last word has a cost spike" {
+    let parts = split("a bc defgh", 6, 0, { s => if s == "a bc" { 9 } else { s.len() } }) ?? []
+    assert parts[0] == Span { start: 0, end: 1 }
+}

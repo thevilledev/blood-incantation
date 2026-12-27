@@ -85,16 +85,23 @@ priv fn fit(text: str, clusters: [Cluster], fixed: u64, backwards: bool,
     low
 }
 
-priv fn preferred(clusters: [Cluster], covered: u64, bound: u64) -> u64 {
-    if bound == clusters.len() { return bound }
-    let best = bound
-    let i = bound
-    while i > covered {
-        if clusters[i - 1].rank > clusters[best - 1].rank { best = i }
-        if clusters[best - 1].rank == PARAGRAPH { break }
-        i -= 1
+// Backing up can increase token count. Retry cuts in priority order
+// until a measured one fits. The document end outranks internal breaks.
+priv fn preferred(text: str, clusters: [Cluster], start: u64, covered: u64,
+                  bound: u64, limit: u64, measure: (view str) -> u64) -> u64 {
+    let rank = if bound == clusters.len() { GRAPHEME } else { PARAGRAPH }
+    while rank > GRAPHEME {
+        let i = bound
+        while i > covered {
+            let cluster = clusters[i - 1]
+            if cluster.rank == rank && measure(text[start..cluster.end]) <= limit { return i }
+            i -= 1
+        }
+        rank -= 1
     }
-    best
+    // The original bound is a known fit or one oversized grapheme.
+    if measure(text[start..clusters[bound - 1].end]) > limit { return covered + 1 }
+    bound
 }
 
 /// Prefer blank lines, line breaks, sentences, words, then graphemes.
@@ -116,11 +123,7 @@ pub fn split(text: str, limit: u64, overlap: u64, measure: (view str) -> u64) ->
             continue
         }
         let bound = covered + std.num.max(length, 1)
-        let next = preferred(clusters, covered, bound)
-        // Backing up to a stronger cut can increase the token count.
-        if measure(text[start..clusters[next - 1].end]) > limit {
-            next = bound
-        }
+        let next = preferred(text, clusters, start, covered, bound, limit, measure)
         let end = clusters[next - 1].end
         spans.push(Span { start, end })
         if next == clusters.len() { break }
