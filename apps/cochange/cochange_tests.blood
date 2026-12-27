@@ -75,3 +75,14 @@ test "top five and busiest baseline match naive pair ranks across splits" {
         assert score.hits == hits && score.baseline == baseline
     }
 }
+
+test "a held-out target cannot win a six-way tie by appearing first" {
+    let data = History { ids: Map.new() }
+    record(mut data, ["seed", "z"])
+    let targets: Vec<str> = ["a", "b", "c", "d", "e", "z"]
+    for target in targets { record(mut data, ["seed", target.clone()]) }
+    order_paths(mut data)
+    let score = evaluate(data, 1, train(data, 1))?
+    assert score.questions == 2 && score.hits == 1 && score.baseline == 1
+    assert data.ids.lookup("z") == .Some(6)
+}

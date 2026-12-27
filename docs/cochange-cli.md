@@ -44,7 +44,7 @@ on shallow history or fewer than ten usable commits.
 held-out commit with at least two files seen during training, it asks once
 per known file whether the top five include another file from the commit.
 The baseline picks the five most frequent training files excluding the
-query. Both rankings break ties by first encounter in the walk. The
+query. Both rankings break ties by lexicographic path order. The
 current checkout determines which paths participate, so results depend on
 which files survived and can change with local deletions.
 
@@ -52,8 +52,8 @@ Run `cochange score` without exclusions in clean, full clones at these revisions
 
 | Repository | Commits | Usable | Held out | Top five | Busiest five |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [Redis](https://github.com/redis/redis/commit/a69622cf9) | 13,529 | 3,579 | 357 | 1,075/1,380 (77.9%) | 811/1,380 (58.8%) |
-| [Flask](https://github.com/pallets/flask/commit/49943b5a) | 5,566 | 714 | 71 | 202/262 (77.1%) | 129/262 (49.2%) |
+| [Redis](https://github.com/redis/redis/commit/a69622cf9) | 13,529 | 3,579 | 357 | 1,063/1,380 (77.0%) | 811/1,380 (58.8%) |
+| [Flask](https://github.com/pallets/flask/commit/49943b5a) | 5,566 | 714 | 71 | 202/262 (77.1%) | 127/262 (48.5%) |
 
 These two repositories give examples of the metric. Run it on your own
 history to see how much the model improves on the baseline.

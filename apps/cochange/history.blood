@@ -47,6 +47,21 @@ priv fn record(mut history: History, paths: Vec<str>) {
     history.changes.push(move group)
 }
 
+// Assign IDs by path so neither ranking learns tie order from held-out commits.
+priv fn order_paths(mut data: History) {
+    data.names.sort()
+    let remap: Vec<u64> = Vec.filled(data.names.len(), 0)
+    for i: u64 in 0..data.names.len() {
+        let path = data.names[i]
+        let old = data.ids.lookup(path) ?? i
+        remap[old] = i
+        data.ids.insert(path.clone(), i)
+    }
+    for group in mut data.changes {
+        for id in mut group { id = remap[id] }
+    }
+}
+
 priv fn history(mut queries: Vec<str>, staged: bool, excluded: Vec<str>) -> History
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, git.Error, git.index.Error } {
     let repo = git.open(".")?
@@ -88,5 +103,6 @@ priv fn history(mut queries: Vec<str>, staged: bool, excluded: Vec<str>) -> Hist
         }
         record(mut result, changed)
     }
+    order_paths(mut result)
     result
 }
