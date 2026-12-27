@@ -5,5 +5,7 @@ Package {
     caps: [.Stdio, .Env, .Fs]
     deps: [
         Dep { name: "incantation.heapsnapshot" },
+        Dep { name: "mcp", source: .Blood, caps: [] },
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] },
     ]
 }

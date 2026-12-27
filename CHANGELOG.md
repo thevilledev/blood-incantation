@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Add the offline `heapsnap` CLI with JSON reports, retaining paths and a CI growth limit.
+- Serve redacted heap reports to coding agents with `heapsnap mcp DIR` on Linux.
 - Generate single-token transformer PTX with f16 matrix weights and cached grouped-query attention.
 - Add PTX generation, weight packing and launch planning for tiled f32 projections in `ptx`.
 - Add Model 2 QR encoding for versions 1–40 with numeric, alphanumeric and byte modes.

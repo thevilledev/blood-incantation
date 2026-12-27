@@ -1,0 +1,63 @@
+namespace heapsnap
+
+test "MCP rejects extra options, missing paths and invalid numbers" {
+    assert request("summary", r#"{"file":"a","show":true}"#).is_none()
+    assert request("path", r#"{"file":"a","id":1.5}"#).is_none()
+    assert request("diff", r#"{"before":"a"}"#).is_none()
+    assert request("top", r#"{"file":"a","limit":0}"#).is_none()
+    assert request("top", r#"{"file":"a","limit":18446744073709551616}"#).is_none()
+    assert request("summary", r#"{"file":"a","limit":20}"#).is_none()
+    assert request("other", r#"{"file":"a"}"#).is_none()
+}
+
+test "MCP and CLI agree on reports and hide strings" {
+    let first = fixture("0,0,1,0,0","")?
+    let last = fixture("0,0,1,0,1,1,2,7,7,0","0,3,5")?
+    for cmd in ["summary", "top", "path", "diff"] {
+        let args: Vec<str> = [cmd.clone(), "a"]
+        let raw = r#"{"file":"a"}"#
+        if cmd == "path" {
+            args.push("@7")
+            raw = r#"{"file":"a","id":7}"#
+        } else if cmd == "diff" {
+            args.push("b")
+            args.push("--limit")
+            args.push("1")
+            raw = r#"{"before":"a","after":"b","limit":1}"#
+        }
+        args.push("--json")
+        let .Some(cli) = options(args) else { assert false; return }
+        let .Some(server) = request(cmd, raw) else { assert false; return }
+        assert server.limit == cli.limit && server.json && !server.show
+        let expected = if cmd == "diff" { diff(first, last, cli) } else { single(last, cli) }
+        let actual = if cmd == "diff" { diff(first, last, server) } else { single(last, server) }
+        let .Some(a) = expected else { assert false; return }
+        let .Some(b) = actual else { assert false; return }
+        assert a.output == b.output && !b.output.contains("secret")
+    }
+}
+
+test "MCP checks directory boundaries and traversal" {
+    let roots: Vec<str> = ["/data/", "/other/"]
+    assert allowed(roots, "/other/a")
+    assert allowed(roots, "/data/sub/a")
+    for path in ["/database/a", "/data/../a", "/data/a\0b", "a", "/data/.."] {
+        assert !allowed(roots, path)
+    }
+}
+
+test "MCP cache promotes hits and invalidates changed metadata" {
+    let stat = std.sys.Stat { kind: .File, len: 50, modified: std.time.Timestamp { ns: 1 }, inode: 5 }
+    let cache: Vec<Entry> = [
+        Entry { file: "a", stat, snapshot: fixture("0,0,1,0,0","")? },
+        Entry { file: "b", stat, snapshot: fixture("0,0,2,0,0","")? },
+    ]
+    assert !reuse(mut cache, "c", stat)
+    assert reuse(mut cache, "b", stat)
+    assert cache[0].file == "b" && cache[1].file == "a"
+    assert !reuse(mut cache, "b", std.sys.Stat { len: 51, ..stat })
+    assert cache.len() == 1 && cache[0].file == "a"
+    stat.modified = std.time.Timestamp { ns: 2 }
+    assert !reuse(mut cache, "a", stat)
+    assert cache.is_empty()
+}

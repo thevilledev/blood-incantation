@@ -66,6 +66,8 @@ The largest group included the Map table. Its path ran through
 Snapshots can contain passwords, tokens and customer data. The CLI works
 offline and hides string values unless you pass `--show-strings`. Object
 names and property labels remain visible.
+On Linux, agents can use [heapsnap mcp DIR](docs/heapsnap.md#mcp-over-stdio)
+for the same reports over stdio with string values always hidden.
 
 ## Install one package
 

@@ -1,0 +1,150 @@
+namespace heapsnap
+
+priv fn schema(properties: str, required: str) -> mcp.Schema fails { mcp.Error } {
+    mcp.Schema.parse("{\"type\":\"object\",\"properties\":{$properties},\"required\":[$required],\"additionalProperties\":false}")?
+}
+
+priv fn catalog() -> mcp.Catalog fails { mcp.Error } {
+    let file = r#""file":{"type":"string","description":"Absolute snapshot path"}"#
+    let limit = r#""limit":{"type":"integer","minimum":1,"default":20}"#
+    let pair = r#""before":{"type":"string"},"after":{"type":"string"}"#
+    mcp.Catalog.new(tools: [
+        mcp.Tool.new("summary", "Count nodes and root retained bytes.", schema(file, "\"file\"")?),
+        mcp.Tool.new("top", "Rank reachable nodes by retained bytes.", schema("$file,$limit", "\"file\"")?),
+        mcp.Tool.new("path", "Trace a shortest retaining path to a V8 object ID.", schema("$file,\"id\":{\"type\":\"integer\",\"minimum\":0}", "\"file\",\"id\"")?),
+        mcp.Tool.new("diff", "Compare absolute snapshot paths from one process. Rank growth and trace the leading group. Each step follows an edge to its target. An edge from Context can name the variable holding a collection.", schema("$pair,$limit", "\"before\",\"after\"")?),
+    ])?
+}
+
+priv fn argument(args: std.json.Value, key: str) -> Option<str> {
+    let .Some(value) = args.get_view(key) else { return .None }
+    value.as_str()
+}
+
+priv fn request(name: str, raw: str) -> Option<Options> {
+    let args = std.json.Value.parse(raw) ?? { return .None }
+    let key = if name == "diff" { "before" } else { "file" }
+    let .Some(file) = argument(args, key) else { return .None }
+    let opt = Options { command: name.clone(), file: move file, json: true }
+    let count: u64 = 1
+    if name == "diff" {
+        let .Some(after) = argument(args, "after") else { return .None }
+        opt.after = move after
+        count += 1
+    } else if name == "path" {
+        let .Some(value) = args.get_view("id") else { return .None }
+        let .Some(id) = value.as_u64() else { return .None }
+        opt.id = id
+        count += 1
+    } else if name != "summary" && name != "top" { return .None }
+    if args.get_view("limit") is .Some(value) {
+        if name != "diff" && name != "top" { return .None }
+        let .Some(limit) = value.as_u64() else { return .None }
+        if limit == 0 { return .None }
+        opt.limit = limit
+        count += 1
+    }
+    if args.len() != count { return .None }
+    .Some(move opt)
+}
+
+priv struct Entry {
+    priv file: str
+    priv stat: std.sys.Stat
+    priv snapshot: incantation.heapsnapshot.Snapshot
+}
+
+priv fn allowed(roots: Vec<str>, file: str) -> bool {
+    if file.contains("\0") || file.contains("/../") || file.ends_with("/..") { return false }
+    for root in roots {
+        if file.starts_with(root) { return true }
+    }
+    false
+}
+
+priv fn reuse(mut cache: Vec<Entry>, file: str, stat: std.sys.Stat) -> bool {
+    for i in 0..cache.len() {
+        if cache[i].file == file {
+            if cache[i].stat == stat {
+                cache.swap(0, i)
+                return true
+            }
+            let _ = cache.swap_remove(i) ?? { return false }
+            break
+        }
+    }
+    false
+}
+
+// Check the descriptor path before mapping, even if a parent directory
+// changed while opening. Keep the most recently used snapshot at index 0.
+priv fn promote(mut cache: Vec<Entry>, file: str, fd: std.os.Fd) -> bool needs { std.sys.Fs } {
+    let stat = std.sys.Fs.stat_fd(fd) ?? { return false }
+    if stat.kind != .File { return false }
+    let number = fd.borrow().raw_fd()
+    let actual = std.sys.Fs.read_link("/proc/self/fd/$number") ?? { return false }
+    if actual != file { return false }
+    if reuse(mut cache, file, stat) { return true }
+    let mapping = std.sys.Fs.mmap_ro_fd(fd) ?? { return false }
+    let parsed = try incantation.heapsnapshot.Snapshot.parse(mapping.view_of())
+    std.ReadMap.close(move mapping) ?? { return false }
+    let .Ok(snapshot) = parsed else { return false }
+    cache.truncate(1)
+    cache.push(Entry { file: file.clone(), stat, snapshot: move snapshot })
+    if cache.len() == 2 { cache.swap(0, 1) }
+    true
+}
+
+priv fn fetch(mut cache: Vec<Entry>, roots: Vec<str>, file: str) -> bool needs { std.sys.Fs } {
+    if !allowed(roots, file) { return false }
+    let resolved = std.sys.Fs.resolve(file) ?? { return false }
+    if resolved != file { return false }
+    let fd = std.sys.Fs.open(file, .ReadNonBlockNoFollow) ?? { return false }
+    let ok = promote(mut cache, file, fd)
+    std.sys.Fs.close(move fd) ?? { return false }
+    ok
+}
+
+priv fn analyze(mut cache: Vec<Entry>, roots: Vec<str>, opt: Options) -> Option<Report> needs { std.sys.Fs } {
+    if !fetch(mut cache, roots, opt.file) { return .None }
+    if opt.command != "diff" { return single(cache[0].snapshot, opt) }
+    if opt.file == opt.after { return diff(cache[0].snapshot, cache[0].snapshot, opt) }
+    if !fetch(mut cache, roots, opt.after) { return .None }
+    diff(cache[1].snapshot, cache[0].snapshot, opt)
+}
+
+priv fn reply(mut cache: Vec<Entry>, roots: Vec<str>, call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs } {
+    let .Some(opt) = request(call.name, call.arguments_raw) else { return mcp.Tool.Result.error("Invalid arguments") }
+    let .Some(report) = analyze(mut cache, roots, opt) else {
+        return mcp.Tool.Result.error("Check absolute paths under allowed folders, snapshot format, and object IDs.")
+    }
+    let obj = mcp.JsonObject.parse(report.output) ?? { return mcp.Tool.Result.error("Invalid report") }
+    mcp.Tool.Result { content: [.Text(move report.output)], structured: .Some(move obj) }
+}
+
+priv fn serve(dirs: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if dirs.is_empty() { std.sys.Stdio.eprintln(USAGE); return 2 }
+    try {
+        let roots: Vec<str> = []
+        for dir in dirs {
+            let root = std.sys.Fs.resolve(dir)?
+            if dir.is_empty() || std.sys.Fs.stat(root)?.kind != .Dir {
+                std.sys.Stdio.eprintln("Expected a snapshot directory")
+                return 2
+            }
+            if root != "/" { root.push("/") }
+            roots.push(move root)
+        }
+        let cache: Vec<Entry> = []
+        let session = mcp.Session.new(mcp.Session.Config.new("heapsnap", "0.1.0"), catalog()?)?
+        let runner = mcp.stdio.Runner.new()
+        while runner.next(mut session)? is .Some(event) {
+            if move event is .CallTool(call) {
+                let _ = session.reply_tool(call.id, reply(mut cache, roots, call))
+            }
+        }
+        0
+    } catch {
+        _ => { std.sys.Stdio.eprintln("Cannot start or run heapsnap MCP server"); 2 }
+    }
+}
