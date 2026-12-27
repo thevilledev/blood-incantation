@@ -1,0 +1,17 @@
+namespace bench
+
+priv fn terminal_columns(text: view str) -> f64 { std.text.str_width(text).to_f64() }
+
+priv fn run_linebreak() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let phrase = "The quick (“brown”) fox can’t jump 32.3 feet, right? The fence is lower by the river. "
+    let size: u64 = 1048576
+    let input = phrase.repeat(size / phrase.len())
+    input.push(" ".repeat(size - input.len()))
+    let start = std.perf.now_ns()
+    let greedy = incantation.linebreak.wrap(input, 80.0, terminal_columns)
+    let middle = std.perf.now_ns()
+    let balanced = incantation.linebreak.wrap_balanced(input, 80.0, terminal_columns)
+    let finish = std.perf.now_ns()
+    assert !greedy.is_empty() && !balanced.is_empty()
+    report("linebreak bytes=$size columns=80 greedy_ns=${middle - start} balanced_ns=${finish - middle} greedy_lines=${greedy.len()} balanced_lines=${balanced.len()}")?
+}
