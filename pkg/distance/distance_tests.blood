@@ -110,6 +110,8 @@ test "empty, raw scalars, overhangs and whitespace" {
 }
 
 test "inclusive cutoffs, ties, custom scores and invalid floating inputs" {
+    let boundary = extract("abcde", ["afghi"], 1, 20.0, ratio)
+    assert boundary.len() == 1 && boundary[0].score == 20.0
     let choices: Vec<str> = ["ax", "ab", "ay", "xx"]
     let hits = extract("ab", choices, 2, 50.0, ratio)
     assert hits.len() == 2

@@ -101,8 +101,8 @@ pub fn indel(a: str, b: str) -> u64 {
 
 priv fn normalized(n: u64, m: u64, common: u64) -> f64 {
     if n == 0 && m == 0 { return 100.0 }
-    let edits = (n - common).to_f64() + (m - common).to_f64()
-    100.0 * (1.0 - edits / (n.to_f64() + m.to_f64()))
+    // Avoid cancellation at inclusive cutoffs such as 1 - 8/10.
+    200.0 * common.to_f64() / (n.to_f64() + m.to_f64())
 }
 
 priv fn filtered(value: f64, cutoff: f64) -> f64 {
