@@ -1,0 +1,34 @@
+namespace bench
+
+priv fn subword_rate(model: str, bytes: u64, tokens: u64, start: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let elapsed = std.perf.now_ns() - start
+    let rate = bytes.to_f64() * 1000.0 / elapsed.to_f64()
+    report("subword $model vocab=30000 bytes=$bytes tokens=$tokens ns=$elapsed MB/s=$rate")?
+}
+
+priv fn run_subword() needs { std.sys.Stdio } fails { std.sys.IoError, incantation.subword.Error } {
+    let vocab: Vec<str> = ["?", "##ing"]
+    let pieces: Vec<incantation.subword.Piece> = [
+        incantation.subword.Piece { text: "?", score: 0.0 },
+        incantation.subword.Piece { text: "ing", score: -1.0 },
+    ]
+    let words: Vec<str> = []
+    let text = ""
+    for i: u64 in 0..29998 {
+        vocab.push("stem$i")
+        pieces.push(incantation.subword.Piece { text: "stem$i", score: -1.0 })
+        words.push("stem${i}ing")
+        text.push("stem${i}ing")
+    }
+    let w = incantation.subword.WordPiece.new(move vocab, 0, "##")?
+    let u = incantation.subword.Unigram.new(move pieces, 0)?
+    let tokens: u64 = 0
+    let start = std.perf.now_ns()
+    for word in words { tokens += w.encode_word(word).len() }
+    subword_rate("WordPiece", text.len(), tokens, start)?
+    assert tokens == 59996
+    start = std.perf.now_ns()
+    let ids = u.encode(text)
+    subword_rate("Unigram", text.len(), ids.len(), start)?
+    assert ids.len() == tokens
+}

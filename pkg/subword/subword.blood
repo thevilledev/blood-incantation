@@ -1,0 +1,184 @@
+namespace incantation.subword
+
+@derive(Copy)
+pub enum Error { InvalidVocabulary, UnknownToken }
+
+// Zero is the root and never a child. Each sibling list has at most
+// 256 entries. Only complete UTF-8 strings can install a terminal ID.
+@derive(Copy)
+priv struct Node {
+    priv byte: u8 = 0
+    priv child: u64 = 0
+    priv sibling: u64 = 0
+    priv id: Option<u32> = .None
+}
+
+priv fn step(nodes: Vec<Node>, parent: u64, byte: u8) -> u64 {
+    let i = nodes[parent].child
+    while i != 0 && nodes[i].byte != byte { i = nodes[i].sibling }
+    i
+}
+
+priv fn insert(mut nodes: Vec<Node>, text: str, id: u64) fails { Error } {
+    if text.is_empty() || id > std.u32.MAX.to_u64() { fail .InvalidVocabulary }
+    let parent: u64 = 0
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        let child = step(nodes, parent, byte)
+        if child == 0 {
+            child = nodes.len()
+            let sibling = nodes[parent].child
+            nodes.push(Node { byte, sibling })
+            nodes[parent].child = child
+        }
+        parent = child
+    }
+    if nodes[parent].id.is_some() { fail .InvalidVocabulary }
+    nodes[parent].id = .Some(id.to_u32())
+}
+
+pub struct WordPiece {
+    priv nodes: Vec<Node>
+    priv continuation: Option<u64>
+    priv unknown: u32
+}
+
+pub fn WordPiece.new(move vocabulary: Vec<str>, unknown: u32, prefix: str) -> WordPiece fails { Error } {
+    if unknown.to_u64() >= vocabulary.len() { fail .InvalidVocabulary }
+    let nodes: Vec<Node> = [Node {}]
+    for i in 0..vocabulary.len() { insert(mut nodes, vocabulary[i], i)? }
+    let root: u64 = 0
+    for i in 0..prefix.len() {
+        root = step(nodes, root, prefix.byte(i))
+        if root == 0 { return WordPiece { nodes, continuation: .None, unknown } }
+    }
+    WordPiece { nodes, continuation: .Some(root), unknown }
+}
+
+/// Lowercase and split before calling, e.g. "Wanted running" becomes
+/// two calls with "wanted" and "running" for an uncased vocabulary.
+/// With ["?", "want", "##ed", "runn", "##ing"] and prefix "##",
+/// the calls yield [1, 2] and [3, 4].
+pub fn WordPiece.encode_word(w: WordPiece, word: str) -> Vec<u32> {
+    let count: u64 = 0
+    for _ in word.chars() {
+        count += 1
+        if count > 100 { return [w.unknown] }
+    }
+    let ids: Vec<u32> = []
+    let start: u64 = 0
+    while start < word.len() {
+        let node: u64 = 0
+        if start != 0 {
+            let .Some(root) = w.continuation else { return [w.unknown] }
+            node = root
+        }
+        let end = start
+        let best = w.unknown
+        for i in start..word.len() {
+            node = step(w.nodes, node, word.byte(i))
+            if node == 0 { break }
+            if w.nodes[node].id is .Some(id) {
+                best = id
+                end = i + 1
+            }
+        }
+        if end == start { return [w.unknown] }
+        ids.push(best)
+        start = end
+    }
+    ids
+}
+
+pub struct Piece { pub text: str, pub score: f64 }
+
+pub struct Unigram {
+    priv pieces: Vec<Piece>
+    priv nodes: Vec<Node>
+    priv unknown: u32
+    priv penalty: f64
+}
+
+pub fn Unigram.new(move pieces: Vec<Piece>, unknown: u32) -> Unigram fails { Error } {
+    if unknown.to_u64() >= pieces.len() { fail .InvalidVocabulary }
+    let nodes: Vec<Node> = [Node {}]
+    let lowest = pieces[0].score
+    for i in 0..pieces.len() {
+        let score = pieces[i].score
+        if !score.is_finite() { fail .InvalidVocabulary }
+        lowest = std.num.min(lowest, score)
+        insert(mut nodes, pieces[i].text, i)?
+    }
+    Unigram { pieces, nodes, unknown, penalty: lowest - 10.0 }
+}
+
+@derive(Copy)
+priv struct Path {
+    priv score: f64
+    priv id: u32
+    priv end: u64
+    priv fallback: bool
+}
+
+// Compare IDs before coalescing fallback runs. Only the literal unknown
+// piece and a fallback can start different paths with the same ID.
+priv fn lower_ids(paths: Vec<Path>, candidate: Path, current: Path) -> bool {
+    let a = candidate
+    let b = current
+    while a.id == b.id {
+        if a.end == b.end { return false }
+        if a.end == paths.len() || b.end == paths.len() { return a.end == paths.len() }
+        a = paths[a.end]
+        b = paths[b.end]
+    }
+    a.id < b.id
+}
+
+/// Apply whitespace conventions before encoding, e.g. "two words" → "▁two▁words".
+/// Backward Viterbi makes equal scores prefer the lowest first differing ID.
+pub fn Unigram.encode(u: Unigram, text: str) -> Vec<u32> {
+    let empty = Path { score: 0.0, id: u.unknown, end: text.len(), fallback: false }
+    let paths = Vec.filled(text.len(), empty)
+    let end = text.len()
+    while end > 0 {
+        let start = text.floor_char_boundary(end - 1)
+        let suffix = if end == text.len() { 0.0 } else { paths[end].score }
+        let best = Path { score: u.penalty + suffix, id: u.unknown, end, fallback: true }
+        let node: u64 = 0
+        for i in start..text.len() {
+            node = step(u.nodes, node, text.byte(i))
+            if node == 0 { break }
+            if u.nodes[node].id is .Some(id) {
+                let next = i + 1
+                let rest = if next == text.len() { 0.0 } else { paths[next].score }
+                let score = u.pieces[id.to_u64()].score + rest
+                let candidate = Path { score, id, end: next, fallback: false }
+                if next == end || score > best.score || (score == best.score && lower_ids(paths, candidate, best)) {
+                    best = candidate
+                }
+            }
+        }
+        paths[start] = best
+        end = start
+    }
+    let ids: Vec<u32> = []
+    let previous_unknown = false
+    let at: u64 = 0
+    while at < text.len() {
+        let path = paths[at]
+        if !path.fallback || !previous_unknown { ids.push(path.id) }
+        previous_unknown = path.fallback
+        at = path.end
+    }
+    ids
+}
+
+/// Concatenate literal piece texts, retaining markers and unknown placeholders.
+pub fn Unigram.decode(u: Unigram, ids: [u32]) -> str fails { Error } {
+    let text = ""
+    for id in ids {
+        if id.to_u64() >= u.pieces.len() { fail .UnknownToken }
+        text.push(u.pieces[id.to_u64()].text)
+    }
+    text
+}
