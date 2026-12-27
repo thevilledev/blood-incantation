@@ -21,6 +21,7 @@
 - Add DAG transitive reduction and critical paths with earliest and latest task starts.
 - Add weighted personalized PageRank with seed-based restarts and dangling mass redistribution.
 - Add seeded Leiden community detection and modularity for weighted undirected graphs.
+- Add core numbers, triangle counts and transitivity for undirected graphs, ignoring loops and duplicate edges.
 - Add bridges, cut vertices and vertex-biconnected blocks for undirected multigraphs.
 - Add scalar XXH3-64/128 with heap-free one-shot hashing and streaming and MurmurHash3 x86-32 and x64-128.
 - Add immutable radix tree snapshots with ordered scans and prefix deletion.
@@ -39,5 +40,6 @@
 - Add dictionary-based word segmentation with UTF-8 byte spans in `lexicon`.
 - Add bounded language detection for 70 languages using whatlang 0.18.0 script, alphabet and trigram scoring.
 - Add default Unicode 18 word and sentence segmentation with UAX #29 conformance checks.
+- Add corpus BLEU-4 and chrF2, ROUGE-N/L and token error rates in `textscore`.
 - Add running summaries, distribution functions, Welch and two-sample KS tests and correlations.
 - Add Snowball 3.2.1 English stemming for lowercase words.

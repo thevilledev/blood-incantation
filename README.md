@@ -31,6 +31,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [sample](pkg/sample) | Draw weighted choices, uniform subsets, reservoirs and exponential, gamma, Poisson and binomial variates. Seeded streams differ from NumPy and are unsuitable for secrets. |
 | [language](pkg/language) | Detect 70 languages with ISO 639-3 codes and whatlang 0.18.0 confidence. Use at least 50 letters when possible. Only the first 8 KiB count. |
 | [segment](pkg/segment) | Find Unicode 18 word and sentence boundaries and visit alphanumeric word spans |
+| [textscore](pkg/textscore) | Compare generated text with BLEU, chrF, ROUGE-N/L and word or character error rates. Use identical tokenization for comparable scores. |
 | [textsplit](pkg/textsplit) | Split text into trimmed UTF-8 spans with a caller-supplied token budget and optional overlap |
 | [stats](pkg/stats) | Merge running summaries, evaluate distribution tails and normal quantiles, run Welch and KS tests and compute Pearson and Spearman correlations |
 | [stem](pkg/stem) | Stem lowercase English words with Snowball Porter2 3.2.1 |
@@ -38,7 +39,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [suffixarray](pkg/suffixarray) | Search a fixed byte corpus and compare suffix prefixes |
 | [translit](pkg/translit) | Convert Unicode to ASCII with AnyAscii 0.3.3 and build byte-limited slugs. Results can be empty or collide. Never use for security checks or unique keys. |
 | [disjoint_set](pkg/disjoint_set) | Union–find and Kruskal minimum spanning forests |
-| [graph](pkg/graph) | Uniform and personalized PageRank, betweenness, all-pairs distances, minimum spanning forests, max flow, Leiden communities, bridges, cut vertices, biconnected blocks, transitive reduction and critical paths |
+| [graph](pkg/graph) | Uniform and personalized PageRank, betweenness, all-pairs distances, minimum spanning forests, max flow, Leiden communities, core numbers, triangle counts, transitivity, bridges, cut vertices, biconnected blocks, transitive reduction and critical paths |
 | [hash](pkg/hash) | Heap-free one-shot XXH3, streaming XXH3 and MurmurHash3. All variants are unsafe against chosen keys. |
 | [minhash](pkg/minhash) | Estimate Jaccard similarity and retrieve near-duplicate candidates |
 | [hnsw](pkg/hnsw) | Exact and approximate nearest neighbours for dense vectors |
