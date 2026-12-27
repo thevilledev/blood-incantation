@@ -6,7 +6,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | Package | Use it for |
 | --- | --- |
 | [aho_corasick](pkg/aho_corasick) | Find every matching pattern ID across byte chunks |
-| [bm25](docs/bm25.md) | Rank tokenized documents with BM25 and combine rankings with reciprocal rank fusion |
+| [bm25](docs/bm25.md) | Rank tokenized documents with compact BM25 postings and combine rankings with reciprocal rank fusion |
 | [bpe](pkg/bpe) | Encode, count and decode ordinary text with caller-supplied byte-pair vocabularies and Cl100k or O200k splitting |
 | [chunk](pkg/chunk) | Split byte streams into content-defined chunks for deduplication with FastCDC 2020 level 2 |
 | [consistent](docs/consistent.md) | Assign keys to shards with jump, weighted rendezvous replicas or Maglev |
