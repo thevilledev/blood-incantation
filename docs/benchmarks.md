@@ -8,6 +8,7 @@ Run each suite in a separate process for memory measurements. The default
 | --- | --- |
 | `./bench graph` | Directed ring plus seven deterministic outgoing arcs per vertex. Also a complete directed weighted graph for Floyd–Warshall and the same edge list interpreted as undirected for Kruskal. |
 | `./bench aho` | 10, 1,000 and 10,000 keys. Each scan reads 1 MiB. The miss case compares two full scans with Blood regex. The dense case counts all 131,072 hits. Peak RSS includes both engines and inputs. |
+| `./bench bpe` | Count Cl100k tokens with a synthetic 284-token vocabulary. Five runs on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17) gave medians of 64.59 MB/s on 106 KB of prose, 58.38 MB/s on 100 KB of code and 3.96 MB/s on 100 KB of repeated `a`. |
 | `./bench suffix` | Build a suffix array over 128 KiB, then count all overlapping hits for 1,000 eight-byte queries using the index and a direct byte search. |
 | `./bench minhash` | 1,010 sets with known intersection sizes. Report mean absolute Jaccard error, recall and false positives for 16 bands of 8 rows at a 0.7 threshold. |
 | `./bench hnsw` | 5,000 vectors with 16 dimensions. Compare recall@10 and p95 latency against exhaustive search over 100 held-out queries. RSS growth per vector includes allocator overhead and appears when measurable. |
