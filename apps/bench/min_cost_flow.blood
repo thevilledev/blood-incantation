@@ -1,0 +1,32 @@
+namespace bench
+
+priv fn time_cost_flow(label: str, n: u64, edges: Vec<(graph.NodeId, graph.NodeId, incantation.graph.CostArc)>) needs { std.sys.Stdio } fails { std.sys.IoError, graph.Error, incantation.graph.Error, std.Overflow } {
+    let g = graph.CsrDiGraph.from_weighted_edges(n, edges.view_of())?
+    let start = std.perf.now_ns()
+    let result = incantation.graph.min_cost_flow(g, 0, n - 1, std.u64.MAX)?
+    let elapsed = std.perf.now_ns() - start
+    report("min_cost_flow $label n=$n edges=${edges.len()} ns=$elapsed value=${result.value} cost=${result.cost}")?
+}
+
+priv fn run_min_cost_flow() needs { std.sys.Stdio } fails { std.sys.IoError, graph.Error, incantation.graph.Error, std.Overflow } {
+    let edges: Vec<(graph.NodeId, graph.NodeId, incantation.graph.CostArc)> = []
+    let terminal = incantation.graph.CostArc { capacity: 100, cost: 0 }
+    for i: u64 in 0..200 {
+        edges.push((id(0), id(i + 1), terminal))
+        edges.push((id(i + 201), id(401), terminal))
+        for j: u64 in 0..200 {
+            let cost = (std.hash.mix64(i * 200 + j) % 1000).to_i64()
+            edges.push((id(i + 1), id(j + 201), incantation.graph.CostArc { capacity: 100, cost }))
+        }
+    }
+    time_cost_flow("transport", 402, edges)?
+    edges.clear()
+    for i: u64 in 0..9_999 {
+        edges.push((id(i), id(i + 1), incantation.graph.CostArc { capacity: 10, cost: 1 }))
+        if i + 97 < 10_000 {
+            let cost = (std.hash.mix64(i) % 100).to_i64()
+            edges.push((id(i), id(i + 97), incantation.graph.CostArc { capacity: 3, cost }))
+        }
+    }
+    time_cost_flow("sparse", 10_000, edges)?
+}
