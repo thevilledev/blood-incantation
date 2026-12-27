@@ -51,6 +51,7 @@ priv fn dense(n: u64) needs { std.sys.Stdio } fails { std.sys.IoError, graph.Err
     report("Kruskal edges=${edges.len()} ns=$mst_ns selected=${forest.len()}")?
 }
 
+@derive(Copy)
 priv struct UsageError {}
 
 pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { UsageError, std.sys.IoError, graph.Error, incantation.graph.Error, std.Overflow, std.NotFound } {
