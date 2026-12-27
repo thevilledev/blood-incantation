@@ -15,6 +15,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [erasure](pkg/erasure) | Encode and repair Reed–Solomon shards with SIMD (up to 256 shards). Store a checksum per shard to identify corruption. |
 | [faiss](docs/faiss.md) | Search dense vectors with exact L2 or inner product, IVF-Flat or compressed residual IVF-PQ |
 | [fft](pkg/fft) | Transform real or complex signals of any positive length with reusable double-precision plans and compute linear convolution. |
+| [geometry](pkg/geometry) | Classify planar turns and ring containment, compute convex hulls and signed areas, and simplify polylines |
 | [interval](pkg/interval) | Insert, delete and query half-open intervals |
 | [iradix](docs/iradix.md) | Branch immutable radix snapshots and scan byte prefixes in order |
 | [kdtree](pkg/kdtree) | Find exact nearest and radius neighbors and cluster points with DBSCAN |
