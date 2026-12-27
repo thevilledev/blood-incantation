@@ -53,15 +53,18 @@ test "random snapshots agree with naive adjacency lists" {
         let nodes = ""
         let edges = ""
         let expected: Vec<Vec<Edge>> = []
+        let strong: Vec<Vec<u64>> = []
         for i in 0..n {
             let count = std.hash.mix64(seed * 100 + i) % 6
             if i > 0 { nodes.push(",") }
             nodes.push("0,${i % 2},$i,${i * 7},$count")
             let outgoing: Vec<Edge> = []
+            strong.push([])
             for j in 0..count {
                 let x = std.hash.mix64(seed * 1000 + i * 10 + j)
                 let t = x % 5
                 let target = (x / 5) % n
+                if t != 0 && (t != 4 || i == 0) { strong[i].push(target) }
                 let indexed = t == 1 || t == 2
                 let label = if indexed { x } else { x % 2 }
                 if !edges.is_empty() { edges.push(",\n") }
@@ -71,6 +74,12 @@ test "random snapshots agree with naive adjacency lists" {
             expected.push(move outgoing)
         }
         let s = Snapshot.parse(tiny(nodes, edges))?
+        let kept = retention(s)?
+        let live = reachable_bytes(strong, n)
+        for removed in 0..n {
+            let lost = live - reachable_bytes(strong, removed)
+            assert kept.retained[removed] == std.num.max(lost, removed * 7)
+        }
         assert s.len() == n
         for i in 0..n {
             let .Some(node) = s.node(i) else { assert false; return }
@@ -85,4 +94,37 @@ test "random snapshots agree with naive adjacency lists" {
             }
         }
     }
+}
+
+// Recompute reachability without one object. Index n means no removal.
+priv fn reachable_bytes(strong: Vec<Vec<u64>>, removed: u64) -> u64 {
+    let seen = Vec.filled(strong.len(), false)
+    let todo: Vec<u64> = [0]
+    let total: u64 = 0
+    while todo.try_pop() is .Some(i) {
+        if seen[i] || i == removed { continue }
+        seen[i] = true
+        total += i * 7
+        for child in strong[i] { todo.push(child) }
+    }
+    total
+}
+
+test "only root shortcuts retain and unreachable nodes keep only self size" {
+    // Root shortcut to 1, weak to 2. Node 1 has a self edge and shortcut to 2.
+    // Node 2 points to 3, both unreachable.
+    let nodes = "0,0,1,3,2, 0,0,2,4294967296,2, 0,0,3,5,1, 0,0,4,8,0"
+    let edges = "4,0,5, 0,0,10, 3,0,5, 4,0,10, 3,0,15"
+    let kept = retention(Snapshot.parse(tiny(nodes, edges))?)?
+    assert kept.dominator == [.None, .Some(0), .None, .None]
+    assert kept.retained == [4294967299, 4294967296, 5, 8]
+}
+
+test "retention rejects a missing root and checked size overflow" {
+    let empty = Snapshot.parse(tiny("", ""))?
+    let result_empty: Option<Retention> = try retention(empty)
+    assert result_empty.is_none()
+    let large = Snapshot.parse(tiny("0,0,1,18446744073709551615,1,0,0,2,1,0", "3,0,5"))?
+    let result_large: Option<Retention> = try retention(large)
+    assert result_large.is_none()
 }
