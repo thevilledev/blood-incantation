@@ -23,3 +23,117 @@ test "half-open boundaries, duplicate starts, deletions and reuse" {
     assert tree.overlap(-1, 0).len() == 1
     assert tree.at(std.i64.MAX).len() == 0
 }
+
+priv fn check_subtree(tree: Tree, slot: u64, mut ordered: Vec<Interval>) {
+    if slot == 0 { return }
+    let node = tree.nodes[slot]
+    check_subtree(tree, node.left, mut ordered)
+    ordered.push(node.item)
+    check_subtree(tree, node.right, mut ordered)
+
+    let left = tree.nodes[node.left]
+    let right = tree.nodes[node.right]
+    assert left.height - right.height >= -1 && left.height - right.height <= 1
+    let height = if left.height > right.height { left.height } else { right.height }
+    assert node.height == height + 1
+    let high = node.item.end
+    if left.max_end > high { high = left.max_end }
+    if right.max_end > high { high = right.max_end }
+    assert node.max_end == high
+}
+
+// Each live ID occupies its own slot in the oracle. An empty range marks an absent ID.
+priv fn check_matches(items: Vec<Interval>, oracle: Vec<Interval>, lo: i64, hi: i64) {
+    let count: u64 = 0
+    for item in oracle {
+        if item.start < item.end && lo < hi && item.start < hi && lo < item.end {
+            count += 1
+        }
+    }
+    assert items.len() == count
+    for i: u64 in 0..items.len() {
+        let item = items[i]
+        assert item.start == oracle[item.id].start && item.end == oracle[item.id].end
+        assert item.start < item.end && item.start < hi && lo < item.end
+        if i > 0 {
+            let prev = items[i - 1]
+            assert prev.start < item.start || prev.start == item.start && prev.id < item.id
+        }
+    }
+}
+
+test "AVL invariants and linear oracle after mixed updates" {
+    let tree = Tree.new()
+    let oracle: Vec<Interval> = []
+    for id: u64 in 0..127 {
+        oracle.push(Interval { id, start: 0, end: 0 })
+    }
+    let seed: u64 = 17
+    for step: u64 in 0..1500 {
+        seed = (seed * 48271) % 2147483647
+        let id = seed % oracle.len()
+        let start = ((seed / 127) % 61).to_i64() - 30
+        let end = start + 1 + ((seed / 7747) % 37).to_i64()
+        let present = oracle[id].start < oracle[id].end
+        if step % 2 == 0 {
+            let item = Interval { id, start, end }
+            assert tree.insert(item) == !present
+            if !present { oracle[id] = item }
+        } else {
+            assert tree.remove(id) == present
+            oracle[id].end = oracle[id].start
+        }
+        let ordered: Vec<Interval> = []
+        check_subtree(tree, tree.root, mut ordered)
+        assert ordered.len() + tree.free.len() + 1 == tree.nodes.len()
+        assert ordered.len() == tree.starts.len()
+        check_matches(ordered, oracle, std.i64.MIN, std.i64.MAX)
+        let lo = (seed % 111).to_i64() - 40
+        let hi = lo + (step % 25).to_i64() - 2
+        check_matches(tree.overlap(lo, hi), oracle, lo, hi)
+        check_matches(tree.at(lo), oracle, lo, lo + 1)
+    }
+}
+
+test "visitors stop in order and handle extreme endpoints" {
+    let tree = Tree.new()
+    assert tree.insert(Interval { id: 3, start: 0, end: std.i64.MAX })
+    assert tree.insert(Interval { id: 1, start: std.i64.MIN, end: 0 })
+    assert tree.insert(Interval { id: 2, start: 0, end: std.i64.MAX })
+    assert tree.at(std.i64.MIN)[0].id == 1
+    let seen: Vec<u64> = []
+    let finished = tree.visit_overlap(-1, 1) { item =>
+        seen.push(item.id)
+        seen.len() < 2
+    }
+    assert !finished && seen.len() == 2
+    assert seen[0] == 1 && seen[1] == 2
+    let point_finished = tree.visit_at(0) { item =>
+        seen.push(item.id)
+        false
+    }
+    assert !point_finished && seen.len() == 3 && seen[2] == 2
+    let complete = tree.visit_at(std.i64.MAX - 1) { item =>
+        seen.push(item.id)
+        true
+    }
+    assert complete && seen.len() == 5 && seen[3] == 2 && seen[4] == 3
+    let empty = tree.visit_at(std.i64.MAX) { _ => false }
+    assert empty
+}
+
+test "sorted inserts and full deletion in permuted order" {
+    let tree = Tree.new()
+    for id: u64 in 0..256 {
+        let start = id.to_i64()
+        assert tree.insert(Interval { id, start, end: start + 1 })
+    }
+    for i: u64 in 0..256 {
+        let ordered: Vec<Interval> = []
+        check_subtree(tree, tree.root, mut ordered)
+        assert ordered.len() == 256 - i
+        assert tree.remove((i * 97) % 256)
+    }
+    assert tree.root == 0 && tree.free.len() == 256
+    assert tree.overlap(std.i64.MIN, std.i64.MAX).len() == 0
+}

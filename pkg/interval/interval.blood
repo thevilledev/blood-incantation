@@ -141,18 +141,37 @@ pub fn Tree.remove(mut t: Tree, id: u64) -> bool {
     true
 }
 
-priv fn collect(nodes: Vec<Node>, i: u64, lo: i64, hi: i64, mut out: Vec<Interval>) {
-    if i == 0 || nodes[i].max_end <= lo { return }
+priv fn scan(nodes: Vec<Node>, i: u64, lo: i64, hi: i64, visit: (Interval) -> bool) -> bool {
     let node = nodes[i]
-    collect(nodes, node.left, lo, hi, mut out)
-    if node.item.start >= hi { return }
-    if node.item.end > lo { out.push(node.item) }
-    collect(nodes, node.right, lo, hi, mut out)
+    if nodes[node.left].max_end > lo && !scan(nodes, node.left, lo, hi, visit) {
+        return false
+    }
+    if node.item.start >= hi { return true }
+    if node.item.end > lo && !visit(node.item) { return false }
+    if nodes[node.right].max_end <= lo { return true }
+    scan(nodes, node.right, lo, hi, visit)
 }
 
+/// Visit overlaps with [lo, hi) in (start, id) order without building a result vector.
+/// Returns false as soon as the visitor returns false, otherwise true.
+pub fn Tree.visit_overlap(t: Tree, lo: i64, hi: i64, visit: (Interval) -> bool) -> bool {
+    if lo >= hi || t.nodes[t.root].max_end <= lo { return true }
+    scan(t.nodes, t.root, lo, hi, visit)
+}
+
+/// Like visit_overlap for intervals containing point (start <= point < end).
+pub fn Tree.visit_at(t: Tree, point: i64, visit: (Interval) -> bool) -> bool {
+    if point == std.i64.MAX { return true }
+    t.visit_overlap(point, point + 1, visit)
+}
+
+/// Collect overlaps with [lo, hi) in (start, id) order.
 pub fn Tree.overlap(t: Tree, lo: i64, hi: i64) -> Vec<Interval> {
     let out: Vec<Interval> = []
-    if lo < hi { collect(t.nodes, t.root, lo, hi, mut out) }
+    let _ = t.visit_overlap(lo, hi) { item =>
+        out.push(item)
+        true
+    }
     out
 }
 
