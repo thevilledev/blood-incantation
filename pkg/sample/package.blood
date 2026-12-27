@@ -1,0 +1,5 @@
+Package {
+    name: "incantation.sample"
+    src: "."
+    caps: []
+}

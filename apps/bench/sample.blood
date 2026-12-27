@@ -1,0 +1,30 @@
+namespace bench
+
+priv fn run_sample() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let draws: u64 = 1000000
+    let rng = std.rand.seeded(17)
+    let sizes: Vec<u64> = [10, 1000000]
+    for n in sizes {
+        let weights: Vec<f64> = Vec.with_capacity(n)
+        for i: u64 in 0..n { weights.push((1 + i % 10).to_f64()) }
+        let .Some(table) = incantation.sample.Weighted.new(weights) else { assert false; return }
+        let sum: u64 = 0
+        let start = std.perf.now_ns()
+        for _: u64 in 0..draws { sum += table.next(mut rng) }
+        let elapsed = std.perf.now_ns() - start
+        let rate = draws * 1000000000 / std.num.max(elapsed, 1)
+        report("sample weighted n=$n draws_per_second=$rate checksum=$sum")?
+    }
+    let means: Vec<u64> = [3, 300]
+    for mean in means {
+        let sum: u64 = 0
+        let start = std.perf.now_ns()
+        for _: u64 in 0..draws {
+            let .Some(x) = incantation.sample.poisson(mut rng, mean.to_f64()) else { assert false; return }
+            sum += x
+        }
+        let elapsed = std.perf.now_ns() - start
+        let rate = draws * 1000000000 / std.num.max(elapsed, 1)
+        report("sample poisson mean=$mean draws_per_second=$rate checksum=$sum")?
+    }
+}
