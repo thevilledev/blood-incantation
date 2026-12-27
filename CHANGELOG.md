@@ -11,6 +11,7 @@
 - Add Yen’s k shortest simple routes with lexicographic ties in `graph`.
 - Add American Soundex, Metaphone and NYSIIS keys for English names in `phonetic`.
 - Add AnyAscii 0.3.3 transliteration and word-aware ASCII slugs in `translit`.
+- Add weighted file recommendations and undirected edges from change history in `cochange`.
 - Add an in-memory BM25 index with removal and reciprocal rank fusion.
 - Compact BM25 postings to eight bytes and recycle document slots after list compaction.
 - Add byte-pair tokenization with tiktoken vocabulary loading and Cl100k and O200k text splitting.
