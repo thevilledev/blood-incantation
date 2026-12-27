@@ -59,3 +59,48 @@ on every reachable non-root size. Chrome page behavior remains unverified.
 The dominator pass takes O(E log V) time. Summing sizes from leaves to
 root takes O(V) time. Total working space is O(V + E). An empty snapshot
 or a sum exceeding u64 raises `incantation.graph.Error.InvalidParameters`.
+
+## Who holds an object?
+
+`path(snapshot, index)` returns a shortest chain of retaining edges from
+node 0 in root-to-target order. It uses the same references as retention.
+Each step has a source index `from` and an `edge`. Read indexed labels as
+numbers and decode other labels with `snapshot.string_at(step.edge.label)`.
+This lookup returns `None` outside the string table.
+
+The root has an empty path. Unreachable and out-of-range targets return
+`None`. For equal distances the predecessor with the lowest V8 ID wins,
+then the first edge in file order. Breadth-first search takes O(V + E)
+time and O(V) space.
+
+## What grew?
+
+```blood
+let kept = incantation.heapsnapshot.retention(after)?
+let growth = incantation.heapsnapshot.compare(before, after, kept)
+```
+
+Capture both snapshots in the same V8 isolate. IDs identify survivors,
+even when file positions change. The comparison ignores size changes on
+survivors. It groups added and removed IDs by kind and decoded name,
+combining all plain strings under `(string)`. Filter on `kind` to focus
+on objects or inspect engine internals.
+
+Each row reports counts, added minus removed self bytes (`self_growth`),
+and the bytes retained by new members in the second snapshot (`retained`).
+A dominator walk counts nested members of one group only once. Different
+groups can retain the same bytes. Rows sort by decreasing retained bytes,
+then decreasing additions, ascending name and lowest changed ID.
+
+Pass the retention computed for the second snapshot. The comparison checks
+lengths and dominator structure but cannot verify provenance. Empty inputs,
+duplicate IDs, invalid forests, overflowing byte totals or signed differences
+and less than 10% ID overlap relative to the smaller snapshot return `None`.
+The overlap threshold is a heuristic. Heavy churn can reject a valid pair
+and independent processes can reuse IDs.
+
+For N total nodes and G groups, expected time is O(N + G log G) and space
+is O(N + G), excluding text processing. On a Node 24 Express server that
+kept one SessionRecord per request in a Map, snapshots after 200 and 2,200
+requests ranked SessionRecord first among objects. The path to a new record
+passed through the context variable `sessions` and the Map's `table`.

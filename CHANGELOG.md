@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add the offline `heapsnap` CLI with JSON reports, retaining paths and a CI growth limit.
+- Serve redacted heap reports to coding agents with `heapsnap mcp DIR` on Linux.
 - Generate single-token transformer PTX with f16 matrix weights and cached grouped-query attention.
 - Add PTX generation, weight packing and launch planning for tiled f32 projections in `ptx`.
 - Add Model 2 QR encoding for versions 1–40 with numeric, alphanumeric and byte modes.
@@ -10,6 +12,7 @@
 - Fix slow dominator computation on doubly linked lists held at both ends.
 - Add a metadata-driven V8 heap snapshot reader with lazy name decoding in `heapsnapshot`.
 - Compute per-object retained bytes and immediate dominators in `heapsnapshot`.
+- Trace shortest retaining paths and rank new objects by retained size in `heapsnapshot`.
 - Add Yen’s k shortest simple routes with lexicographic ties in `graph`.
 - Add American Soundex, Metaphone and NYSIIS keys for English names in `phonetic`.
 - Add AnyAscii 0.3.3 transliteration and word-aware ASCII slugs in `translit`.

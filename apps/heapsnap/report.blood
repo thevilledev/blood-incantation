@@ -1,0 +1,157 @@
+namespace heapsnap
+
+priv struct Report {
+    priv output: str
+    priv exceeded: bool = false
+}
+
+// Use the same quoting for terminals and JSON, including C1 and bidi controls.
+priv fn quote(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str_with(mut out, value, std.json.PutStrOptions { escape_del: true, escape_non_ascii: true })
+    out.to_str() ?? "\"\""
+}
+
+priv fn kind_name(kind: incantation.heapsnapshot.Kind) -> str {
+    match kind {
+        .Hidden => "hidden"
+        .Array => "array"
+        .String => "string"
+        .Object => "object"
+        .Code => "code"
+        .Closure => "closure"
+        .Regexp => "regexp"
+        .Number => "number"
+        .Native => "native"
+        .Synthetic => "synthetic"
+        .Concatenated => "concatenated string"
+        .Sliced => "sliced string"
+        .Symbol => "symbol"
+        .Bigint => "bigint"
+        .Shape => "object shape"
+        .Other => "other"
+    }
+}
+
+priv fn hidden(kind: incantation.heapsnapshot.Kind, show: bool) -> bool {
+    !show && (kind == .String || kind == .Concatenated || kind == .Sliced)
+}
+
+priv fn describe(s: incantation.heapsnapshot.Snapshot, i: u64, opt: Options) -> str {
+    let .Some(node) = s.node(i) else { return "" }
+    let kind = kind_name(node.kind)
+    let name = if hidden(node.kind, opt.show) { "\"(string)\"" } else { quote(s.name(i) ?? "") }
+    if opt.json { return "{\"id\":${node.id},\"kind\":\"$kind\",\"name\":$name,\"self_size\":${node.self_size}}" }
+    "@${node.id} $kind $name self=${node.self_size}"
+}
+
+priv fn trace(s: incantation.heapsnapshot.Snapshot, i: u64, opt: Options) -> Option<str> {
+    let .Some(steps) = incantation.heapsnapshot.path(s, i) else { return .None }
+    let out = if opt.json { "{\"root\":${describe(s, 0, opt)},\"steps\":[" } else { describe(s, 0, opt) }
+    for j in 0..steps.len() {
+        let edge = steps[j].edge
+        let label = if edge.indexed { "[${edge.label}]" } else { s.string_at(edge.label) ?? "" }
+        let target = describe(s, edge.to, opt)
+        if opt.json {
+            if j > 0 { out.push(",") }
+            out.push("{\"edge\":${quote(label)},\"to\":$target}")
+        } else {
+            out.push("\n  ${quote(label)} -> $target")
+        }
+    }
+    if opt.json { out.push("]}") }
+    .Some(move out)
+}
+
+priv fn top(s: incantation.heapsnapshot.Snapshot, kept: incantation.heapsnapshot.Retention, opt: Options) -> str {
+    let indices: Vec<u64> = []
+    for i in 1..s.len() {
+        if kept.dominator[i].is_some() { indices.push(i) }
+    }
+    indices.sort_by { a, b =>
+        if kept.retained[a] != kept.retained[b] { kept.retained[b].cmp(kept.retained[a]) }
+        else if s.node(a) is .Some(x) && s.node(b) is .Some(y) { x.id.cmp(y.id) }
+        else { a.cmp(b) }
+    }
+    let out = if opt.json { "{\"total\":${indices.len()},\"rows\":[" } else { "Reachable non-root nodes: ${indices.len()}" }
+    for j in 0..std.num.min(indices.len(), opt.limit) {
+        let i = indices[j]
+        let node = describe(s, i, opt)
+        let retained = kept.retained[i]
+        if opt.json {
+            if j > 0 { out.push(",") }
+            out.push("{\"node\":$node,\"retained\":$retained}")
+        } else { out.push("\n$retained retained  $node") }
+    }
+    if opt.json { out.push("]}") }
+    move out
+}
+
+priv fn single(s: incantation.heapsnapshot.Snapshot, opt: Options) -> Option<Report> {
+    if opt.command == "path" {
+        for i in 0..s.len() {
+            if s.node(i) is .Some(node) && node.id == opt.id {
+                let .Some(output) = trace(s, i, opt) else { return .None }
+                return .Some(Report { output: move output })
+            }
+        }
+        return .None
+    }
+    let retention: Option<incantation.heapsnapshot.Retention> = try incantation.heapsnapshot.retention(s)
+    let .Some(kept) = retention else { return .None }
+    if opt.command == "top" { return .Some(Report { output: top(s, kept, opt) }) }
+    let root = kept.retained[0]
+    let output = if opt.json { "{\"nodes\":${s.len()},\"retained\":$root}" }
+        else { "${s.len()} nodes, $root bytes retained by root" }
+    .Some(Report { output: move output })
+}
+
+// Trace the largest reachable addition in the leading group, then lowest ID.
+priv fn example(before: incantation.heapsnapshot.Snapshot, after: incantation.heapsnapshot.Snapshot,
+    kept: incantation.heapsnapshot.Retention, row: incantation.heapsnapshot.Growth, opt: Options) -> Option<str> {
+    let old: Set<u64> = Set.new()
+    for i in 0..before.len() {
+        if before.node(i) is .Some(node) { let _ = old.insert(node.id) }
+    }
+    let best = after.len()
+    let lowest = std.u64.MAX
+    for i in 1..after.len() {
+        let .Some(node) = after.node(i) else { continue }
+        if node.kind != row.kind || kept.dominator[i].is_none() || old.contains(node.id) { continue }
+        if best < after.len() {
+            if kept.retained[i] < kept.retained[best] { continue }
+            if kept.retained[i] == kept.retained[best] && node.id >= lowest { continue }
+        }
+        if node.kind != .String && (after.name(i) ?? "") != row.name { continue }
+        lowest = node.id
+        best = i
+    }
+    trace(after, best, opt)
+}
+
+priv fn diff(before: incantation.heapsnapshot.Snapshot, after: incantation.heapsnapshot.Snapshot, opt: Options) -> Option<Report> {
+    let retention: Option<incantation.heapsnapshot.Retention> = try incantation.heapsnapshot.retention(after)
+    let .Some(kept) = retention else { return .None }
+    let .Some(rows) = incantation.heapsnapshot.compare(before, after, kept) else { return .None }
+    let out = if opt.json { "{\"total\":${rows.len()},\"rows\":[" } else { "Changed groups: ${rows.len()}" }
+    for i in 0..std.num.min(rows.len(), opt.limit) {
+        let row = rows[i]
+        let kind = kind_name(row.kind)
+        let name = if hidden(row.kind, opt.show) { "\"(string)\"" } else { quote(row.name) }
+        if opt.json {
+            if i > 0 { out.push(",") }
+            out.push("{\"kind\":\"$kind\",\"name\":$name,\"added\":${row.added},\"removed\":${row.removed},\"self_growth\":${row.self_growth},\"retained\":${row.retained}}")
+        } else {
+            out.push("\n${row.retained} retained  $kind $name +${row.added} -${row.removed} self_growth=${row.self_growth}")
+        }
+    }
+    let exceeded = false
+    let path = if opt.json { "null" } else { "No reachable example" }
+    if !rows.is_empty() && rows[0].added > 0 {
+        if opt.threshold is .Some(limit) { exceeded = rows[0].retained > limit }
+        if example(before, after, kept, rows[0], opt) is .Some(chain) { path = move chain }
+    }
+    if opt.json { out.push("],\"path\":$path}") }
+    else { out.push("\n$path") }
+    .Some(Report { output: move out, exceeded: exceeded })
+}

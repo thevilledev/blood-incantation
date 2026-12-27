@@ -18,7 +18,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [faiss](docs/faiss.md) | Search dense vectors with exact L2 or inner product, IVF-Flat or compressed residual IVF-PQ |
 | [fft](pkg/fft) | Transform real or complex signals of any positive length with reusable double-precision plans and compute linear convolution. |
 | [geometry](pkg/geometry) | Classify planar turns and ring containment, compute convex hulls and signed areas, and simplify polylines |
-| [heapsnapshot](docs/heapsnapshot.md) | Read V8 heap snapshots, inspect nodes and edges, and compute dominators and retained sizes |
+| [heapsnapshot](docs/heapsnapshot.md) | Read V8 heap snapshots, compute dominators and retained sizes, trace retaining paths and compare growth |
 | [interval](pkg/interval) | Insert, delete and query half-open intervals |
 | [iradix](docs/iradix.md) | Branch immutable radix snapshots and scan byte prefixes in order |
 | [kdtree](pkg/kdtree) | Find exact nearest and radius neighbors and cluster points with DBSCAN |
@@ -49,6 +49,26 @@ Each library is a separate pure Blood package with `caps: []`.
 | [hash](pkg/hash) | Heap-free one-shot XXH3, streaming XXH3 and MurmurHash3. All variants are unsafe against chosen keys. |
 | [minhash](pkg/minhash) | Estimate Jaccard similarity and retrieve near-duplicate candidates |
 | [hnsw](pkg/hnsw) | Exact and approximate nearest neighbours for dense vectors |
+
+## Find an Express leak
+
+Build [heapsnap](docs/heapsnap.md) with `blood pkg fetch && blood build heapsnap.main -o heapsnap`.
+With the example snapshots from 200 and 2,200 requests, run
+
+```sh
+./heapsnap summary leak-200.heapsnapshot
+./heapsnap diff leak-200.heapsnapshot leak-2200.heapsnapshot --fail-over 5MB
+```
+
+The diff showed 2,000 new `SessionRecord` objects retaining 8,368,000 bytes.
+The largest group included the Map table. Its path ran through
+`Context → sessions → Map → table`. Deleting each session after use made the check pass.
+
+Snapshots can contain passwords, tokens and customer data. The CLI works
+offline and hides string values unless you pass `--show-strings`. Object
+names and property labels remain visible.
+On Linux, agents can use [heapsnap mcp DIR](docs/heapsnap.md#mcp-over-stdio)
+for the same reports over stdio with string values always hidden.
 
 ## Install one package
 
