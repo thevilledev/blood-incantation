@@ -23,3 +23,80 @@ test "parallel edges, loops, ties and disconnected vertices" {
     assert result.len() == 2
     assert result[0].weight == -1 && result[1].weight == 3
 }
+
+test "balanced merges preserve partitions through repeated finds" {
+    let sets = Sets.new(32)
+    let strides: Vec<u64> = [4, 8, 16]
+    for stride in strides {
+        for group: u64 in 0..(16 / stride) {
+            for offset: u64 in 0..4 {
+                let i = group * 2 * stride + offset
+                assert sets.union(i, i + stride)?
+            }
+        }
+    }
+    assert sets.count() == 4
+    for i: u64 in 0..32 {
+        for j: u64 in 0..32 {
+            assert (sets.find(i)? == sets.find(j)?) == (i % 4 == j % 4)
+        }
+        assert !sets.union(i, i % 4)?
+    }
+    assert sets.count() == 4
+}
+
+priv fn union_rejected(mut sets: Sets, a: u64, b: u64) -> bool {
+    let _ = sets.union(a, b) catch { std.NotFound {} => { return true } }
+    false
+}
+
+test "invalid vertices fail even for loops and edges after connectivity" {
+    let sets = Sets.new(2)
+    assert union_rejected(mut sets, 2, 0)
+    assert union_rejected(mut sets, 0, 2)
+    assert union_rejected(mut sets, 2, 2)
+    assert sets.count() == 2
+    let edges: Vec<Edge> = [Edge { a: 0, b: 1, weight: 1 }, Edge { a: 1, b: 2, weight: 2 }]
+    let borrowed = kruskal(2, edges) catch { std.NotFound {} => [] }
+    let owned = kruskal_owned(2, move edges) catch { std.NotFound {} => [] }
+    assert borrowed.is_empty() && owned.is_empty()
+}
+
+test "empty and sorted forests" {
+    assert kruskal(0, [])?.is_empty()
+    let edges: Vec<Edge> = [
+        Edge { a: 0, b: 1, weight: std.i64.MIN },
+        Edge { a: 2, b: 1, weight: std.i64.MAX },
+    ]
+    assert kruskal(3, edges)?.len() == 2
+    assert kruskal_owned(3, move edges)?.len() == 2
+}
+
+test "multigraph forests match NetworkX Prim edge counts and total weights" {
+    // NetworkX 3.4.2 minimum_spanning_tree on the same MultiGraphs, algorithm='prim'.
+    let counts: Vec<u64> = [1, 2, 2, 3, 5, 4, 6, 8, 8, 9, 10, 12, 5, 12, 12, 16]
+    let weights: Vec<i64> = [-9, -19, -9, -27, -40, -27, -28, -60, -62, -50, -59, -97, -50, -64, -87, -114]
+    for n: u64 in 2..18 {
+        let edges: Vec<Edge> = []
+        for i: u64 in 0..(3 * n) {
+            edges.push(Edge {
+                a: (7 * i + 2) % n,
+                b: (i * i + 3 * i + 1) % n,
+                weight: ((17 * i + 3) % 23).to_i64() - 11,
+            })
+        }
+        let borrowed = kruskal(n, edges)?
+        assert edges[0].weight == -8
+        let owned = kruskal_owned(n, move edges)?
+        assert owned.len() == counts[n - 2] && borrowed.len() == owned.len()
+        let sets = Sets.new(n)
+        let weight: i64 = 0
+        for i: u64 in 0..owned.len() {
+            let edge = owned[i]
+            assert sets.union(edge.a, edge.b)?
+            assert borrowed[i].weight == edge.weight
+            weight += edge.weight
+        }
+        assert weight == weights[n - 2]
+    }
+}
