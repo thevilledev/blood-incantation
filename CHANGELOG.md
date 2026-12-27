@@ -39,6 +39,7 @@
 - Add dictionary-based word segmentation with UTF-8 byte spans in `lexicon`.
 - Add bounded language detection for 70 languages using whatlang 0.18.0 script, alphabet and trigram scoring.
 - Add default Unicode 18 word and sentence segmentation with UAX #29 conformance checks.
+- Add SymSpell-style spelling suggestions with adjacent swaps and replaceable word counts.
 - Add corpus BLEU-4 and chrF2, ROUGE-N/L and token error rates in `textscore`.
 - Add running summaries, distribution functions, Welch and two-sample KS tests and correlations.
 - Add Snowball 3.2.1 English stemming for lowercase words.

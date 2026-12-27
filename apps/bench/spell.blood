@@ -1,0 +1,59 @@
+namespace bench
+
+// An odd multiplier coprime to 13 permutes the nine-digit base-26 space.
+priv fn dictionary_word(i: u64) -> str fails { std.Malformed } {
+    let value = i * 987654319
+    let bytes = std.bytes.Bytes.new()
+    for _ in 0..9 {
+        bytes.push_byte('a' + (value % 26).to_u8())
+        value /= 26
+    }
+    bytes.to_str()?
+}
+
+priv fn spell_rates(s: incantation.spell.Speller, words: [str], queries: [str], d: u64)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let repeats: u64 = 100
+    let found: u64 = 0
+    let start = std.perf.now_ns()
+    for _ in 0..repeats {
+        for query in queries { found += s.lookup(query, d, 5).len() }
+    }
+    let elapsed = std.perf.now_ns() - start
+    // Generated words are ASCII, so the byte OSA scorer has identical costs.
+    let scanned: u64 = 0
+    let scan_start = std.perf.now_ns()
+    for query in queries {
+        let hits = incantation.distance.extract(query, words, 5, 1.0) { a, b, _ =>
+            if std.text.damerau_levenshtein(a, b, d) is .Some(cost) {
+                (d + 1 - cost).to_f64()
+            } else { 0.0 }
+        }
+        scanned += hits.len()
+    }
+    let scan_elapsed = std.perf.now_ns() - scan_start
+    assert scanned >= queries.len() && found == scanned * repeats
+    let indexed_rate = queries.len() * repeats * 1000000000 / elapsed
+    let scan_rate = queries.len() * 1000000000 / scan_elapsed
+    report("spell d=$d lookups/s=$indexed_rate distance.extract/s=$scan_rate")?
+}
+
+priv fn run_spell() needs { std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    let words: Vec<str> = Vec.with_capacity(100000)
+    for i: u64 in 0..100000 { words.push(dictionary_word(i)?) }
+    let queries: Vec<str> = []
+    for i: u64 in 0..32 { queries.push("!${words[i * 3121][1..]}") }
+    let before = std.perf.rss_bytes()
+    let start = std.perf.now_ns()
+    let .Some(s) = incantation.spell.Speller.new(2, 7) else { fail std.Malformed { at: 0 } }
+    for word in words { assert s.insert(word, 1) }
+    let elapsed = std.perf.now_ns() - start
+    let after = std.perf.rss_bytes()
+    let memory = "unavailable"
+    if before is .Some(low) && after is .Some(high) && high > low {
+        memory = "${(high - low) / words.len()}"
+    }
+    report("spell 100000 build_ns=$elapsed rss_delta_bytes/word=$memory")?
+    spell_rates(s, words, queries, 1)?
+    spell_rates(s, words, queries, 2)?
+}
