@@ -1,0 +1,132 @@
+namespace incantation.matching
+
+priv fn check_assignment(costs: [f64], rows: u64, cols: u64, expected: f64) {
+    let .Some(a) = assign(costs, rows, cols) else { assert false; return }
+    assert a.column_of.len() == rows
+    let used: Vec<bool> = Vec.filled(cols, false)
+    let count: u64 = 0
+    let total: f64 = 0.0
+    for i: u64 in 0..rows {
+        if a.column_of[i] is .Some(j) {
+            assert j < cols && !used[j]
+            used[j] = true
+            total += costs[i * cols + j]
+            count += 1
+        }
+    }
+    assert count == std.num.min(rows, cols)
+    assert total == a.cost && total == expected
+}
+
+// SciPy 1.18.1 scipy.optimize.linear_sum_assignment.
+test "square and rectangular reference costs" {
+    check_assignment([4.0,1.0,3.0, 2.0,0.0,5.0, 3.0,2.0,2.0], 3, 3, 5.0)
+    check_assignment([10.0,19.0,8.0,15.0, 10.0,18.0,7.0,17.0, 13.0,16.0,9.0,14.0], 3, 4, 31.0)
+    check_assignment([1e12,-3.0, -1.0,1e12, -2.0,-1.0], 3, 2, -5.0)
+    check_assignment([1e308,-1e308, 1e308,1e308], 2, 2, 0.0)
+    let ties: Vec<f64> = Vec.filled(12, 0.0)
+    check_assignment(ties, 4, 3, 0.0)
+}
+
+test "empty shapes and malformed inputs" {
+    check_assignment([], 0, 0, 0.0)
+    check_assignment([], 0, 3, 0.0)
+    check_assignment([], 4, 0, 0.0)
+    assert assign([], std.u64.MAX, 2) is .None
+    assert assign([1.0], 0, 2) is .None
+    assert assign([], 2, 2) is .None
+    let bad: Vec<f64> = [std.f64.INFINITY, -std.f64.INFINITY, std.f64.from_bits(9221120237041090560)]
+    for x in bad { assert assign([0.0, x], 1, 2) is .None }
+    let huge: Vec<f64> = Vec.filled(4, 1e308)
+    assert assign(huge, 2, 2) is .None
+    assert bipartite(2, 2, [(2, 0)]) is .None
+    assert bipartite(2, 2, [(0, 2)]) is .None
+    assert bipartite(std.u64.MAX, 1, []) is .None
+}
+
+// Enumerate injective choices for the smaller side. Depth at most seven.
+priv fn brute(costs: [f64], rows: u64, cols: u64, i: u64, used: u64) -> f64 {
+    if i == std.num.min(rows, cols) { return 0.0 }
+    let best = std.f64.INFINITY
+    for j: u64 in 0..std.num.max(rows, cols) {
+        let bit: u64 = 1 << j
+        if used & bit != 0 { continue }
+        let x = if rows <= cols { costs[i * cols + j] } else { costs[j * cols + i] }
+        let sum = x + brute(costs, rows, cols, i + 1, used | bit)
+        if sum < best { best = sum }
+    }
+    best
+}
+
+test "all shapes through seven by seven agree with exhaustive search" {
+    for rows: u64 in 1..8 {
+        for cols: u64 in 1..8 {
+            for seed: u64 in 0..8 {
+                let costs: Vec<f64> = []
+                for i: u64 in 0..(rows * cols) {
+                    costs.push((std.hash.mix64(seed * 100 + i) % 23).to_f64() / 4.0 - 3.0)
+                }
+                check_assignment(costs, rows, cols, brute(costs, rows, cols, 0, 0))
+            }
+        }
+    }
+}
+
+priv fn check_cover(left: u64, right: u64, edges: [(u64, u64)]) -> u64 {
+    let .Some(m) = bipartite(left, right, edges) else { assert false; return 0 }
+    assert m.right_of.len() == left
+    assert m.cover_left.len() == left && m.cover_right.len() == right
+    let present: Vec<bool> = Vec.filled(left, false)
+    for (u, v) in edges {
+        assert m.cover_left[u] || m.cover_right[v]
+        if m.right_of[u] == .Some(v) { present[u] = true }
+    }
+    let used: Vec<bool> = Vec.filled(right, false)
+    let count: u64 = 0
+    let cover: u64 = 0
+    for u: u64 in 0..left {
+        if m.cover_left[u] { cover += 1 }
+        if m.right_of[u] is .Some(v) {
+            assert present[u] && !used[v]
+            used[v] = true
+            count += 1
+        }
+    }
+    for selected in m.cover_right {
+        if selected { cover += 1 }
+    }
+    assert count == m.size && cover == m.size
+    count
+}
+
+// SciPy 1.18.1 scipy.sparse.csgraph.maximum_bipartite_matching.
+test "perfect matching and empty sides" {
+    assert check_cover(4, 4, [(0,0),(0,1),(1,0),(2,0),(2,2),(3,2),(3,3)]) == 4
+    assert check_cover(0, 3, []) == 0
+    assert check_cover(3, 0, []) == 0
+    assert check_cover(3, 3, [(0,1),(0,1),(1,1)]) == 1
+}
+
+test "random matching and cover certify each other" {
+    for seed: u64 in 1..301 {
+        let left = std.hash.mix64(seed) % 40 + 1
+        let right = std.hash.mix64(seed + 500) % 40 + 1
+        let edges: Vec<(u64, u64)> = []
+        for i: u64 in 0..seed {
+            let x = std.hash.mix64(seed * 500 + i)
+            edges.push((x % left, (x >> 32) % right))
+        }
+        assert check_cover(left, right, edges) <= std.num.min(left, right)
+    }
+}
+
+test "long alternating path uses a heap stack" {
+    let n: u64 = 30000
+    let edges: Vec<(u64, u64)> = []
+    for i: u64 in 0..(n - 1) {
+        edges.push((i, i + 1))
+        edges.push((i, i))
+    }
+    edges.push((n - 1, 0))
+    assert check_cover(n, n, edges) == n
+}

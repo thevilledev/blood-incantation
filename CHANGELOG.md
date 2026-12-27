@@ -6,6 +6,7 @@
 - Add an in-memory BM25 index with removal and reciprocal rank fusion.
 - Compact BM25 postings to eight bytes and recycle document slots after list compaction.
 - Add byte-pair tokenization with tiktoken vocabulary loading and Cl100k and O200k text splitting.
+- Add greedy WordPiece and Viterbi Unigram tokenization with caller-supplied vocabularies.
 - Add streaming FastCDC 2020 level 2 content-defined chunking.
 - Add jump, weighted rendezvous and Maglev consistent hashing.
 - Add DDSketch for weighted relative-error quantiles with bounded bins per sign.
@@ -21,6 +22,7 @@
 - Add dense LU and Cholesky solves, column-pivoted QR and full-rank least squares.
 - Add symmetric eigendecomposition, thin SVD and PCA to linalg.
 - Add Unicode 18 line breaking with greedy and balanced wrapping and UAX #14 conformance checks.
+- Add bipartite matching with minimum vertex covers and rectangular minimum-cost assignment.
 - Add streaming multi-pattern matching, string distances, interval trees and suffix arrays.
 - Add union–find, minimum spanning forests, PageRank, betweenness, all-pairs shortest paths and max flow.
 - Add MinHash with locality-sensitive hashing and HNSW with an exact search baseline.

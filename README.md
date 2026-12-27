@@ -20,6 +20,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [kdtree](pkg/kdtree) | Find exact nearest and radius neighbors and cluster points with DBSCAN |
 | [linalg](pkg/linalg) | Solve dense systems with LU or Cholesky and fit least squares with pivoted QR. Jacobi symmetric eigenvalues, thin SVD and PCA for up to a few hundred columns |
 | [linebreak](pkg/linebreak) | Find Unicode 18 line breaks and wrap text greedily or by minimizing squared slack |
+| [matching](pkg/matching) | Find a maximum bipartite matching and minimum vertex cover or minimize rectangular assignment cost. Use large finite penalties for forbidden pairs. Check for selected penalties and loss of precision at extreme cost ranges. |
 | [normalize](pkg/normalize) | Normalize and check Unicode 18.0.0 text in NFC, NFD, NFKC and NFKD |
 | [rtree](pkg/rtree) | Search static closed rectangles for intersections and nearest boxes with a packed Hilbert R-tree |
 | [sample](pkg/sample) | Draw weighted choices, uniform subsets, reservoirs and exponential, gamma, Poisson and binomial variates. Seeded streams differ from NumPy and are unsuitable for secrets. |
@@ -27,6 +28,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [segment](pkg/segment) | Find Unicode 18 word and sentence boundaries and visit alphanumeric word spans |
 | [stats](pkg/stats) | Merge running summaries, evaluate distribution tails and normal quantiles, run Welch and KS tests and compute Pearson and Spearman correlations |
 | [stem](pkg/stem) | Stem lowercase English words with Snowball Porter2 3.2.1 |
+| [subword](pkg/subword) | Encode preprocessed text with WordPiece or Unigram and decode Unigram IDs |
 | [suffixarray](pkg/suffixarray) | Search a fixed byte corpus and compare suffix prefixes |
 | [translit](pkg/translit) | Convert Unicode to ASCII with AnyAscii 0.3.3 and build byte-limited slugs. Results can be empty or collide. Never use for security checks or unique keys. |
 | [disjoint_set](pkg/disjoint_set) | Union–find and Kruskal minimum spanning forests |
