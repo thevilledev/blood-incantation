@@ -1,0 +1,294 @@
+namespace incantation.linalg
+
+@derive(Copy, Eq)
+pub enum Error { Shape, NonFinite, Singular, NotPositiveDefinite, NoConvergence }
+
+/// Dense row-major storage.
+pub struct Matrix {
+    pub rows: u64
+    pub cols: u64
+    pub data: Vec<f64>
+}
+
+priv fn finite(data: [f64]) fails { Error } {
+    for x in data {
+        if !x.is_finite() { fail .NonFinite }
+    }
+}
+
+pub fn Matrix.new(rows: u64, cols: u64, move data: Vec<f64>) -> Matrix fails { Error, std.Overflow } {
+    if rows.checked_mul(cols)? != data.len() { fail .Shape }
+    finite(data)?
+    Matrix { rows, cols, data: move data }
+}
+
+/// Requires space for n squared entries.
+pub fn Matrix.identity(n: u64) -> Matrix {
+    let count: u64 = n.checked_mul(n) catch {
+        std.Overflow {} => {
+            assert false
+            0u64
+        }
+    }
+    let data: Vec<f64> = Vec.filled(count, 0.0)
+    for i: u64 in 0..n { data[i * n + i] = 1.0 }
+    Matrix { rows: n, cols: n, data: move data }
+}
+
+priv fn validate(a: Matrix) fails { Error } {
+    let count = a.rows.checked_mul(a.cols) catch { std.Overflow {} => { fail .Shape } }
+    if count != a.data.len() { fail .Shape }
+    finite(a.data)?
+}
+
+priv fn check_rows(a: Matrix, expected: u64) fails { Error } {
+    if a.rows != expected { fail .Shape }
+    validate(a)?
+}
+
+priv fn indices(n: u64) -> Vec<u64> {
+    let ids: Vec<u64> = Vec.with_capacity(n)
+    for i: u64 in 0..n { ids.push(i) }
+    move ids
+}
+
+priv fn swap_rows(mut data: Vec<f64>, width: u64, i: u64, j: u64) {
+    for k: u64 in 0..width {
+        let temp = data[i * width + k]
+        data[i * width + k] = data[j * width + k]
+        data[j * width + k] = temp
+    }
+}
+
+pub struct Lu {
+    priv packed: Matrix
+    priv order: Vec<u64>
+    priv sign: f64
+}
+
+/// Partial row pivoting. The strict lower triangle stores the multipliers.
+pub fn Matrix.lu(a: Matrix) -> Lu fails { Error } {
+    let n = a.cols
+    check_rows(a, n)?
+    let lu = a.clone()
+    let order = indices(n)
+    let sign: f64 = 1.0
+    for k: u64 in 0..n {
+        let pivot = k
+        for i: u64 in k + 1..n {
+            let candidate = lu.data[i * n + k].abs()
+            let best = lu.data[pivot * n + k].abs()
+            if candidate > best || (candidate == best && order[i] < order[pivot]) { pivot = i }
+        }
+        if lu.data[pivot * n + k] == 0.0 { fail .Singular }
+        if pivot != k {
+            swap_rows(mut lu.data, n, k, pivot)
+            let id = order[k]
+            order[k] = order[pivot]
+            order[pivot] = id
+            sign = -sign
+        }
+        for i: u64 in k + 1..n {
+            let factor = lu.data[i * n + k] / lu.data[k * n + k]
+            lu.data[i * n + k] = factor
+            for j: u64 in k + 1..n {
+                lu.data[i * n + j] -= factor * lu.data[k * n + j]
+            }
+        }
+    }
+    finite(lu.data)?
+    Lu { packed: move lu, order: move order, sign }
+}
+
+pub fn Lu.determinant(f: Lu) -> f64 {
+    let result = f.sign
+    for i: u64 in 0..f.packed.rows { result *= f.packed.data[i * f.packed.cols + i] }
+    result
+}
+
+priv fn subtract_row(mut x: Matrix, i: u64, j: u64, scale: f64) {
+    for c: u64 in 0..x.cols {
+        x.data[i * x.cols + c] -= scale * x.data[j * x.cols + c]
+    }
+}
+
+priv fn divide_row(mut x: Matrix, i: u64, scale: f64) {
+    for c: u64 in 0..x.cols { x.data[i * x.cols + c] /= scale }
+}
+
+pub fn Lu.solve(f: Lu, b: Matrix) -> Matrix fails { Error } {
+    let n = f.packed.rows
+    check_rows(b, n)?
+    let x = b.clone()
+    for i: u64 in 0..n {
+        for c: u64 in 0..b.cols { x.data[i * b.cols + c] = b.data[f.order[i] * b.cols + c] }
+        for j: u64 in 0..i { subtract_row(mut x, i, j, f.packed.data[i * n + j]) }
+    }
+    let i = n
+    while i > 0 {
+        i -= 1
+        for j: u64 in i + 1..n { subtract_row(mut x, i, j, f.packed.data[i * n + j]) }
+        divide_row(mut x, i, f.packed.data[i * n + i])
+    }
+    finite(x.data)?
+    move x
+}
+
+pub struct Cholesky { priv lower: Matrix }
+
+/// All entries must be finite. Only the lower triangle defines the symmetric system.
+pub fn Matrix.cholesky(a: Matrix) -> Cholesky fails { Error } {
+    let n = a.cols
+    check_rows(a, n)?
+    let lower = Matrix.identity(n)
+    for i: u64 in 0..n {
+        for j: u64 in 0..=i {
+            let sum = a.data[i * n + j]
+            for k: u64 in 0..j { sum -= lower.data[i * n + k] * lower.data[j * n + k] }
+            if !sum.is_finite() { fail .NonFinite }
+            if i == j {
+                if sum <= 0.0 { fail .NotPositiveDefinite }
+                lower.data[i * n + j] = sum.sqrt()
+            } else {
+                lower.data[i * n + j] = sum / lower.data[j * n + j]
+            }
+        }
+    }
+    Cholesky { lower: move lower }
+}
+
+pub fn Cholesky.solve(f: Cholesky, b: Matrix) -> Matrix fails { Error } {
+    let n = f.lower.rows
+    check_rows(b, n)?
+    let x = b.clone()
+    for i: u64 in 0..n {
+        for j: u64 in 0..i { subtract_row(mut x, i, j, f.lower.data[i * n + j]) }
+        divide_row(mut x, i, f.lower.data[i * n + i])
+    }
+    let i = n
+    while i > 0 {
+        i -= 1
+        divide_row(mut x, i, f.lower.data[i * n + i])
+        for j: u64 in 0..i { subtract_row(mut x, j, i, f.lower.data[i * n + j]) }
+    }
+    finite(x.data)?
+    move x
+}
+
+pub struct Qr {
+    // Contiguous columns hold R above and the Householder tails below the diagonal.
+    priv columns: Vec<f64>
+    priv order: Vec<u64>
+    priv tau: Vec<f64>
+    priv rank: u64
+}
+
+priv fn column_norm(data: [f64], start: u64, end: u64) -> f64 {
+    let scale: f64 = 0.0
+    for i: u64 in start..end {
+        if data[i].abs() > scale { scale = data[i].abs() }
+    }
+    if scale == 0.0 { return 0.0 }
+    let sum: f64 = 0.0
+    for i: u64 in start..end {
+        let value = data[i] / scale
+        sum += value * value
+    }
+    scale * sum.sqrt()
+}
+
+/// Householder QR with column pivoting. Recompute trailing norms to avoid cancellation.
+pub fn Matrix.qr(a: Matrix) -> Qr fails { Error } {
+    validate(a)?
+    let m = a.rows
+    let n = a.cols
+    if a.data.is_empty() { return Qr { columns: [], order: [], tau: [], rank: 0 } }
+    let columns: Vec<f64> = Vec.filled(a.data.len(), 0.0)
+    for i: u64 in 0..m {
+        for j: u64 in 0..n { columns[j * m + i] = a.data[i * n + j] }
+    }
+    let order = indices(n)
+    let tau: Vec<f64> = []
+    let largest: f64 = 0.0
+    let steps = if m < n { m } else { n }
+    for k: u64 in 0..steps {
+        let pivot = k
+        let norm: f64 = 0.0
+        for j: u64 in k..n {
+            let candidate = column_norm(columns, j * m + k, j * m + m)
+            if candidate > norm || (candidate == norm && order[j] < order[pivot]) {
+                pivot = j
+                norm = candidate
+            }
+        }
+        if norm == 0.0 { break }
+        if !norm.is_finite() { fail .NonFinite }
+        if norm > largest { largest = norm }
+        if pivot != k {
+            swap_rows(mut columns, m, k, pivot)
+            let id = order[k]
+            order[k] = order[pivot]
+            order[pivot] = id
+        }
+        let base = k * m
+        let first = columns[base + k]
+        let diagonal = if first >= 0.0 { -norm } else { norm }
+        // Scale before subtraction so even very large reflectors have a unit leading entry.
+        let weight = 1.0 - first / diagonal
+        tau.push(weight)
+        columns[base + k] = diagonal
+        for i: u64 in k + 1..m { columns[base + i] = -(columns[base + i] / diagonal) / weight }
+        for j: u64 in k + 1..n {
+            let offset = j * m
+            let dot = columns[offset + k]
+            for i: u64 in k + 1..m { dot += columns[base + i] * columns[offset + i] }
+            dot *= weight
+            columns[offset + k] -= dot
+            for i: u64 in k + 1..m { columns[offset + i] -= dot * columns[base + i] }
+        }
+    }
+    finite(columns)?
+    let dimension = if m > n { m } else { n }
+    let tolerance = dimension.to_f64() * 2.220446049250313e-16 * largest
+    let rank: u64 = 0
+    for k: u64 in 0..tau.len() {
+        if columns[k * m + k].abs() > tolerance { rank += 1 }
+    }
+    Qr { columns: move columns, order: move order, tau: move tau, rank }
+}
+
+pub fn Qr.rank(f: Qr) -> u64 { f.rank }
+
+/// Fit each column of b independently. Requires full column rank.
+pub fn least_squares(a: Matrix, b: Matrix) -> Matrix fails { Error } {
+    check_rows(b, a.rows)?
+    let f = a.qr()?
+    let m = a.rows
+    let n = a.cols
+    if f.rank < n { fail .Singular }
+    let width = b.cols
+    // n <= m, so this allocation is bounded by the validated RHS.
+    let out: Vec<f64> = Vec.filled(n * width, 0.0)
+    if out.is_empty() { return Matrix { rows: n, cols: width, data: [] } }
+    let y = b.data.clone()
+    for k: u64 in 0..n {
+        for c: u64 in 0..width {
+            let dot = y[k * width + c]
+            for i: u64 in k + 1..m { dot += f.columns[k * m + i] * y[i * width + c] }
+            dot *= f.tau[k]
+            y[k * width + c] -= dot
+            for i: u64 in k + 1..m { y[i * width + c] -= dot * f.columns[k * m + i] }
+        }
+    }
+    let k = n
+    while k > 0 {
+        k -= 1
+        for c: u64 in 0..width {
+            let value = y[k * width + c] / f.columns[k * m + k]
+            out[f.order[k] * width + c] = value
+            for i: u64 in 0..k { y[i * width + c] -= value * f.columns[k * m + i] }
+        }
+    }
+    finite(out)?
+    Matrix { rows: n, cols: width, data: move out }
+}
