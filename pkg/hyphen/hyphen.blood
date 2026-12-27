@@ -1,0 +1,142 @@
+namespace incantation.hyphen
+
+priv struct Node {
+    priv edges: Map<u64, u64>
+    priv weights: Vec<u8>
+}
+
+priv fn node() -> Node { Node { edges: Map.new(), weights: [] } }
+
+pub struct Dictionary {
+    priv patterns: Vec<Node>
+    priv exceptions: Vec<Node>
+    priv left: u64
+    priv right: u64
+}
+
+priv fn overlay(mut scores: Vec<u8>, start: u64, weights: Vec<u8>) {
+    for i in 0..weights.len() {
+        if weights[i] > scores[start + i] { scores[start + i] = weights[i] }
+    }
+}
+
+// Each token has one more weight than scalars, including the two outer gaps.
+priv fn compile(input: str, exception: bool) -> Vec<Node> fails { std.Malformed } {
+    let nodes: Vec<Node> = [node()]
+    let at: u64 = 0
+    while at < input.len() {
+        let first = std.text.decode_char(input, at)
+        if std.text.is_whitespace(first.c) {
+            at += first.len
+            continue
+        }
+        let start = at
+        let letters: Vec<u64> = []
+        let weights: Vec<u8> = [0]
+        let marked = false
+        let anchored = false
+        let has_letter = false
+        while at < input.len() {
+            let d = std.text.decode_char(input, at)
+            if std.text.is_whitespace(d.c) { break }
+            let c = std.text.lower_char(d.c).to_u64()
+            if exception && c == '-' {
+                if marked || letters.is_empty() { fail std.Malformed { at } }
+                weights[letters.len()] = 1
+                marked = true
+            } else if !exception && c >= '0' && c <= '9' {
+                if marked { fail std.Malformed { at } }
+                weights[letters.len()] = (c - '0').to_u8()
+                marked = true
+            } else {
+                if anchored { fail std.Malformed { at } }
+                if !exception && c == '.' {
+                    anchored = !letters.is_empty()
+                } else if std.text.is_alphabetic(d.c) || c == 39 || c == 8217 {
+                    has_letter = true
+                } else {
+                    fail std.Malformed { at }
+                }
+                letters.push(c)
+                weights.push(0)
+                marked = false
+            }
+            at += d.len
+        }
+        if !has_letter { fail std.Malformed { at: start } }
+        if exception && marked { fail std.Malformed { at: at - 1 } }
+
+        let state: u64 = 0
+        for c in letters {
+            if nodes[state].edges.lookup(c) is .Some(next) {
+                state = next
+            } else {
+                let child = nodes.len()
+                nodes.push(node())
+                nodes[state].edges.insert(c, child)
+                state = child
+            }
+        }
+        if exception || nodes[state].weights.is_empty() {
+            nodes[state].weights = weights
+        } else {
+            overlay(mut nodes[state].weights, 0, weights)
+        }
+    }
+    nodes
+}
+
+/// Supply whitespace-separated plain patterns and hyphenated exceptions.
+/// Use trusted dictionaries: the trie uses Map, which is not HashDoS-safe.
+/// Malformed offsets are bytes in the offending input. Last exception wins.
+pub fn Dictionary.new(patterns: str, exceptions: str, left: u64, right: u64) -> Dictionary fails { std.Malformed } {
+    Dictionary { patterns: compile(patterns, false)?, exceptions: compile(exceptions, true)?, left, right }
+}
+
+priv fn exact(nodes: Vec<Node>, letters: [u64]) -> u64 {
+    let state: u64 = 0
+    for c in letters {
+        let .Some(next) = nodes[state].edges.lookup(c) else { return 0 }
+        state = next
+    }
+    state
+}
+
+/// Liang's odd maxima, in increasing UTF-8 byte order. Both minima count
+/// original scalars. Unicode simple lowercase preserves scalar indices.
+pub fn Dictionary.points(d: Dictionary, word: str) -> Vec<u64> {
+    let letters: Vec<u64> = ['.']
+    let offsets: Vec<u64> = []
+    let at: u64 = 0
+    while at < word.len() {
+        let decoded = std.text.decode_char(word, at)
+        offsets.push(at)
+        letters.push(std.text.lower_char(decoded.c).to_u64())
+        at += decoded.len
+    }
+    let n = offsets.len()
+    if n < 2 || n < d.left || n - d.left < d.right { return [] }
+    let state = exact(d.exceptions, letters.view_of()[1..letters.len()])
+    letters.push('.')
+    let scores: Vec<u8> = Vec.filled(letters.len(), 0)
+    scores.push(0)
+    if !d.exceptions[state].weights.is_empty() {
+        overlay(mut scores, 1, d.exceptions[state].weights)
+    } else {
+        for start in 0..letters.len() {
+            let cursor: u64 = 0
+            for i in start..letters.len() {
+                let .Some(next) = d.patterns[cursor].edges.lookup(letters[i]) else { break }
+                cursor = next
+                overlay(mut scores, start, d.patterns[cursor].weights)
+            }
+        }
+    }
+    let result: Vec<u64> = []
+    for i: u64 in 1..n {
+        if i >= d.left && n - i >= d.right && scores[i + 1] % 2 == 1 {
+            result.push(offsets[i])
+        }
+    }
+    result
+}

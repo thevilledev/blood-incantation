@@ -24,6 +24,7 @@
 - Add dense LU and Cholesky solves, column-pivoted QR and full-rank least squares.
 - Add symmetric eigendecomposition, thin SVD and PCA to linalg.
 - Add Unicode 18 line breaking with greedy and balanced wrapping and UAX #14 conformance checks.
+- Add Liang hyphenation with caller-supplied patterns and exceptions in `hyphen`.
 - Add bipartite matching with minimum vertex covers and rectangular minimum-cost assignment.
 - Add streaming multi-pattern matching, string distances, interval trees and suffix arrays.
 - Add union–find, minimum spanning forests, PageRank, betweenness, all-pairs shortest paths and max flow.

@@ -24,6 +24,7 @@ Package {
         Dep { name: "incantation.kdtree" },
         Dep { name: "incantation.linalg" },
         Dep { name: "incantation.linebreak" },
+        Dep { name: "incantation.hyphen" },
         Dep { name: "incantation.matching" },
         Dep { name: "incantation.minhash" },
         Dep { name: "incantation.normalize" },
