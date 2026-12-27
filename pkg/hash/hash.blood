@@ -177,20 +177,24 @@ pub struct Xxh3 {
     priv pending: Vec<u8>
 }
 
-pub fn Xxh3.new(seed: u64) -> Xxh3 {
+priv fn initial_block() -> Block {
     let lanes: [u64; 8] = [0xc2b2ae3d, P1, P2, P3, P4, 0x85ebca77, P5, 0x9e3779b1]
+    Block { lanes, stripe: 0 }
+}
+
+pub fn Xxh3.new(seed: u64) -> Xxh3 {
     Xxh3 {
-        seed, total: 0, key: SECRET, block: Block { lanes, stripe: 0 },
+        seed, total: 0, key: SECRET, block: initial_block(),
         pending: Vec.with_capacity(256)
     }
 }
 
 @overflow(wrap)
 priv fn derive_key(mut key: [u8], seed: u64) {
-    for i: u64 in 0..24 {
-        let base = word(SECRET, i * 8)
-        let value = if i % 2 == 0 { base + seed } else { base - seed }
-        for j: u64 in 0..8 { key[i * 8 + j] = (value >> (8 * j)).to_u8() }
+    for i: u64 in 0..12 {
+        let at = i * 16
+        std.bytes.store_u64_le_slice(mut key, at, word(SECRET, at) + seed)
+        std.bytes.store_u64_le_slice(mut key, at + 8, word(SECRET, at + 8) - seed)
     }
 }
 
@@ -244,15 +248,28 @@ pub fn Xxh3.update(mut h: Xxh3, data: [u8]) {
     for i: u64 in at..data.len() { h.pending.push(data[i]) }
 }
 
-priv fn final_block(h: Xxh3) -> Block {
-    let block = Block { lanes: h.block.lanes, stripe: h.block.stripe }
-    let last = h.pending.len() - 64
+// Reserve the final 64 bytes for the special key offset, even on an
+// exact stripe boundary. This stripe may overlap the preceding one.
+priv fn finish_stripes(mut block: Block, data: [u8], key: [u8]) {
+    let last = data.len() - 64
     let at: u64 = 0
     while at < last {
-        absorb(mut block, h.pending, at, h.key)
+        absorb(mut block, data, at, key)
         at += 64
     }
-    accumulate(mut block, h.pending, last, h.key, 121)
+    accumulate(mut block, data, last, key, 121)
+}
+
+priv fn final_block(h: Xxh3) -> Block {
+    let block = Block { lanes: h.block.lanes, stripe: h.block.stripe }
+    finish_stripes(mut block, h.pending, h.key)
+    block
+}
+
+priv fn long_block(data: [u8], mut key: [u8], seed: u64) -> Block {
+    if seed != 0 { derive_key(mut key, seed) }
+    let block = initial_block()
+    finish_stripes(mut block, data, key)
     block
 }
 
@@ -275,26 +292,29 @@ pub fn Xxh3.finish_64(h: Xxh3) -> u64 {
 /// Returns (high, low).
 pub fn Xxh3.finish_128(h: Xxh3) -> (u64, u64) {
     if h.total <= 240 { return xxh3_128(h.pending, h.seed) }
-    let block = final_block(h)
-    let high = merge(block, h.key, 117, h.total.wrapping_mul(P2) ^ std.u64.MAX)
-    (high, merge(block, h.key, 11, h.total.wrapping_mul(P1)))
+    merge128(final_block(h), h.key, h.total)
+}
+
+priv fn merge128(block: Block, key: [u8], len: u64) -> (u64, u64) {
+    let high = merge(block, key, 117, len.wrapping_mul(P2) ^ std.u64.MAX)
+    (high, merge(block, key, 11, len.wrapping_mul(P1)))
 }
 
 pub fn xxh3_64(data: [u8], seed: u64) -> u64 {
     if data.len() <= 16 { return short64(data, seed) }
     if data.len() <= 240 { return medium64(data, seed) }
-    let h = Xxh3.new(seed)
-    h.update(data)
-    h.finish_64()
+    let key = SECRET
+    let block = long_block(data, mut key, seed)
+    merge(block, key, 11, data.len().wrapping_mul(P1))
 }
 
 /// Returns (high, low).
 pub fn xxh3_128(data: [u8], seed: u64) -> (u64, u64) {
     if data.len() <= 16 { return short128(data, seed) }
     if data.len() <= 240 { return medium128(data, seed) }
-    let h = Xxh3.new(seed)
-    h.update(data)
-    h.finish_128()
+    let key = SECRET
+    let block = long_block(data, mut key, seed)
+    merge128(block, key, data.len())
 }
 
 priv fn tail(data: [u8], at: u64) -> u64 {

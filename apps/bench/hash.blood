@@ -10,19 +10,31 @@ priv fn time_hash(name: str, size: u64, runs: u64, digest: u64 -> u64)
 }
 
 priv fn hash_size(size: u64, runs: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let data: Vec<u8> = Vec.with_capacity(size)
+    let data: Vec<u8> = Vec.with_capacity(size + 16)
     for i: u64 in 0..size { data.push((i % 251).to_u8()) }
     time_hash("xxh64", size, runs) { seed => std.hash.xxh64(data, seed) }?
     time_hash("wyhash", size, runs) { seed => std.hash.wyhash(data, seed) }?
-    time_hash("xxh3_64", size, runs) { seed => incantation.hash.xxh3_64(data, seed) }?
-    time_hash("xxh3_128", size, runs) { seed =>
-        let (hi, lo) = incantation.hash.xxh3_128(data, seed)
+    time_hash("xxh3_64_seeded", size, runs) { seed => incantation.hash.xxh3_64(data, seed + 1) }?
+    time_hash("xxh3_128_seeded", size, runs) { seed =>
+        let (hi, lo) = incantation.hash.xxh3_128(data, seed + 1)
         hi ^ lo
     }?
     time_hash("murmur3_32", size, runs) { seed => incantation.hash.murmur3_32(data, seed.to_u32()).to_u64() }?
     time_hash("murmur3_128", size, runs) { seed =>
         let (a, b) = incantation.hash.murmur3_128(data, seed.to_u32())
         a ^ b
+    }?
+
+    // Vary the input window so the zero-seed calls cannot be hoisted.
+    for i: u64 in size..size + 16 { data.push((i % 251).to_u8()) }
+    time_hash("xxh3_64_unseeded", size, runs) { i =>
+        let start = i % 17
+        incantation.hash.xxh3_64(data.view_of()[start..start + size], 0)
+    }?
+    time_hash("xxh3_128_unseeded", size, runs) { i =>
+        let start = i % 17
+        let (hi, lo) = incantation.hash.xxh3_128(data.view_of()[start..start + size], 0)
+        hi ^ lo
     }?
 }
 

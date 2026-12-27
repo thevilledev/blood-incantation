@@ -122,3 +122,31 @@ test "Murmur32 against byte by byte reference" {
         assert murmur3_32(data, i.to_u32()) == naive32(data, i.to_u32())
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn one_shot(data: [u8], seed: u64) -> (u64, u64, u64) {
+    let (hi, lo) = xxh3_128(data, seed)
+    (xxh3_64(data, seed), hi, lo)
+}
+
+// Python xxhash 3.5.0 (xxHash 0.8.2), sample(1024), seed 2^64 - 1.
+test "one-shot XXH3 uses no heap across stripe and scramble boundaries" {
+    let bytes = sample(2050)
+    let (hash, high, low) = one_shot(bytes.view_of()[0..1024], std.u64.MAX)
+    assert hash == 0x9b140e4be1e12caf
+    assert high == 0xd28d12d059cb2a4c && low == hash
+
+    let lengths: [u64; 13] = [0, 16, 240, 241, 255, 256, 257, 1023, 1024, 1025, 2047, 2048, 2049]
+    let seeds: [u64; 3] = [0, 42, std.u64.MAX]
+    for seed in seeds {
+        for n in lengths {
+            let data = bytes.view_of()[1..n + 1]
+            let (actual, hi, lo) = one_shot(data, seed)
+            let stream = Xxh3.new(seed)
+            for i: u64 in 0..n { stream.update(data[i..i + 1]) }
+            assert actual == stream.finish_64()
+            let (x, y) = stream.finish_128()
+            assert hi == x && lo == y
+        }
+    }
+}
