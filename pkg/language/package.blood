@@ -1,0 +1,5 @@
+Package {
+    name: "incantation.language"
+    src: "."
+    caps: []
+}
