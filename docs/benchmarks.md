@@ -40,6 +40,7 @@ Run each suite in a separate process for memory measurements. The default
 | `./bench leiden` | 100,000 vertices and 800,000 unit-weight edges, seven within each vertex’s planted group of 100 and one random per vertex. Median 957.9 ms over five runs, modularity 0.874818 at resolution 1 and seed 42 on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17). |
 | `./bench linalg` | Dense symmetric diagonally dominant systems, factorization and one RHS solve. At n = 64 and 256, LU took 0.110 and 5.20 ms, Cholesky 0.047 and 2.20 ms. Pivoted QR on 1,000 × 20 took 0.724 ms. Medians of seven runs on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17). |
 | `./bench linebreak` | Wrap 1 MiB of prose at 80 terminal columns. Seven-run medians on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17) were 24.50 ms greedy and 27.17 ms balanced. |
+| `./bench hyphen` | Query 65,536 words of 13 letters against 4,096 generated patterns, excluding dictionary construction. Seven-run median on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17) was 1,341,930 words/s. |
 | `./bench matching` | Minimum-cost assignment on 100×100 and 500×500 matrices took 0.394 ms and 17.76 ms. Bipartite matching with a minimum vertex cover on 100,000 vertices per side and 500,000 edges took 219.86 ms. Five-run medians on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17), excluding input generation. |
 | `./bench svd` | Dense symmetric eigen at n = 64 and 128 took 4.71 and 44.83 ms. Thin SVD on 1,000 × 32 took 16.05 ms. Medians of seven runs on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17). |
 
