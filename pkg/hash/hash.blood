@@ -1,0 +1,361 @@
+namespace incantation.hash
+
+priv const P1: u64 = 0x9e3779b185ebca87
+priv const P2: u64 = 0xc2b2ae3d27d4eb4f
+priv const P3: u64 = 0x165667b19e3779f9
+priv const P4: u64 = 0x85ebca77c2b2ae63
+priv const P5: u64 = 0x27d4eb2f165667c5
+priv const MX2: u64 = 0x9fb21c651e98df25
+
+// XXH3 default secret, see THIRD-PARTY-NOTICES.md.
+priv const SECRET: [u8; 192] = [
+    0xb8, 0xfe, 0x6c, 0x39, 0x23, 0xa4, 0x4b, 0xbe, 0x7c, 0x01, 0x81, 0x2c, 0xf7, 0x21, 0xad, 0x1c,
+    0xde, 0xd4, 0x6d, 0xe9, 0x83, 0x90, 0x97, 0xdb, 0x72, 0x40, 0xa4, 0xa4, 0xb7, 0xb3, 0x67, 0x1f,
+    0xcb, 0x79, 0xe6, 0x4e, 0xcc, 0xc0, 0xe5, 0x78, 0x82, 0x5a, 0xd0, 0x7d, 0xcc, 0xff, 0x72, 0x21,
+    0xb8, 0x08, 0x46, 0x74, 0xf7, 0x43, 0x24, 0x8e, 0xe0, 0x35, 0x90, 0xe6, 0x81, 0x3a, 0x26, 0x4c,
+    0x3c, 0x28, 0x52, 0xbb, 0x91, 0xc3, 0x00, 0xcb, 0x88, 0xd0, 0x65, 0x8b, 0x1b, 0x53, 0x2e, 0xa3,
+    0x71, 0x64, 0x48, 0x97, 0xa2, 0x0d, 0xf9, 0x4e, 0x38, 0x19, 0xef, 0x46, 0xa9, 0xde, 0xac, 0xd8,
+    0xa8, 0xfa, 0x76, 0x3f, 0xe3, 0x9c, 0x34, 0x3f, 0xf9, 0xdc, 0xbb, 0xc7, 0xc7, 0x0b, 0x4f, 0x1d,
+    0x8a, 0x51, 0xe0, 0x4b, 0xcd, 0xb4, 0x59, 0x31, 0xc8, 0x9f, 0x7e, 0xc9, 0xd9, 0x78, 0x73, 0x64,
+    0xea, 0xc5, 0xac, 0x83, 0x34, 0xd3, 0xeb, 0xc3, 0xc5, 0x81, 0xa0, 0xff, 0xfa, 0x13, 0x63, 0xeb,
+    0x17, 0x0d, 0xdd, 0x51, 0xb7, 0xf0, 0xda, 0x49, 0xd3, 0x16, 0x55, 0x26, 0x29, 0xd4, 0x68, 0x9e,
+    0x2b, 0x16, 0xbe, 0x58, 0x7d, 0x47, 0xa1, 0xfc, 0x8f, 0xf8, 0xb8, 0xd1, 0x7a, 0xd0, 0x31, 0xce,
+    0x45, 0xcb, 0x3a, 0x8f, 0x95, 0x16, 0x04, 0x28, 0xaf, 0xd7, 0xfb, 0xca, 0xbb, 0x4b, 0x40, 0x7e,
+]
+
+priv fn word(data: [u8], at: u64) -> u64 { std.bytes.load_u64_le(data, at) }
+
+@overflow(wrap)
+priv fn avalanche(x: u64) -> u64 {
+    let y = (x ^ (x >> 37)) * 0x165667919e3779f9u64
+    y ^ (y >> 32)
+}
+
+@overflow(wrap)
+priv fn avalanche64(x: u64) -> u64 {
+    let y = (x ^ (x >> 33)) * P2
+    y = (y ^ (y >> 29)) * P3
+    y ^ (y >> 32)
+}
+
+priv fn fold(a: u64, b: u64) -> u64 {
+    let product = std.u64.mul_wide(a, b)
+    product.hi ^ product.lo
+}
+
+priv fn mask(at: u64) -> u64 { word(SECRET, at) ^ word(SECRET, at + 8) }
+
+priv fn mask32(at: u64) -> u64 {
+    (std.bytes.load_u32_le(SECRET, at) ^ std.bytes.load_u32_le(SECRET, at + 4)).to_u64()
+}
+
+priv fn tiny(data: [u8]) -> u32 {
+    let n = data.len()
+    data[n - 1].to_u32() | (n.to_u32() << 8) |
+        (data[0].to_u32() << 16) | (data[n >> 1].to_u32() << 24)
+}
+
+priv fn modified(seed: u64) -> u64 {
+    seed ^ (seed.to_u32().swap_bytes().to_u64() << 32)
+}
+
+@overflow(wrap)
+priv fn short64(data: [u8], seed: u64) -> u64 {
+    let n = data.len()
+    if n == 0 { return avalanche64(seed ^ mask(56)) }
+    if n <= 3 { return avalanche64(tiny(data).to_u64() ^ (mask32(0) + seed)) }
+    if n <= 8 {
+        let first = std.bytes.load_u32_le(data, 0).to_u64()
+        let last = std.bytes.load_u32_le(data, n - 4).to_u64()
+        let x = ((first << 32) | last) ^ (mask(8) - modified(seed))
+        x = (x ^ x.rotate_left(49) ^ x.rotate_left(24)) * MX2
+        x = (x ^ ((x >> 35) + n)) * MX2
+        return x ^ (x >> 28)
+    }
+    let low = word(data, 0) ^ (mask(24) + seed)
+    let high = word(data, n - 8) ^ (mask(40) - seed)
+    avalanche(n + low.swap_bytes() + high + fold(low, high))
+}
+
+@overflow(wrap)
+priv fn short128(data: [u8], seed: u64) -> (u64, u64) {
+    let n = data.len()
+    if n == 0 { return (avalanche64(seed ^ mask(80)), avalanche64(seed ^ mask(64))) }
+    if n <= 3 {
+        let bits = tiny(data)
+        let high = bits.swap_bytes().rotate_left(13).to_u64() ^ (mask32(8) - seed)
+        return (avalanche64(high), avalanche64(bits.to_u64() ^ (mask32(0) + seed)))
+    }
+    if n <= 8 {
+        let first = std.bytes.load_u32_le(data, 0).to_u64()
+        let last = std.bytes.load_u32_le(data, n - 4).to_u64()
+        let x = (first | (last << 32)) ^ (mask(16) + modified(seed))
+        let product = std.u64.mul_wide(x, P1 + (n << 2))
+        let high = product.hi + (product.lo << 1)
+        let low = product.lo ^ (high >> 3)
+        low = (low ^ (low >> 35)) * MX2
+        return (avalanche(high), low ^ (low >> 28))
+    }
+    let last = word(data, n - 8)
+    let x = word(data, 0) ^ last ^ (mask(32) - seed)
+    let y = last ^ (mask(48) + seed)
+    let a = std.u64.mul_wide(x, P1)
+    let high = a.hi + y + (y & 0xffffffffu64) * 0x85ebca76u64
+    let low = (a.lo + ((n - 1) << 54)) ^ high.swap_bytes()
+    let b = std.u64.mul_wide(low, P2)
+    (avalanche(b.hi + high * P2), avalanche(b.lo))
+}
+
+@overflow(wrap)
+priv fn mix(data: [u8], at: u64, key: u64, seed: u64) -> u64 {
+    fold(word(data, at) ^ (word(SECRET, key) + seed),
+         word(data, at + 8) ^ (word(SECRET, key + 8) - seed))
+}
+
+@overflow(wrap)
+priv fn medium64(data: [u8], seed: u64) -> u64 {
+    let n = data.len()
+    let acc = n * P1
+    if n <= 128 {
+        for i: u64 in 0..((n + 31) / 32) {
+            acc += mix(data, i * 16, i * 32, seed)
+            acc += mix(data, n - i * 16 - 16, i * 32 + 16, seed)
+        }
+    } else {
+        for i: u64 in 0..8 { acc += mix(data, i * 16, i * 16, seed) }
+        acc = avalanche(acc)
+        for i: u64 in 8..(n / 16) { acc += mix(data, i * 16, (i - 8) * 16 + 3, seed) }
+        acc += mix(data, n - 16, 119, seed)
+    }
+    avalanche(acc)
+}
+
+@derive(Copy)
+priv struct Pair { priv low: u64, priv high: u64 }
+
+@overflow(wrap)
+priv fn mix_pair(mut acc: Pair, data: [u8], a: u64, b: u64, key: u64, seed: u64) {
+    acc.low = (acc.low + mix(data, a, key, seed)) ^ (word(data, b) + word(data, b + 8))
+    acc.high = (acc.high + mix(data, b, key + 16, seed)) ^ (word(data, a) + word(data, a + 8))
+}
+
+@overflow(wrap)
+priv fn medium128(data: [u8], seed: u64) -> (u64, u64) {
+    let n = data.len()
+    let acc = Pair { low: n * P1, high: 0 }
+    if n <= 128 {
+        let rounds = (n + 31) / 32
+        while rounds > 0 {
+            rounds -= 1
+            let at = rounds * 16
+            mix_pair(mut acc, data, at, n - at - 16, at * 2, seed)
+        }
+    } else {
+        for i: u64 in 0..4 { mix_pair(mut acc, data, i * 32, i * 32 + 16, i * 32, seed) }
+        acc.low = avalanche(acc.low)
+        acc.high = avalanche(acc.high)
+        for i: u64 in 4..(n / 32) {
+            mix_pair(mut acc, data, i * 32, i * 32 + 16, (i - 4) * 32 + 3, seed)
+        }
+        mix_pair(mut acc, data, n - 16, n - 32, 103, 0u64 - seed)
+    }
+    let high = acc.low * P1 + acc.high * P4 + (n - seed) * P2
+    (0u64 - avalanche(high), avalanche(acc.low + acc.high))
+}
+
+priv struct Block {
+    priv lanes: [u64; 8]
+    priv stripe: u64
+}
+
+/// Bounded streaming state. Both finishes are repeatable and allow further updates.
+pub struct Xxh3 {
+    priv seed: u64
+    priv total: u64
+    priv key: [u8; 192]
+    priv block: Block
+    priv pending: Vec<u8>
+}
+
+pub fn Xxh3.new(seed: u64) -> Xxh3 {
+    let lanes: [u64; 8] = [0xc2b2ae3d, P1, P2, P3, P4, 0x85ebca77, P5, 0x9e3779b1]
+    Xxh3 {
+        seed, total: 0, key: SECRET, block: Block { lanes, stripe: 0 },
+        pending: Vec.with_capacity(256)
+    }
+}
+
+@overflow(wrap)
+priv fn derive_key(mut key: [u8], seed: u64) {
+    for i: u64 in 0..24 {
+        let base = word(SECRET, i * 8)
+        let value = if i % 2 == 0 { base + seed } else { base - seed }
+        for j: u64 in 0..8 { key[i * 8 + j] = (value >> (8 * j)).to_u8() }
+    }
+}
+
+@overflow(wrap)
+priv fn accumulate(mut block: Block, data: [u8], at: u64, key: [u8], offset: u64) {
+    for i: u64 in 0..8 {
+        let lane = word(data, at + 8 * i)
+        let masked = lane ^ word(key, offset + 8 * i)
+        block.lanes[i ^ 1] += lane
+        block.lanes[i] += (masked & 0xffffffffu64) * (masked >> 32)
+    }
+}
+
+@overflow(wrap)
+priv fn absorb(mut block: Block, data: [u8], at: u64, key: [u8]) {
+    let offset = block.stripe * 8
+    accumulate(mut block, data, at, key, offset)
+    block.stripe += 1
+    if block.stripe == 16 {
+        for i: u64 in 0..8 {
+            let x = block.lanes[i]
+            block.lanes[i] = (x ^ (x >> 47) ^ word(key, 128 + i * 8)) * 0x9e3779b1u64
+        }
+        block.stripe = 0
+    }
+}
+
+pub fn Xxh3.update(mut h: Xxh3, data: [u8]) {
+    let total = h.total + data.len()
+    if h.total <= 240 && total > 240 && h.seed != 0 {
+        derive_key(mut h.key, h.seed)
+    }
+    h.total = total
+    let at: u64 = 0
+    if h.pending.len() > 0 && data.len() > 256 - h.pending.len() {
+        at = 256 - h.pending.len()
+        for i: u64 in 0..at { h.pending.push(data[i]) }
+        // Keep one complete stripe for the overlapping final read.
+        for i: u64 in 0..3 { absorb(mut h.block, h.pending, i * 64, h.key) }
+        for i: u64 in 0..64 { h.pending[i] = h.pending[192 + i] }
+        h.pending.truncate(64)
+        if data.len() - at >= 64 {
+            absorb(mut h.block, h.pending, 0, h.key)
+            h.pending.clear()
+        }
+    }
+    while data.len() - at > 256 {
+        absorb(mut h.block, data, at, h.key)
+        at += 64
+    }
+    for i: u64 in at..data.len() { h.pending.push(data[i]) }
+}
+
+priv fn final_block(h: Xxh3) -> Block {
+    let block = Block { lanes: h.block.lanes, stripe: h.block.stripe }
+    let last = h.pending.len() - 64
+    let at: u64 = 0
+    while at < last {
+        absorb(mut block, h.pending, at, h.key)
+        at += 64
+    }
+    accumulate(mut block, h.pending, last, h.key, 121)
+    block
+}
+
+@overflow(wrap)
+priv fn merge(block: Block, key: [u8], offset: u64, start: u64) -> u64 {
+    let acc = start
+    for i: u64 in 0..4 {
+        let a = block.lanes[2 * i] ^ word(key, offset + 16 * i)
+        let b = block.lanes[2 * i + 1] ^ word(key, offset + 16 * i + 8)
+        acc += fold(a, b)
+    }
+    avalanche(acc)
+}
+
+pub fn Xxh3.finish_64(h: Xxh3) -> u64 {
+    if h.total <= 240 { return xxh3_64(h.pending, h.seed) }
+    merge(final_block(h), h.key, 11, h.total.wrapping_mul(P1))
+}
+
+/// Returns (high, low).
+pub fn Xxh3.finish_128(h: Xxh3) -> (u64, u64) {
+    if h.total <= 240 { return xxh3_128(h.pending, h.seed) }
+    let block = final_block(h)
+    let high = merge(block, h.key, 117, h.total.wrapping_mul(P2) ^ std.u64.MAX)
+    (high, merge(block, h.key, 11, h.total.wrapping_mul(P1)))
+}
+
+pub fn xxh3_64(data: [u8], seed: u64) -> u64 {
+    if data.len() <= 16 { return short64(data, seed) }
+    if data.len() <= 240 { return medium64(data, seed) }
+    let h = Xxh3.new(seed)
+    h.update(data)
+    h.finish_64()
+}
+
+/// Returns (high, low).
+pub fn xxh3_128(data: [u8], seed: u64) -> (u64, u64) {
+    if data.len() <= 16 { return short128(data, seed) }
+    if data.len() <= 240 { return medium128(data, seed) }
+    let h = Xxh3.new(seed)
+    h.update(data)
+    h.finish_128()
+}
+
+priv fn tail(data: [u8], at: u64) -> u64 {
+    let value: u64 = 0
+    for i: u64 in at..data.len() { value |= data[i].to_u64() << ((i - at) * 8) }
+    value
+}
+
+@overflow(wrap)
+priv fn mix32(x: u32) -> u32 {
+    (x * 0xcc9e2d51u32).rotate_left(15) * 0x1b873593u32
+}
+
+@overflow(wrap)
+pub fn murmur3_32(data: [u8], seed: u32) -> u32 {
+    let h = seed
+    let end = data.len() - data.len() % 4
+    let at: u64 = 0
+    while at < end {
+        h = (h ^ mix32(std.bytes.load_u32_le(data, at))).rotate_left(13) * 5 + 0xe6546b64u32
+        at += 4
+    }
+    h = h ^ mix32(tail(data, end).to_u32()) ^ data.len().to_u32()
+    h = (h ^ (h >> 16)) * 0x85ebca6bu32
+    h = (h ^ (h >> 13)) * 0xc2b2ae35u32
+    h ^ (h >> 16)
+}
+
+priv const C1: u64 = 0x87c37b91114253d5
+priv const C2: u64 = 0x4cf5ad432745937f
+
+@overflow(wrap)
+priv fn fmix(x: u64) -> u64 {
+    let y = (x ^ (x >> 33)) * 0xff51afd7ed558ccdu64
+    y = (y ^ (y >> 33)) * 0xc4ceb9fe1a85ec53u64
+    y ^ (y >> 33)
+}
+
+/// MurmurHash3 x64 returns (h1, h2). Cassandra differs for high-bit tail bytes.
+@overflow(wrap)
+pub fn murmur3_128(data: [u8], seed: u32) -> (u64, u64) {
+    let a = seed.to_u64()
+    let b = seed.to_u64()
+    let at: u64 = 0
+    while data.len() - at >= 16 {
+        a ^= (word(data, at) * C1).rotate_left(31) * C2
+        a = (a.rotate_left(27) + b) * 5 + 0x52dce729
+        b ^= (word(data, at + 8) * C2).rotate_left(33) * C1
+        b = (b.rotate_left(31) + a) * 5 + 0x38495ab5
+        at += 16
+    }
+    if data.len() - at >= 8 {
+        a ^= (word(data, at) * C1).rotate_left(31) * C2
+        b ^= (tail(data, at + 8) * C2).rotate_left(33) * C1
+    } else {
+        a ^= (tail(data, at) * C1).rotate_left(31) * C2
+    }
+    a ^= data.len()
+    b ^= data.len()
+    a += b
+    b = fmix(b + a)
+    a = fmix(a) + b
+    (a, b + a)
+}
