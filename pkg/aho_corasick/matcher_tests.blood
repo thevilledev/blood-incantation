@@ -10,3 +10,91 @@ test "overlaps, suffixes and duplicate IDs cross chunk boundaries" {
     assert hits[0].id == 1 && hits[0].start == 1 && hits[0].end == 4
     assert hits[1].id == 0 && hits[2].id == 2
 }
+
+// Increasing start at a fixed end visits the longest matches first.
+priv fn brute_force(patterns: Vec<Vec<u8>>, text: [u8]) -> Vec<Hit> {
+    let hits: Vec<Hit> = []
+    for end: u64 in 1..(text.len() + 1) {
+        for start: u64 in 0..end {
+            for id: u64 in 0..patterns.len() {
+                if std.bytes.eq(text[start..end], patterns[id].view_of()) {
+                    hits.push(Hit { id, start, end })
+                }
+            }
+        }
+    }
+    hits
+}
+
+priv fn all_splits(patterns: Vec<Vec<u8>>, text: [u8]) fails { std.Overflow } {
+    let expected = brute_force(patterns, text)
+    let .Some(m) = Matcher.compile(patterns) else { assert false; return }
+    let hits: Vec<Hit> = []
+    // A bit per byte boundary enumerates every partition of these short inputs.
+    let partitions: u64 = 1
+    for i: u64 in 0..text.len() { partitions *= 2 }
+    for mask: u64 in 0..partitions {
+        m.reset()
+        hits.clear()
+        let start: u64 = 0
+        let bits = mask
+        for end: u64 in 0..text.len() {
+            if bits % 2 == 1 {
+                m.feed(text[start..end]) { hit => hits.push(hit) }?
+                start = end
+            }
+            bits /= 2
+        }
+        m.feed(text[start..text.len()]) { hit => hits.push(hit) }?
+        m.feed("") { hit => hits.push(hit) }?
+        assert std.slice.eq(hits.view_of(), expected.view_of())
+    }
+}
+
+test "every chunk partition agrees with brute force" {
+    all_splits([['a'], ['a','a'], ['a','a','a'], ['a','a']], "aaaa")?
+    all_splits([['h','e'], ['s','h','e'], ['h','e'], ['h','e','r','s'], ['e']], "ushershe")?
+    all_splits([['a','b','a','b'], ['b','a'], ['b','a','c'], ['a','c']], "ababac")?
+    all_splits([[195,169], [0,195,169], [195,169,0]], "é\0é")?
+    all_splits([[255], [0], [255,0], [0,255]], [255,0,255])?
+    all_splits([], "abc")?
+    all_splits([['a']], "")?
+}
+
+test "empty pattern invalidates the dictionary" {
+    assert Matcher.compile([['a'], []]) is .None
+}
+
+test "interleaved streams and the default cursor reset independently" {
+    let .Some(m) = Matcher.compile([['a','b']]) else { assert false; return }
+    let a = Stream.new()
+    let b = Stream.new()
+    let hits: Vec<Hit> = []
+    m.feed("xxa") { hit => hits.push(hit) }?
+    m.feed_stream(mut a, "a") { hit => hits.push(hit) }?
+    m.feed_stream(mut b, "xa") { hit => hits.push(hit) }?
+    m.feed_stream(mut a, "") { hit => hits.push(hit) }?
+    m.feed_stream(mut a, "b") { hit => hits.push(hit) }?
+    a.reset()
+    m.feed("b") { hit => hits.push(hit) }?
+    m.reset()
+    m.feed_stream(mut b, "b") { hit => hits.push(hit) }?
+    m.feed_stream(mut a, "ab") { hit => hits.push(hit) }?
+    assert hits.len() == 4
+    assert hits[0].start == 0 && hits[1].start == 2
+    assert hits[2].start == 1 && hits[3].start == 0
+}
+
+test "offset overflow rejects the entire chunk before emission" {
+    let .Some(m) = Matcher.compile([['a','b']]) else { assert false; return }
+    let stream = Stream { state: 0, offset: std.u64.MAX - 2 }
+    let hits: Vec<Hit> = []
+    m.feed_stream(mut stream, "a") { hit => hits.push(hit) }?
+    let rejected = false
+    m.feed_stream(mut stream, "bb") { hit => hits.push(hit) } catch {
+        std.Overflow {} => { rejected = true }
+    }
+    assert rejected && hits.len() == 0
+    m.feed_stream(mut stream, "b") { hit => hits.push(hit) }?
+    assert hits.len() == 1 && hits[0].end == std.u64.MAX
+}
