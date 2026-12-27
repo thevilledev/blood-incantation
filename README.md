@@ -20,6 +20,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [kdtree](pkg/kdtree) | Find exact nearest and radius neighbors and cluster points with DBSCAN |
 | [linalg](pkg/linalg) | Solve dense systems with LU or Cholesky and fit least squares with pivoted QR. Jacobi symmetric eigenvalues, thin SVD and PCA for up to a few hundred columns |
 | [linebreak](pkg/linebreak) | Find Unicode 18 line breaks and wrap text greedily or by minimizing squared slack |
+| [matching](pkg/matching) | Find a maximum bipartite matching and minimum vertex cover or minimize rectangular assignment cost. Use large finite penalties for forbidden pairs. Check for selected penalties and loss of precision at extreme cost ranges. |
 | [normalize](pkg/normalize) | Normalize and check Unicode 18.0.0 text in NFC, NFD, NFKC and NFKD |
 | [rtree](pkg/rtree) | Search static closed rectangles for intersections and nearest boxes with a packed Hilbert R-tree |
 | [sample](pkg/sample) | Draw weighted choices, uniform subsets, reservoirs and exponential, gamma, Poisson and binomial variates. Seeded streams differ from NumPy and are unsuitable for secrets. |

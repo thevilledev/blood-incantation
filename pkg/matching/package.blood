@@ -1,0 +1,5 @@
+Package {
+    name: "incantation.matching"
+    src: "."
+    caps: []
+}
