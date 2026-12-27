@@ -25,6 +25,7 @@ Run each suite in a separate process for memory measurements. The default
 | `./bench stem` | Stem 1,000 generated words (10 prefixes × 10 roots × 10 endings) 100 times. Median of seven runs on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17) was 4,327,024 words/s. |
 | `./bench suffix` | Build a suffix array over 128 KiB, then count all overlapping hits for 1,000 eight-byte queries using the index and a direct byte search. |
 | `./bench minhash` | 1,010 sets with known intersection sizes. Report mean absolute Jaccard error, recall and false positives for 16 bands of 8 rows at a 0.7 threshold. |
+| `./bench phonetic` | Encode 16 English names 10,000 times each. Five-run medians on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17) in names/s were 15,418,659 for Soundex, 15,674,907 for Metaphone and 18,830,292 for NYSIIS. |
 | `./bench normalize` | Convert 1 MiB each of ASCII, accented NFC and NFD to NFC. Five isolated runs on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17) gave medians of 0.60 ms, 4.19 ms and 41.09 ms respectively. |
 | `./bench qr` | Encode 20, 200 and 2,300 bytes at Medium (versions 2, 10 and 40). Five-run medians on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17) were 18,555, 1,923 and 246 codes/s respectively. |
 | `./bench rtree` | 100k / 1M boxes, fanout 16. Seven-run medians on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17). Build 25.70 / 311.15 ms. A 1% × 1% window took 11.38 / 14.82 µs versus 0.520 / 5.969 ms scanning. Nearest 10 took 8.45 / 10.99 µs versus 1.346 / 13.438 ms scanning. |
