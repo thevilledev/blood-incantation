@@ -57,8 +57,13 @@ priv fn exchange(mut ids: Vec<u64>, a: u64, b: u64) {
 priv fn median(points: [f64], dim: u64, mut ids: Vec<u64>, node: Node, axis: u64, mid: u64) -> f64 {
     let lo = node.lo
     let hi = node.hi
-    loop {
-        let pivot = points[ids[lo + (hi - lo) / 2] * dim + axis]
+    // A midpoint pivot repeatedly selects the maximum on mirrored data.
+    // Bound the scanned rows and sort the remainder on poor partitions.
+    let budget = (hi - lo).saturating_mul(6)
+    while hi - lo <= budget {
+        budget -= hi - lo
+        let offset = std.hash.mix64(hi - lo) % (hi - lo)
+        let pivot = points[ids[lo + offset] * dim + axis]
         let lower = lo
         let upper = hi
         let i = lo
@@ -79,6 +84,17 @@ priv fn median(points: [f64], dim: u64, mut ids: Vec<u64>, node: Node, axis: u64
         else if mid >= upper { lo = upper }
         else { return pivot }
     }
+    let remaining: Vec<u64> = Vec.with_capacity(hi - lo)
+    for i: u64 in lo..hi { remaining.push(ids[i]) }
+    remaining.sort_by { a, b =>
+        let x = points[a * dim + axis]
+        let y = points[b * dim + axis]
+        if x < y { .Less }
+        else if x > y { .Greater }
+        else { a.cmp(b) }
+    }
+    for i: u64 in lo..hi { ids[i] = remaining[i - lo] }
+    points[ids[mid] * dim + axis]
 }
 
 priv fn leaf(lo: u64, hi: u64) -> Node {

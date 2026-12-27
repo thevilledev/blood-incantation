@@ -146,3 +146,12 @@ test "density expansion crosses leaf boundaries in original row order" {
     let .Some(labels) = dbscan(tree, 1.0, 3) else { assert false; return }
     for id: u64 in 0..200 { assert labels[id] == .Some(id % 2) }
 }
+
+test "mirrored coordinates preserve both row IDs at the median" {
+    let points: Vec<f64> = []
+    for i: u64 in 0..10000 { points.push(i.to_f64()) }
+    for i: u64 in 0..10000 { points.push((9999 - i).to_f64()) }
+    let .Some(tree) = Tree.build(points, 1) else { assert false; return }
+    let .Some(hits) = tree.within([5000.0], 0.0) else { assert false; return }
+    assert hits.len() == 2 && hits[0].id == 5000 && hits[1].id == 14999
+}
