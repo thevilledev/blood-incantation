@@ -51,8 +51,26 @@ priv fn dense(n: u64) needs { std.sys.Stdio } fails { std.sys.IoError, graph.Err
     report("Kruskal edges=${edges.len()} ns=$mst_ns selected=${forest.len()}")?
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, graph.Error, incantation.graph.Error, std.Overflow, std.NotFound } {
-    sparse(500)?
-    sparse(100000)?
-    dense(256)?
+priv struct UsageError {}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { UsageError, std.sys.IoError, graph.Error, incantation.graph.Error, std.Overflow, std.NotFound } {
+    let args = std.os.args()
+    let suite = if args.len() == 0 { "all" } else { args[0] }
+    if args.len() > 1 || (suite != "all" && suite != "graph" && suite != "aho" && suite != "suffix" && suite != "minhash" && suite != "hnsw") {
+        report("usage: bench [all|graph|aho|suffix|minhash|hnsw]")?
+        fail UsageError {}
+    }
+    if suite == "all" || suite == "graph" {
+        sparse(500)?
+        sparse(100000)?
+        dense(256)?
+    }
+    if suite == "all" || suite == "aho" {
+        matching(10)?
+        matching(1000)?
+        matching(10000)?
+    }
+    if suite == "all" || suite == "suffix" { suffix()? }
+    if suite == "all" || suite == "minhash" { sketches()? }
+    if suite == "all" || suite == "hnsw" { vectors()? }
 }

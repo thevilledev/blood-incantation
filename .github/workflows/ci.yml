@@ -29,3 +29,5 @@ jobs:
       - run: blood check
       - run: blood lint
       - run: blood test
+      - run: blood build bench.main -o bench
+      - run: ./bench
