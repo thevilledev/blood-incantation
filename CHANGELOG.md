@@ -20,6 +20,7 @@
 - Add DAG transitive reduction and critical paths with earliest and latest task starts.
 - Add weighted personalized PageRank with seed-based restarts and dangling mass redistribution.
 - Add seeded Leiden community detection and modularity for weighted undirected graphs.
+- Add core numbers, triangle counts and transitivity for undirected graphs, ignoring loops and duplicate edges.
 - Add bridges, cut vertices and vertex-biconnected blocks for undirected multigraphs.
 - Add scalar XXH3-64/128 with heap-free one-shot hashing and streaming and MurmurHash3 x86-32 and x64-128.
 - Add immutable radix tree snapshots with ordered scans and prefix deletion.
