@@ -1,0 +1,51 @@
+namespace bench
+
+// Invert the discrete Zipf(s=1) CDF using a fixed stream of 53-bit draws.
+priv fn zipf_terms(cumulative: [f64], seed: u64, count: u64) -> Vec<str> {
+    let terms: Vec<str> = Vec.with_capacity(count)
+    let mass = cumulative[cumulative.len() - 1]
+    for i: u64 in 0..count {
+        let draw = (std.hash.mix64(seed + i) >> 11).to_f64() / 9007199254740992.0 * mass
+        let lo: u64 = 0
+        let hi = cumulative.len() - 1
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if cumulative[mid] <= draw { lo = mid + 1 } else { hi = mid }
+        }
+        terms.push("$lo")
+    }
+    terms
+}
+
+priv fn run_bm25() needs { std.sys.Stdio } fails { std.sys.IoError, std.Overflow } {
+    let cumulative: Vec<f64> = []
+    let mass: f64 = 0.0
+    for rank: u64 in 1..=10000 {
+        mass += 1.0 / rank.to_f64()
+        cumulative.push(mass)
+    }
+    let docs: Vec<Vec<str>> = []
+    for i: u64 in 0..100000 { docs.push(zipf_terms(cumulative, i * 12, 12)) }
+    let initial = std.perf.rss_bytes()
+    let .Some(index) = incantation.bm25.Index.new(1.2, 0.75) else { fail std.Overflow {} }
+    let start = std.perf.now_ns()
+    for i: u64 in 0..docs.len() {
+        let added = index.insert(i, docs[i])
+        assert added
+    }
+    let build = std.perf.now_ns() - start
+    if initial is .Some(before) && std.perf.rss_bytes() is .Some(after) && after > before {
+        report("BM25 RSS delta bytes/doc=${(after - before) / index.len()}")?
+    }
+    let times: Vec<u64> = []
+    let hits: u64 = 0
+    for i: u64 in 0..100 {
+        let query = zipf_terms(cumulative, 1200000 + i * 2, 2)
+        let begin = std.perf.now_ns()
+        let result = index.search(query, 10)
+        times.push(std.perf.now_ns() - begin)
+        hits += result.len()
+    }
+    times.sort()
+    report("BM25 n=${index.len()} build_ns=$build p50_ns=${times[49]} p95_ns=${times[94]} hits=$hits")?
+}

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add an in-memory BM25 index with removal and reciprocal rank fusion.
 - Add byte-pair tokenization with tiktoken vocabulary loading and Cl100k and O200k text splitting.
 - Add Unicode indel and fuzzy ratios, ranked extraction and bit-parallel Levenshtein to distance.
 - Add systematic Reed–Solomon encoding, parity verification and missing shard recovery to erasure.

@@ -1,0 +1,121 @@
+namespace incantation.bm25
+
+// Apache Lucene 10.2.2 BM25Similarity IDF, with the (k1 + 1) scale retained.
+test "quick dog scores and repeated query terms" {
+    let .Some(index) = Index.new(1.2, 0.75) else { assert false; return }
+    assert index.insert(0, ["quick", "brown", "fox"])
+    assert index.insert(1, ["lazy", "dog"])
+    assert index.insert(2, ["quick", "dog", "dog"])
+    assert index.insert(3, ["fox"])
+    assert !index.insert(2, ["other"])
+    assert !index.remove(10)
+    let hits = index.search(["quick", "dog", "unknown"], std.u64.MAX)
+    assert hits.len() == 3
+    assert hits[0].id == 2 && (hits[0].score - 1.4813545458823973).abs() < 1e-12
+    assert hits[1].id == 1 && (hits[1].score - 0.7261541891580381).abs() < 1e-12
+    assert hits[2].id == 0 && (hits[2].score - 0.6099695188927519).abs() < 1e-12
+    let twice = index.search(["dog", "dog"], 1)
+    assert twice.len() == 1 && twice[0].id == 2
+    assert twice[0].score == 2.0 * index.search(["dog"], 1)[0].score
+    assert index.search(["dog"], 0).is_empty()
+    assert index.search([], 5).is_empty()
+    assert index.search(["other"], 5).is_empty()
+}
+
+test "empty corpus, ties, removal and reuse" {
+    let .Some(index) = Index.new(0.0, 1.0) else { assert false; return }
+    assert index.search(["x"], 1).is_empty()
+    assert index.insert(1, [])
+    assert index.search(["x"], 1).is_empty()
+    assert index.insert(std.u64.MAX, ["x"])
+    assert index.insert(2, ["x", "x"])
+    assert index.search(["x"], 1)[0].id == 2
+    assert index.remove(2)
+    assert index.remove(std.u64.MAX)
+    assert index.search(["x"], 2).is_empty()
+    assert index.insert(2, ["x"])
+    assert (index.search(["x"], 1)[0].score - std.f64.ln(2.0)).abs() < 1e-12
+}
+
+test "reciprocal ranks and invalid parameters" {
+    let lists: Vec<Vec<u64>> = [[1, 2, 3], [3, 1]]
+    let hits = fuse(lists, 60.0, 3)
+    assert hits.len() == 3
+    assert hits[0].id == 1 && hits[1].id == 3 && hits[2].id == 2
+    assert hits[0].score == 1.0 / 61.0 + 1.0 / 62.0
+    assert fuse([[9], [4]], 0.0, 1)[0].id == 4
+    assert fuse(lists, 60.0, 0).is_empty()
+    assert fuse([], 60.0, 1).is_empty()
+    assert Index.new(1.2, 1.01).is_none()
+    let bad: Vec<f64> = [-1.0, std.f64.from_bits(0x7ff8000000000000), std.f64.from_bits(0x7ff0000000000000)]
+    for value in bad {
+        assert Index.new(value, 0.0).is_none()
+        assert Index.new(1.0, value).is_none()
+        assert fuse(lists, value, 5).is_empty()
+    }
+    let .Some(index) = Index.new(std.f64.from_bits(0x7fefffffffffffff), 0.0) else { assert false; return }
+    assert index.insert(1, ["a", "a"])
+    assert index.search(["a"], 1)[0].score.is_finite()
+}
+
+priv fn scan(docs: Map<u64, Vec<str>>, query: [str]) -> Vec<Hit> {
+    let total: u64 = 0
+    for doc in docs.values_view() { total += doc.len() }
+    if total == 0 { return [] }
+    let avg = total.to_f64() / docs.len().to_f64()
+    let hits: Vec<Hit> = []
+    docs.for_each { id, doc =>
+        let score: f64 = 0.0
+        for term in query {
+            let tf: f64 = 0.0
+            for token in doc { if token == term { tf += 1.0 } }
+            let df: f64 = 0.0
+            for other in docs.values_view() { if other.contains(term) { df += 1.0 } }
+            let idf = (1.0 + (docs.len().to_f64() - df + 0.5) / (df + 0.5)).ln()
+            score += idf * (tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * doc.len().to_f64() / avg)))
+        }
+        if score > 0.0 { hits.push(Hit { id, score }) }
+    }
+    hits.sort_by { a, b =>
+        if a.score > b.score { .Less }
+        else if a.score < b.score { .Greater }
+        else { a.id.cmp(b.id) }
+    }
+    hits
+}
+
+priv fn sample(seed: u64, count: u64) -> Vec<str> {
+    let tokens: Vec<str> = []
+    for i: u64 in 0..count { tokens.push("${std.hash.mix64(seed + i) % 7}") }
+    tokens
+}
+
+test "random interleaved mutations agree with a fresh full scan" {
+    for seed: u64 in 0..4 {
+        let .Some(index) = Index.new(1.2, 0.75) else { assert false; return }
+        let docs: Map<u64, Vec<str>> = Map.new()
+        for step: u64 in 0..150 {
+            let position = seed * 10000 + step * 16
+            let random = std.hash.mix64(position)
+            let id = random % 25
+            if docs.contains(id) {
+                assert index.remove(id)
+                let _ = docs.remove(id)
+            } else {
+                let terms = sample(position + 1, (random >> 8) % 10)
+                assert index.insert(id, terms)
+                docs.insert(id, move terms)
+            }
+            assert index.len() == docs.len()
+            let query = sample(position + 11, 3)
+            let k = (random >> 16) % 20
+            let actual = index.search(query, k)
+            let expected = scan(docs, query)
+            assert actual.len() == std.num.min(k, expected.len())
+            for i: u64 in 0..actual.len() {
+                assert actual[i].id == expected[i].id
+                assert (actual[i].score - expected[i].score).abs() < 1e-12
+            }
+        }
+    }
+}
