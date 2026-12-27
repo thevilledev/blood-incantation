@@ -61,3 +61,16 @@ test "MCP cache promotes hits and invalidates changed metadata" {
     assert !reuse(mut cache, "a", stat)
     assert cache.is_empty()
 }
+
+test "MCP JSON Schema integers are exact across decimal and exponent forms" {
+    let .Some(path) = request("path", r#"{"file":"a","id":7.0}"#) else { assert false; return }
+    assert path.id == 7
+    let .Some(top) = request("top", r#"{"file":"a","limit":2e1}"#) else { assert false; return }
+    assert top.limit == 20
+    assert integer(std.json.Value.parse("0.00120E+4")?) == .Some(12)
+    assert integer(std.json.Value.parse("184467440737095516150e-1")?) == .Some(std.u64.MAX)
+    assert integer(std.json.Value.parse("-0.0")?) == .Some(0)
+    for num in ["-1", "9007199254740992.1", "1e9223372036854775807", "2e19", "1e-2"] {
+        assert integer(std.json.Value.parse(num)?).is_none()
+    }
+}

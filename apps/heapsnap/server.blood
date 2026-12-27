@@ -6,12 +6,12 @@ priv fn schema(properties: str, required: str) -> mcp.Schema fails { mcp.Error }
 
 priv fn catalog() -> mcp.Catalog fails { mcp.Error } {
     let file = r#""file":{"type":"string","description":"Absolute snapshot path"}"#
-    let limit = r#""limit":{"type":"integer","minimum":1,"default":20}"#
+    let limit = r#""limit":{"type":"integer","minimum":1,"maximum":18446744073709551615,"default":20}"#
     let pair = r#""before":{"type":"string"},"after":{"type":"string"}"#
     mcp.Catalog.new(tools: [
         mcp.Tool.new("summary", "Count nodes and root retained bytes.", schema(file, "\"file\"")?),
         mcp.Tool.new("top", "Rank reachable nodes by retained bytes.", schema("$file,$limit", "\"file\"")?),
-        mcp.Tool.new("path", "Trace a shortest retaining path to a V8 object ID.", schema("$file,\"id\":{\"type\":\"integer\",\"minimum\":0}", "\"file\",\"id\"")?),
+        mcp.Tool.new("path", "Trace a shortest retaining path to a V8 object ID.", schema("$file,\"id\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":18446744073709551615}", "\"file\",\"id\"")?),
         mcp.Tool.new("diff", "Compare absolute snapshot paths from one process. Rank growth and trace the leading group. Each step follows an edge to its target. An edge from Context can name the variable holding a collection.", schema("$pair,$limit", "\"before\",\"after\"")?),
     ])?
 }
@@ -19,6 +19,31 @@ priv fn catalog() -> mcp.Catalog fails { mcp.Error } {
 priv fn argument(args: std.json.Value, key: str) -> Option<str> {
     let .Some(value) = args.get_view(key) else { return .None }
     value.as_str()
+}
+
+// JSON Schema integers include 7.0 and 2e1. Shift the decimal point
+// exactly so rounding cannot turn a fraction into a different object ID.
+priv fn integer(input: std.json.Value) -> Option<u64> {
+    if input.as_u64() is .Some(n) { return .Some(n) }
+    let .Number { value } = input else { return .None }
+    decimal_integer(value.text)
+}
+
+priv fn decimal_integer(t: str) -> Option<u64> {
+    let end = t.find("e") ?? (t.find("E") ?? t.len())
+    let point = t.find(".") ?? end
+    let mantissa = t[..end].clone()
+    let digits = mantissa.replace(".", "").replace("-", "")
+    let last = digits.len()
+    while last > 0 && digits.byte(last - 1) == '0' { last -= 1 }
+    if last == 0 { return .Some(0) }
+    if t.starts_with("-") { return .None }
+    let exponent: i64 = if end == t.len() { 0 } else { std.num.parse_i64(t[end + 1..]) ?? { return .None } }
+    let position = exponent.checked_add(point.to_i64()) ?? { return .None }
+    if position < last.to_i64() || position - last.to_i64() > 19 { return .None }
+    let n = std.num.parse_u64(digits[..last]) ?? { return .None }
+    for _ in last..position.to_u64() { n = n.checked_mul(10) ?? { return .None } }
+    .Some(n)
 }
 
 priv fn request(name: str, raw: str) -> Option<Options> {
@@ -33,13 +58,13 @@ priv fn request(name: str, raw: str) -> Option<Options> {
         count += 1
     } else if name == "path" {
         let .Some(value) = args.get_view("id") else { return .None }
-        let .Some(id) = value.as_u64() else { return .None }
+        let .Some(id) = integer(value) else { return .None }
         opt.id = id
         count += 1
     } else if name != "summary" && name != "top" { return .None }
     if args.get_view("limit") is .Some(value) {
         if name != "diff" && name != "top" { return .None }
-        let .Some(limit) = value.as_u64() else { return .None }
+        let .Some(limit) = integer(value) else { return .None }
         if limit == 0 { return .None }
         opt.limit = limit
         count += 1
