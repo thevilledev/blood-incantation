@@ -1,0 +1,5 @@
+Package {
+    name: "incantation.distance"
+    src: "."
+    caps: []
+}

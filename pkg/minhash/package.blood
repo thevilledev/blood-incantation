@@ -1,0 +1,5 @@
+Package {
+    name: "incantation.minhash"
+    src: "."
+    caps: []
+}

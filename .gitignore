@@ -5,3 +5,4 @@ target/
 *.so
 *.a
 .DS_Store
+/bench

@@ -1,0 +1,225 @@
+namespace incantation.hnsw
+
+/// Squared Euclidean distance, accumulated in f64 for finite f32 inputs.
+@derive(Copy)
+pub struct Neighbor { pub id: u64, pub distance: f64 }
+
+priv struct Point {
+    priv vector: Vec<f32>
+    priv layers: Vec<Vec<u64>>
+}
+
+pub struct Index {
+    priv dim: u64
+    priv degree: u64
+    priv build_width: u64
+    priv seed: u64
+    priv entry: u64
+    priv points: Vec<Point>
+}
+
+pub fn Index.new(dim: u64, degree: u64, build_width: u64, seed: u64) -> Option<Index> {
+    if dim == 0 || degree < 2 || build_width < degree { return .None }
+    .Some(Index { dim, degree, build_width, seed, entry: 0, points: [] })
+}
+
+priv fn valid(index: Index, vector: Vec<f32>) -> bool {
+    if vector.len() != index.dim { return false }
+    for x in vector {
+        if !x.is_finite() { return false }
+    }
+    true
+}
+
+priv fn squared(a: Vec<f32>, b: Vec<f32>) -> f64 {
+    let total: f64 = 0.0
+    for i: u64 in 0..a.len() {
+        let delta = a[i].to_f64() - b[i].to_f64()
+        total += delta * delta
+    }
+    total
+}
+
+// Nonnegative finite distances have the same order as their unsigned bit patterns.
+@derive(Copy, Eq, Ord)
+priv struct Key { priv bits: u64, priv id: u64 }
+
+priv fn key(index: Index, query: Vec<f32>, id: u64) -> Key {
+    Key { bits: squared(index.points[id].vector, query).to_bits(), id }
+}
+
+priv fn drain(mut heap: std.BinaryHeap<Key>, k: u64) -> Vec<Neighbor> {
+    while heap.len() > k { let _ = heap.pop() }
+    let result: Vec<Neighbor> = Vec.with_capacity(heap.len())
+    while heap.pop() is .Some(item) {
+        result.push(Neighbor { id: item.id, distance: std.f64.from_bits(item.bits) })
+    }
+    result.reverse()
+    result
+}
+
+/// Exact top-k reference search over the same stored vectors.
+pub fn Index.exact(index: Index, query: Vec<f32>, k: u64) -> Option<Vec<Neighbor>> {
+    if !valid(index, query) { return .None }
+    let heap: std.BinaryHeap<Key> = std.BinaryHeap.new()
+    if k == 0 { return .Some([]) }
+    for id: u64 in 0..index.points.len() {
+        let candidate = key(index, query, id)
+        if heap.len() < k {
+            heap.push(candidate)
+        } else if candidate < (heap.peek_cloned() ?? candidate) {
+            let _ = heap.replace_top(candidate)
+        }
+    }
+    .Some(drain(mut heap, k))
+}
+
+priv fn descend(index: Index, query: Vec<f32>, stop: u64) -> u64 {
+    let best = key(index, query, index.entry)
+    let layer = index.points[index.entry].layers.len() - 1
+    while layer > stop {
+        loop {
+            let old = best.id
+            for id in index.points[old].layers[layer] {
+                let candidate = key(index, query, id)
+                if candidate < best { best = candidate }
+            }
+            if old == best.id { break }
+        }
+        layer -= 1
+    }
+    best.id
+}
+
+priv fn search_layer(index: Index, query: Vec<f32>, start: u64, layer: u64, width: u64, k: u64) -> Vec<Neighbor> {
+    let capacity: u64 = if layer == 0 { std.num.min(width, index.points.len()) } else { 0 }
+    let frontier: std.BinaryHeap<std.Reverse<Key>> = std.BinaryHeap.with_capacity(capacity)
+    let best: std.BinaryHeap<Key> = std.BinaryHeap.with_capacity(capacity)
+    // Use dense flags only when their initialization is bounded by the
+    // search budget. Sparse upper layers can span the entire ID range.
+    let dense = layer == 0 && index.points.len() <= width.saturating_mul(index.degree).saturating_mul(64)
+    let seen: Vec<bool> = if dense { Vec.filled(index.points.len(), false) } else { [] }
+    let sparse: Set<u64> = Set.new()
+    let first = key(index, query, start)
+    frontier.push(std.Reverse.new(first))
+    best.push(first)
+    if dense { seen[start] = true } else { let _ = sparse.insert(start) }
+    while frontier.pop() is .Some(current) {
+        if best.len() == width && current.value > (best.peek_cloned() ?? first) { break }
+        for id in index.points[current.value.id].layers[layer] {
+            if dense {
+                if seen[id] { continue }
+                seen[id] = true
+            } else if !sparse.insert(id) { continue }
+            let candidate = key(index, query, id)
+            if best.len() < width || candidate < (best.peek_cloned() ?? first) {
+                frontier.push(std.Reverse.new(candidate))
+                if best.len() < width {
+                    best.push(candidate)
+                } else {
+                    let _ = best.replace_top(candidate)
+                }
+            }
+        }
+    }
+    drain(mut best, k)
+}
+
+/// Increase width for higher recall. Width must be at least k.
+/// Widths covering the entire index yield exact results.
+pub fn Index.search(index: Index, query: Vec<f32>, k: u64, width: u64) -> Option<Vec<Neighbor>> {
+    if width < k { return .None }
+    if width >= index.points.len() { return index.exact(query, k) }
+    if !valid(index, query) { return .None }
+    if k == 0 { return .Some([]) }
+    let start = descend(index, query, 0)
+    .Some(search_layer(index, query, start, 0, width, k))
+}
+
+// HNSW heuristic: skip a candidate when a closer selected neighbor
+// already provides a shorter route to it. Candidates arrive nearest first.
+priv fn select_links(index: Index, candidates: Vec<Neighbor>, limit: u64) -> Vec<u64> {
+    let links: Vec<u64> = []
+    for candidate in candidates {
+        let covered = for id in links {
+            if squared(index.points[id].vector, index.points[candidate.id].vector) < candidate.distance {
+                break true
+            }
+        } else { false }
+        if !covered { links.push(candidate.id) }
+        if links.len() == limit { break }
+    }
+    links
+}
+
+// Retain both directions between consecutive IDs on layer zero. Even
+// duplicates and distant clusters can otherwise lose all incoming edges.
+priv fn protect(mut links: Vec<u64>, source: u64, id: u64, limit: u64) {
+    if links.contains(id) { return }
+    if links.len() < limit {
+        links.push(id)
+        return
+    }
+    // Replace the farthest unprotected neighbor. At most one of the
+    // two adjacent IDs is already present and the base limit is >= 4.
+    let last = limit - 1
+    if links[last] + 1 == source || links[last] == source + 1 {
+        links[last - 1] = id
+    } else {
+        links[last] = id
+    }
+}
+
+priv fn backlink(mut index: Index, source: u64, target: u64, layer: u64) {
+    let limit = if layer == 0 { index.degree.saturating_mul(2) } else { index.degree }
+    if index.points[source].layers[layer].len() < limit {
+        index.points[source].layers[layer].push(target)
+        return
+    }
+    let heap: std.BinaryHeap<Key> = std.BinaryHeap.with_capacity(limit + 1)
+    heap.push(key(index, index.points[source].vector, target))
+    for id in index.points[source].layers[layer] {
+        heap.push(key(index, index.points[source].vector, id))
+    }
+    let candidates = drain(mut heap, limit + 1)
+    let links = select_links(index, candidates, limit)
+    if layer == 0 {
+        if source > 0 { protect(mut links, source, source - 1, limit) }
+        protect(mut links, source, source + 1, limit)
+    }
+    index.points[source].layers[layer] = move links
+}
+
+/// Assign sequential IDs. Geometric level sampling is deterministic for a fixed seed.
+pub fn Index.insert(mut index: Index, vector: Vec<f32>) -> Option<u64> {
+    if !valid(index, vector) { return .None }
+    let id = index.points.len()
+    let sample = std.hash.mix64(index.seed.wrapping_add(id))
+    let layers: Vec<Vec<u64>> = [[]]
+    while sample != 0 && sample % index.degree == 0 {
+        layers.push([])
+        sample /= index.degree
+    }
+    let height = layers.len()
+    let old_height: u64 = if id == 0 { 0 } else { index.points[index.entry].layers.len() }
+    if id > 0 {
+        let start = descend(index, vector, height - 1)
+        let level = if height < old_height { height } else { old_height }
+        while level > 0 {
+            level -= 1
+            let nearest = search_layer(index, vector, start, level, index.build_width, index.build_width)
+            start = nearest[0].id
+            layers[level] = select_links(index, nearest, index.degree)
+            if level == 0 && !layers[0].contains(id - 1) { layers[0].push(id - 1) }
+        }
+    }
+    index.points.push(Point { vector: vector.clone(), layers: move layers })
+    for level: u64 in 0..height {
+        for i: u64 in 0..index.points[id].layers[level].len() {
+            let source = index.points[id].layers[level][i]
+            backlink(mut index, source, id, level)
+        }
+    }
+    if height > old_height { index.entry = id }
+    .Some(id)
+}

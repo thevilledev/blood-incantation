@@ -1,0 +1,181 @@
+namespace incantation.interval
+
+@derive(Copy)
+pub struct Interval { pub id: u64, pub start: i64, pub end: i64 }
+
+@derive(Copy)
+priv struct Node {
+    priv item: Interval
+    priv left: u64
+    priv right: u64
+    priv height: i64
+    priv max_end: i64
+}
+
+/// AVL tree ordered by (start, id). Slot zero is the empty subtree.
+pub struct Tree {
+    priv root: u64
+    priv nodes: Vec<Node>
+    priv free: Vec<u64>
+    priv starts: Map<u64, i64>
+}
+
+pub fn Tree.new() -> Tree {
+    let empty = Node {
+        item: Interval { id: 0, start: 0, end: 0 }, left: 0, right: 0,
+        height: 0, max_end: std.i64.MIN,
+    }
+    Tree { root: 0, nodes: [empty], free: [], starts: Map.new() }
+}
+
+priv fn refresh(mut nodes: Vec<Node>, i: u64) {
+    let left = nodes[nodes[i].left]
+    let right = nodes[nodes[i].right]
+    nodes[i].height = 1 + if left.height > right.height { left.height } else { right.height }
+    let high = if left.max_end > right.max_end { left.max_end } else { right.max_end }
+    nodes[i].max_end = if high > nodes[i].item.end { high } else { nodes[i].item.end }
+}
+
+priv fn rotate_left(mut nodes: Vec<Node>, i: u64) -> u64 {
+    let pivot = nodes[i].right
+    nodes[i].right = nodes[pivot].left
+    nodes[pivot].left = i
+    refresh(mut nodes, i)
+    refresh(mut nodes, pivot)
+    pivot
+}
+
+priv fn rotate_right(mut nodes: Vec<Node>, i: u64) -> u64 {
+    let pivot = nodes[i].left
+    nodes[i].left = nodes[pivot].right
+    nodes[pivot].right = i
+    refresh(mut nodes, i)
+    refresh(mut nodes, pivot)
+    pivot
+}
+
+priv fn balance(nodes: Vec<Node>, i: u64) -> i64 {
+    nodes[nodes[i].left].height - nodes[nodes[i].right].height
+}
+
+priv fn rebalance(mut nodes: Vec<Node>, i: u64) -> u64 {
+    refresh(mut nodes, i)
+    let diff = balance(nodes, i)
+    if diff > 1 {
+        let left = nodes[i].left
+        if balance(nodes, left) < 0 {
+            let child = rotate_left(mut nodes, left)
+            nodes[i].left = child
+        }
+        return rotate_right(mut nodes, i)
+    }
+    if diff < -1 {
+        let right = nodes[i].right
+        if balance(nodes, right) > 0 {
+            let child = rotate_right(mut nodes, right)
+            nodes[i].right = child
+        }
+        return rotate_left(mut nodes, i)
+    }
+    i
+}
+
+priv fn before(start: i64, id: u64, other: Interval) -> bool {
+    start < other.start || start == other.start && id < other.id
+}
+
+priv fn add(mut nodes: Vec<Node>, i: u64, child: u64) -> u64 {
+    if i == 0 { return child }
+    let item = nodes[child].item
+    if before(item.start, item.id, nodes[i].item) {
+        let left = nodes[i].left
+        let root = add(mut nodes, left, child)
+        nodes[i].left = root
+    } else {
+        let right = nodes[i].right
+        let root = add(mut nodes, right, child)
+        nodes[i].right = root
+    }
+    rebalance(mut nodes, i)
+}
+
+/// Empty ranges and duplicate IDs leave the index unchanged.
+pub fn Tree.insert(mut t: Tree, item: Interval) -> bool {
+    if item.start >= item.end || t.starts.contains(item.id) { return false }
+    let node = Node { item, left: 0, right: 0, height: 1, max_end: item.end }
+    let slot = t.free.pop() catch { std.NotFound {} => t.nodes.len() }
+    if slot == t.nodes.len() { t.nodes.push(node) } else { t.nodes[slot] = node }
+    t.starts.insert(item.id, item.start)
+    t.root = add(mut t.nodes, t.root, slot)
+    true
+}
+
+priv fn erase(mut t: Tree, i: u64, start: i64, id: u64) -> u64 {
+    let node = t.nodes[i]
+    if node.item.id == id {
+        if node.left == 0 || node.right == 0 {
+            t.free.push(i)
+            return if node.left == 0 { node.right } else { node.left }
+        }
+        let next = node.right
+        while t.nodes[next].left != 0 { next = t.nodes[next].left }
+        let item = t.nodes[next].item
+        t.nodes[i].item = item
+        let root = erase(mut t, node.right, item.start, item.id)
+        t.nodes[i].right = root
+    } else if before(start, id, node.item) {
+        let root = erase(mut t, node.left, start, id)
+        t.nodes[i].left = root
+    } else {
+        let root = erase(mut t, node.right, start, id)
+        t.nodes[i].right = root
+    }
+    rebalance(mut t.nodes, i)
+}
+
+pub fn Tree.remove(mut t: Tree, id: u64) -> bool {
+    let .Some(start) = t.starts.remove(id) else { return false }
+    let root = t.root
+    let updated = erase(mut t, root, start, id)
+    t.root = updated
+    true
+}
+
+priv fn scan(nodes: Vec<Node>, i: u64, lo: i64, hi: i64, visit: (Interval) -> bool) -> bool {
+    let node = nodes[i]
+    if nodes[node.left].max_end > lo && !scan(nodes, node.left, lo, hi, visit) {
+        return false
+    }
+    if node.item.start >= hi { return true }
+    if node.item.end > lo && !visit(node.item) { return false }
+    if nodes[node.right].max_end <= lo { return true }
+    scan(nodes, node.right, lo, hi, visit)
+}
+
+/// Visit overlaps with [lo, hi) in (start, id) order without building a result vector.
+/// Returns false as soon as the visitor returns false, otherwise true.
+pub fn Tree.visit_overlap(t: Tree, lo: i64, hi: i64, visit: (Interval) -> bool) -> bool {
+    if lo >= hi || t.nodes[t.root].max_end <= lo { return true }
+    scan(t.nodes, t.root, lo, hi, visit)
+}
+
+/// Like visit_overlap for intervals containing point (start <= point < end).
+pub fn Tree.visit_at(t: Tree, point: i64, visit: (Interval) -> bool) -> bool {
+    if point == std.i64.MAX { return true }
+    t.visit_overlap(point, point + 1, visit)
+}
+
+/// Collect overlaps with [lo, hi) in (start, id) order.
+pub fn Tree.overlap(t: Tree, lo: i64, hi: i64) -> Vec<Interval> {
+    let out: Vec<Interval> = []
+    let _ = t.visit_overlap(lo, hi) { item =>
+        out.push(item)
+        true
+    }
+    out
+}
+
+pub fn Tree.at(t: Tree, point: i64) -> Vec<Interval> {
+    if point == std.i64.MAX { return [] }
+    t.overlap(point, point + 1)
+}

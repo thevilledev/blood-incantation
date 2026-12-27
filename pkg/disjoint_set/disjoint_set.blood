@@ -1,0 +1,99 @@
+namespace incantation.disjoint_set
+
+pub struct Sets {
+    priv parent: Vec<u64>
+    priv size: Vec<u64>
+    priv components: u64
+}
+
+pub fn Sets.new(n: u64) -> Sets {
+    let parent: Vec<u64> = Vec.with_capacity(n)
+    for i: u64 in 0..n { parent.push(i) }
+    Sets { parent: move parent, size: Vec.filled(n, 1), components: n }
+}
+
+pub fn Sets.count(s: Sets) -> u64 { s.components }
+
+pub fn Sets.find(mut s: Sets, vertex: u64) -> u64 fails { std.NotFound } {
+    if vertex >= s.parent.len() { fail std.NotFound {} }
+    s.root(vertex)
+}
+
+/// Halve paths, skipping writes for direct children of the root.
+priv fn Sets.root(mut s: Sets, vertex: u64) -> u64 {
+    let v = vertex
+    let parent = s.parent[v]
+    while parent != v {
+        let grandparent = s.parent[parent]
+        if grandparent == parent { return parent }
+        s.parent[v] = grandparent
+        v = grandparent
+        parent = s.parent[v]
+    }
+    v
+}
+
+pub fn Sets.union(mut s: Sets, a: u64, b: u64) -> bool fails { std.NotFound } {
+    if a >= s.parent.len() || b >= s.parent.len() { fail std.NotFound {} }
+    s.join(a, b)
+}
+
+priv fn Sets.join(mut s: Sets, a: u64, b: u64) -> bool {
+    if a == b { return false }
+    let x = s.root(a)
+    let y = s.root(b)
+    if x == y { return false }
+    let big = if s.size[x] >= s.size[y] { x } else { y }
+    let small = if big == x { y } else { x }
+    s.parent[small] = big
+    s.size[big] += s.size[small]
+    s.components -= 1
+    true
+}
+
+@derive(Copy)
+pub struct Edge { pub a: u64, pub b: u64, pub weight: i64 }
+
+/// Minimum spanning forest of the undirected multigraph on 0..n.
+pub fn kruskal(n: u64, edges: Vec<Edge>) -> Vec<Edge> fails { std.NotFound } {
+    if validate_sorted(n, edges)? { return forest_from_sorted(n, edges) }
+    let sorted = edges.clone()
+    sort_and_build(n, move sorted)
+}
+
+/// Consume the edge buffer so unsorted inputs can be sorted in place.
+pub fn kruskal_owned(n: u64, move edges: Vec<Edge>) -> Vec<Edge> fails { std.NotFound } {
+    if validate_sorted(n, edges)? { return forest_from_sorted(n, edges) }
+    sort_and_build(n, move edges)
+}
+
+/// Check even the edges that will be skipped once the tree is complete.
+priv fn validate_sorted(n: u64, edges: Vec<Edge>) -> bool fails { std.NotFound } {
+    let sorted = true
+    let previous = std.i64.MIN
+    for edge in edges {
+        if edge.a >= n || edge.b >= n { fail std.NotFound {} }
+        if edge.weight < previous { sorted = false }
+        previous = edge.weight
+    }
+    sorted
+}
+
+priv fn sort_and_build(n: u64, move edges: Vec<Edge>) -> Vec<Edge> {
+    edges.sort_by { a, b => a.weight.cmp(b.weight) }
+    forest_from_sorted(n, edges)
+}
+
+priv fn forest_from_sorted(n: u64, edges: Vec<Edge>) -> Vec<Edge> {
+    if n < 2 || edges.is_empty() { return [] }
+    let sets = Sets.new(n)
+    let capacity = if edges.len() < n { edges.len() } else { n - 1 }
+    let forest: Vec<Edge> = Vec.with_capacity(capacity)
+    for edge in edges {
+        if sets.join(edge.a, edge.b) {
+            forest.push(edge)
+            if sets.count() == 1 { break }
+        }
+    }
+    forest
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "incantation.interval"
+    src: "."
+    caps: []
+}

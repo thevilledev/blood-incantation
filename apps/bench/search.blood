@@ -1,0 +1,138 @@
+namespace bench
+
+priv fn matching(count: u64) needs { std.sys.Stdio } fails { std.sys.IoError, std.Overflow } {
+    let strings: Vec<str> = []
+    let patterns: Vec<Vec<u8>> = []
+    for i: u64 in 0..count {
+        let word = "key$i;"
+        let bytes: [u8] = word
+        patterns.push(bytes.to_vec())
+        strings.push(move word)
+    }
+    let start = std.perf.now_ns()
+    let .Some(m) = incantation.aho_corasick.Matcher.compile(patterns) else { fail std.Overflow {} }
+    let build = std.perf.now_ns() - start
+    let .Some(reference) = regex.aho_build(strings) else { fail std.Overflow {} }
+    let sparse = std.text.repeat("abcdefgh", 131072)
+    let dense = std.text.repeat("key0;xyz", 131072)
+    let hits: u64 = 0
+    let scan = std.perf.now_ns()
+    m.feed(sparse) { _ => hits += 1 }?
+    let sparse_ns = std.perf.now_ns() - scan
+    let baseline = std.perf.now_ns()
+    let found = reference.find_bytes_at(sparse, 0)
+    let regex_ns = std.perf.now_ns() - baseline
+    assert hits == 0 && found is .None
+    m.reset()
+    let full = std.perf.now_ns()
+    m.feed(dense) { _ => hits += 1 }?
+    let dense_ns = std.perf.now_ns() - full
+    assert hits == 131072
+    let peak = std.perf.peak_rss_bytes() ?? 0
+    report("Aho peak_rss=$peak patterns=$count build_ns=$build miss_ns=$sparse_ns regex_miss_ns=$regex_ns dense_ns=$dense_ns hits=$hits")?
+}
+
+priv fn suffix() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text: Vec<u8> = []
+    for i: u64 in 0..131072 { text.push((std.hash.mix64(i) % 64).to_u8()) }
+    let start = std.perf.now_ns()
+    let index = incantation.suffixarray.Index.new(text.view_of())
+    let build = std.perf.now_ns() - start
+    let indexed: u64 = 0
+    let scanned: u64 = 0
+    let before = std.perf.now_ns()
+    for i: u64 in 0..1000 {
+        let needle = text.view_of()[i..i + 8]
+        indexed += index.lookup(needle).len()
+    }
+    let lookup = std.perf.now_ns() - before
+    let scan = std.perf.now_ns()
+    for i: u64 in 0..1000 {
+        let needle = text.view_of()[i..i + 8]
+        let pos: u64 = 0
+        while pos < text.len() {
+            let found = std.bytes.find(text.view_of(), pos, text.len(), needle)
+            if found == text.len() { break }
+            scanned += 1
+            pos = found + 1
+        }
+    }
+    let direct = std.perf.now_ns() - scan
+    assert scanned == indexed
+    report("Suffix bytes=${text.len()} build_ns=$build queries=1000 lookup_ns=$lookup scan_ns=$direct hits=$indexed")?
+}
+
+priv fn vector(i: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for j: u64 in 0..16 { out.push((std.hash.mix64(i * 16 + j) % 10000).to_f32() / 10000.0) }
+    out
+}
+
+priv fn vectors() needs { std.sys.Stdio } fails { std.sys.IoError, std.Overflow } {
+    let initial = std.perf.rss_bytes()
+    let .Some(index) = incantation.hnsw.Index.new(16, 12, 64, 123) else { fail std.Overflow {} }
+    let start = std.perf.now_ns()
+    for i: u64 in 0..5000 {
+        let added = index.insert(vector(i))
+        assert added is .Some(_)
+    }
+    let build = std.perf.now_ns() - start
+    if initial is .Some(before) && std.perf.rss_bytes() is .Some(after) && after > before {
+        report("HNSW process RSS delta per vector=${(after - before) / 5000} bytes")?
+    }
+    let widths: Vec<u64> = [16, 64, 128]
+    for width in widths {
+        let times: Vec<u64> = []
+        let flat: Vec<u64> = []
+        let hits: u64 = 0
+        for i: u64 in 5000..5100 {
+            let query = vector(i)
+            let before = std.perf.now_ns()
+            let .Some(nearest) = index.search(query, 10, width) else { fail std.Overflow {} }
+            times.push(std.perf.now_ns() - before)
+            let scan = std.perf.now_ns()
+            let .Some(exact) = index.exact(query, 10) else { fail std.Overflow {} }
+            flat.push(std.perf.now_ns() - scan)
+            for a in nearest {
+                for b in exact {
+                    if a.id == b.id { hits += 1; break }
+                }
+            }
+        }
+        times.sort()
+        flat.sort()
+        report("HNSW n=5000 build_ns=$build width=$width recall@10=${hits.to_f64() / 1000.0} p95_ns=${times[94]} flat_p95_ns=${flat[94]}")?
+    }
+}
+
+/// Each document shares 0..100 tokens with the query. All other tokens are unique.
+/// Count exact Jaccard >= 0.7 as positive, before any candidate verification.
+priv fn sketches() needs { std.sys.Stdio } fails { std.sys.IoError, std.Overflow } {
+    let .Some(query) = incantation.minhash.Signature.new(128, 31) else { fail std.Overflow {} }
+    let .Some(index) = incantation.minhash.Lsh.new(128, 8, 31) else { fail std.Overflow {} }
+    for i: u64 in 0..100 { query.add(i) }
+    let positives: u64 = 0
+    let error: f64 = 0.0
+    let start = std.perf.now_ns()
+    for id: u64 in 0..1010 {
+        let .Some(s) = incantation.minhash.Signature.new(128, 31) else { fail std.Overflow {} }
+        let common = id % 101
+        for i: u64 in 0..100 {
+            s.add(if i < common { i } else { 100 + id * 100 + i })
+        }
+        let exact = common.to_f64() / (200 - common).to_f64()
+        if exact >= 0.7 { positives += 1 }
+        let .Some(estimate) = s.similarity(query) else { fail std.Overflow {} }
+        error += (exact - estimate).abs()
+        let inserted = index.insert(id, s)
+        assert inserted
+    }
+    let build = std.perf.now_ns() - start
+    let .Some(ids) = index.candidates(query) else { fail std.Overflow {} }
+    let hits: u64 = 0
+    for id in ids {
+        let common = id % 101
+        if common.to_f64() / (200 - common).to_f64() >= 0.7 { hits += 1 }
+    }
+    report("MinHash n=1010 build_ns=$build MAE=${error / 1010.0} recall=$hits/$positives false_positives=${ids.len() - hits}/${1010 - positives}")?
+}

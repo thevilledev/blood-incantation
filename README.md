@@ -1,0 +1,41 @@
+# blood-incantation
+
+Search, indexing and graph algorithms in [Blood](https://github.com/anomalyco/blood) 0.0.25.
+Each library is a separate pure Blood package with `caps: []`.
+
+| Package | Use it for |
+| --- | --- |
+| [aho_corasick](pkg/aho_corasick) | Find every matching pattern ID across byte chunks |
+| [distance](pkg/distance) | Unicode Levenshtein with a cutoff and Jaro–Winkler similarity |
+| [interval](pkg/interval) | Insert, delete and query half-open intervals |
+| [suffixarray](pkg/suffixarray) | Search a fixed byte corpus and compare suffix prefixes |
+| [disjoint_set](pkg/disjoint_set) | Union–find and Kruskal minimum spanning forests |
+| [graph](pkg/graph) | PageRank, betweenness, all-pairs distances, minimum spanning forests and max flow |
+| [minhash](pkg/minhash) | Estimate Jaccard similarity and retrieve near-duplicate candidates |
+| [hnsw](pkg/hnsw) | Exact and approximate nearest neighbours for dense vectors |
+
+## Install one package
+
+From your project's package directory, specify both the subdirectory and the declared package name.
+
+```sh
+blood pkg add https://github.com/thevilledev/blood-incantation.git \
+  --branch main --path pkg/aho_corasick --name incantation.aho_corasick
+```
+
+Commit the resulting `package.lock` to pin the revision. This example finds both
+`she` and `he` across a chunk boundary.
+
+```blood
+test "streaming matches" {
+    let patterns: Vec<Vec<u8>> = [['h', 'e'], ['s', 'h', 'e']]
+    let .Some(m) = incantation.aho_corasick.Matcher.compile(patterns) else { assert false; return }
+    let hits: Vec<incantation.aho_corasick.Hit> = []
+    m.feed("us") { hit => hits.push(hit) }?
+    m.feed("he") { hit => hits.push(hit) }?
+    assert hits.len() == 2
+    assert hits[0].id == 1 && hits[0].start == 1 && hits[0].end == 4
+}
+```
+
+[Graph guide](docs/graph.md) · [Benchmarks](docs/benchmarks.md) · [Contributing](CONTRIBUTING.md) · [Apache-2.0](LICENSE)

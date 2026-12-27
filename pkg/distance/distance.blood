@@ -1,0 +1,129 @@
+namespace incantation.distance
+
+priv fn scalars(s: str, size: u64) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(size)
+    let i: u64 = 0
+    while i < s.len() {
+        let decoded = std.text.decode_char(s, i)
+        let scalar: u32 = decoded.c
+        out.push(scalar)
+        i += decoded.len
+    }
+    out
+}
+
+/// Unit edit costs on Unicode scalars, without normalization.
+pub fn levenshtein(a: str, b: str) -> u64 {
+    within(a, b, std.u64.MAX) ?? std.u64.MAX
+}
+
+/// Banded dynamic programming. No path within the cutoff can leave the band.
+pub fn within(a: str, b: str, cutoff: u64) -> Option<u64> {
+    if a == b { return .Some(0) }
+    if cutoff == 0 { return .None }
+    let n = std.text.char_count(a)
+    let m = std.text.char_count(b)
+    if n > m && n - m > cutoff || m > n && m - n > cutoff { return .None }
+    if n >= m { edit_rows(a, b, n, m, cutoff) } else { edit_rows(b, a, m, n, cutoff) }
+}
+
+// The shorter string supplies the columns. Equal ends cost no edits.
+priv fn edit_rows(a: str, b: str, n: u64, m: u64, cutoff: u64) -> Option<u64> {
+    let gap = n - m
+    if m == 0 { return .Some(gap) }
+    let x = scalars(a, n)
+    let y = scalars(b, m)
+    let start: u64 = 0
+    while start < m && x[start] == y[start] { start += 1 }
+    let end = m
+    while end > start && x[end - 1 + gap] == y[end - 1] { end -= 1 }
+    let cols = end - start
+    if cols == 0 { return .Some(gap) }
+    let rows = cols + gap
+    let cap = if cutoff < rows { cutoff } else { rows }
+
+    // After paying for the length gap, every extra insertion needs a
+    // compensating deletion. Only -extra <= i-j <= gap+extra can finish.
+    let extra = (cap - gap) / 2
+    let lower = gap + extra
+    let row: Vec<u64> = Vec.filled(cols + 1, cap + 1)
+    for j: u64 in 0..=extra { row[j] = j }
+    for i: u64 in 1..=rows {
+        let lo = if i > lower { i - lower } else { 1 }
+        let hi = if i + extra < cols { i + extra } else { cols }
+        let diagonal = row[lo - 1]
+        let left = if i <= lower { i } else { cap + 1 }
+        row[lo - 1] = left
+        let best = left
+        let c = x[start + i - 1]
+        for j: u64 in lo..=hi {
+            let above = row[j]
+            let value = diagonal
+            if c != y[start + j - 1] {
+                if above < value { value = above }
+                if left < value { value = left }
+                value += 1
+            }
+            diagonal = above
+            row[j] = value
+            left = value
+            if value < best { best = value }
+        }
+        if best > cap { return .None }
+    }
+    if row[cols] <= cap { .Some(row[cols]) } else { .None }
+}
+
+/// Jaro similarity with the standard four-scalar Winkler prefix bonus above 0.7.
+pub fn jaro_winkler(a: str, b: str) -> f64 {
+    if a == b { return 1.0 }
+    if a.len() == 0 || b.len() == 0 { return 0.0 }
+    let n = std.text.char_count(a)
+    let y = scalars(b, std.text.char_count(b))
+    let longest = if n > y.len() { n } else { y.len() }
+    let radius = if longest >= 2 { longest / 2 - 1 } else { 0 }
+
+    // Link occurrences of each scalar in ascending order. As the window
+    // advances, consumed and expired positions can be discarded permanently.
+    let heads: Map<u32, u64> = Map.new()
+    let next: Vec<u64> = Vec.filled(y.len(), y.len())
+    for offset: u64 in 0..y.len() {
+        let j = y.len() - 1 - offset
+        next[j] = heads.lookup(y[j]) ?? y.len()
+        heads.insert(y[j], j)
+    }
+    let used: Vec<bool> = Vec.filled(y.len(), false)
+    let matched: Vec<u32> = []
+    let prefix: u64 = 0
+    let at: u64 = 0
+    for i: u64 in 0..n {
+        let decoded = std.text.decode_char(a, at)
+        at += decoded.len
+        let c: u32 = decoded.c
+        if i == prefix && i < 4 && i < y.len() && c == y[i] { prefix += 1 }
+        let lo = if i > radius { i - radius } else { 0 }
+        let j = heads.lookup(c) ?? y.len()
+        if j == y.len() { continue }
+        while j < lo && j < y.len() { j = next[j] }
+        if j < y.len() && j <= i + radius {
+            matched.push(c)
+            used[j] = true
+            j = next[j]
+        }
+        heads.insert(c, j)
+    }
+    if matched.len() == 0 { return 0.0 }
+    let pos: u64 = 0
+    let different: u64 = 0
+    for j: u64 in 0..y.len() {
+        if !used[j] { continue }
+        if matched[pos] != y[j] { different += 1 }
+        pos += 1
+    }
+    let count = matched.len().to_f64()
+    let score = (count / n.to_f64() + count / y.len().to_f64() + 1.0 - (different / 2).to_f64() / count) / 3.0
+    // Rounding the three terms can move an exact 0.7 across the bonus threshold.
+    if (score - 0.7).abs() <= 4.0e-16 { return 0.7 }
+    if score < 0.7 { return score }
+    score + 0.1 * prefix.to_f64() * (1.0 - score)
+}
