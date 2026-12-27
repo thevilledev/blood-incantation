@@ -86,6 +86,8 @@ test "trigram ranks agree with naive window counts" {
 
 test "width variants distinguish kana, Latin and Hangul" {
     assert expect_code("ｶﾀｶﾅ", "jpn") == 1.0
+    assert expect_code("漢漢漢漢漢ｶﾞ", "jpn") == 0.5
+    assert detect("ﾞﾟ").is_none()
     assert expect_code("Ｔｈｅ　ｑｕｉｃｋ　ｂｒｏｗｎ　ｆｏｘ", "eng") == expect_code("The quick brown fox", "eng")
     assert expect_code("ﾡﾢ", "kor") == 1.0
 }

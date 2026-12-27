@@ -91,7 +91,7 @@ priv fn script_of(c: u64) -> u64 {
     if c >= 0xA960 && c <= 0xA97F { return HANGUL }
     if c >= 0xD7B0 && c <= 0xD7FF { return HANGUL }
     if c >= 0xFFA0 && c <= 0xFFDC { return HANGUL }
-    if c >= 0xFF66 && c <= 0xFF9F { return KATAKANA }
+    if c >= 0xFF66 && c <= 0xFF9D { return KATAKANA }
     if c >= 0x3040 && c <= 0x309F { return HIRAGANA }
     if c >= 0x30A0 && c <= 0x30FF { return KATAKANA }
     if c >= 0x0370 && c <= 0x03FF { return GREEK }
