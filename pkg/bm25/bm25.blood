@@ -1,0 +1,130 @@
+namespace incantation.bm25
+
+@derive(Copy)
+pub struct Hit { pub id: u64, pub score: f64 }
+
+@derive(Copy)
+priv struct Posting { priv id: u64, priv tf: u64, priv length: u64 }
+
+priv struct Document { priv terms: Vec<str>, priv length: u64 }
+
+/// Supply pre-tokenized terms and trusted IDs and keys (Map is not HashDoS-safe).
+pub struct Index {
+    priv k1: f64
+    priv b: f64
+    priv total: u64
+    priv docs: Map<u64, Document>
+    priv lists: Map<str, Map<u64, Posting>>
+}
+
+/// Start with k1 = 1.2 and b = 0.75. Accept k1 >= 0 and b in [0, 1].
+pub fn Index.new(k1: f64, b: f64) -> Option<Index> {
+    if !k1.is_finite() || k1 < 0.0 || !b.is_finite() || b < 0.0 || b > 1.0 { return .None }
+    .Some(Index { k1, b, total: 0, docs: Map.new(), lists: Map.new() })
+}
+
+pub fn Index.len(index: Index) -> u64 { index.docs.len() }
+
+/// Reject duplicate IDs or overflow of the corpus token count.
+pub fn Index.insert(mut index: Index, id: u64, terms: [str]) -> bool {
+    if index.docs.contains(id) { return false }
+    let length = terms.len()
+    let total = index.total.checked_add(length) catch { std.Overflow {} => { return false } }
+    let unique: Vec<str> = []
+    for term in terms {
+        let first = Posting { id, tf: 1, length }
+        let repeated = false
+        let found = index.lists.modify(term) { mut list =>
+            repeated = list.modify(id) { mut posting => posting.tf += 1 }
+            if !repeated { list.insert(id, first) }
+        }
+        if !found {
+            let list: Map<u64, Posting> = Map.new()
+            list.insert(id, first)
+            index.lists.insert(term.clone(), move list)
+        }
+        if !repeated { unique.push(term.clone()) }
+    }
+    index.docs.insert(id, Document { terms: move unique, length })
+    index.total = total
+    true
+}
+
+pub fn Index.remove(mut index: Index, id: u64) -> bool {
+    let .Some(doc) = index.docs.remove(id) else { return false }
+    index.total -= doc.length
+    for term in doc.terms {
+        let empty = false
+        // Map removal packs the live postings immediately, including on ID reuse.
+        let _ = index.lists.modify(term) { mut list =>
+            let _ = list.remove(id)
+            empty = list.is_empty()
+        }
+        if empty { let _ = index.lists.remove(term) }
+    }
+    true
+}
+
+// Invert positive score bits so the worst hit (highest ID on ties) heads the max heap.
+@derive(Copy, Eq, Ord)
+priv struct Key { priv inverted: u64, priv id: u64 }
+
+priv fn top(scores: Map<u64, f64>, k: u64) -> Vec<Hit> {
+    let heap: std.BinaryHeap<Key> = std.BinaryHeap.new()
+    scores.for_each { id, score =>
+        let key = Key { inverted: ~score.to_bits(), id }
+        if heap.len() < k {
+            heap.push(key)
+        } else if key < (heap.peek_cloned() ?? key) {
+            let _ = heap.replace_top(key)
+        }
+    }
+    let result: Vec<Hit> = Vec.with_capacity(heap.len())
+    while heap.pop() is .Some(key) {
+        result.push(Hit { id: key.id, score: std.f64.from_bits(~key.inverted) })
+    }
+    result.reverse()
+    result
+}
+
+priv fn add(mut scores: Map<u64, f64>, id: u64, amount: f64) {
+    let found = scores.modify(id) { mut score => score += amount }
+    if !found { scores.insert(id, amount) }
+}
+
+/// Each occurrence in the query contributes separately. Ties favor smaller IDs.
+pub fn Index.search(index: Index, terms: [str], k: u64) -> Vec<Hit> {
+    if k == 0 || index.total == 0 { return [] }
+    let avg = index.total.to_f64() / index.len().to_f64()
+    let scores: Map<u64, f64> = Map.new()
+    for term in terms {
+        let .Some(list) = index.lists.get_view(term) else { continue }
+        let missing = index.len() - list.len()
+        let idf = (1.0 + (missing.to_f64() + 0.5) / (list.len().to_f64() + 0.5)).ln()
+        for posting in list.values_view() {
+            let tf = posting.tf.to_f64()
+            let norm = 1.0 - index.b + index.b * posting.length.to_f64() / avg
+            // Divide both sides by k1 before a large finite k1 can overflow.
+            let weight = if index.k1 > 1e100 {
+                tf * (1.0 + 1.0 / index.k1) / (tf / index.k1 + norm)
+            } else {
+                tf * (index.k1 + 1.0) / (tf + index.k1 * norm)
+            }
+            add(mut scores, posting.id, idf * weight)
+        }
+    }
+    top(scores, k)
+}
+
+/// Reciprocal rank fusion with one-based ranks (try 60). Invalid constants
+/// (negative or nonfinite) return no hits. Each listed occurrence contributes.
+pub fn fuse(rankings: [Vec<u64>], constant: f64, k: u64) -> Vec<Hit> {
+    if !constant.is_finite() || constant < 0.0 || k == 0 { return [] }
+    let scores: Map<u64, f64> = Map.new()
+    for ranking in rankings {
+        for i: u64 in 0..ranking.len() {
+            add(mut scores, ranking[i], 1.0 / (constant + (i + 1).to_f64()))
+        }
+    }
+    top(scores, k)
+}

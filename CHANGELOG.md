@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add an in-memory BM25 index with removal and reciprocal rank fusion.
 - Add byte-pair tokenization with tiktoken vocabulary loading and Cl100k and O200k text splitting.
 - Add Unicode indel and fuzzy ratios, ranked extraction and bit-parallel Levenshtein to distance.
 - Add systematic Reed–Solomon encoding, parity verification and missing shard recovery to erasure.
@@ -9,6 +10,7 @@
 - Add scalar XXH3-64/128 with streaming and MurmurHash3 x86-32 and x64-128.
 - Add immutable radix tree snapshots with ordered scans and prefix deletion.
 - Add dense LU and Cholesky solves, column-pivoted QR and full-rank least squares.
+- Add symmetric eigendecomposition, thin SVD and PCA to linalg.
 - Add streaming multi-pattern matching, string distances, interval trees and suffix arrays.
 - Add union–find, minimum spanning forests, PageRank, betweenness, all-pairs shortest paths and max flow.
 - Add MinHash with locality-sensitive hashing and HNSW with an exact search baseline.
