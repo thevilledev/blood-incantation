@@ -39,6 +39,7 @@
 - Add weighted choice, sampling without replacement, reservoirs and four probability distributions.
 - Add dictionary-based word segmentation with UTF-8 byte spans in `lexicon`.
 - Add bounded language detection for 70 languages using whatlang 0.18.0 script, alphabet and trigram scoring.
+- Add `natural` comparison and in-place sorting for names with arbitrary-length ASCII digit runs.
 - Add default Unicode 18 word and sentence segmentation with UAX #29 conformance checks.
 - Add SymSpell-style spelling suggestions with adjacent swaps and replaceable word counts.
 - Add corpus BLEU-4 and chrF2, ROUGE-N/L and token error rates in `textscore`.

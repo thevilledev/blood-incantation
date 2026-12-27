@@ -1,0 +1,59 @@
+namespace incantation.natural
+
+@derive(Copy)
+priv struct Run {
+    priv significant: u64
+    priv end: u64
+}
+
+priv fn digits(s: str, start: u64) -> Run {
+    let significant = start
+    while significant < s.len() && s.byte(significant) == 48 { significant += 1 }
+    let end = significant
+    while end < s.len() && std.text.is_ascii_digit(s.byte(end)) { end += 1 }
+    Run { significant, end }
+}
+
+/// Compare ASCII digit runs by unsigned magnitude and other text by code point.
+/// Only when all primary comparisons tie does the first difference in padding
+/// count, with fewer leading zeros first. No sign, decimal, case or locale rules.
+pub fn compare(a: str, b: str) -> Ordering {
+    let i: u64 = 0
+    let j: u64 = 0
+    let padding: Ordering = .Equal
+    while i < a.len() && j < b.len() {
+        let x = a.byte(i)
+        let y = b.byte(j)
+        // UTF-8 preserves scalar order and ASCII digits cannot occur inside
+        // multibyte encodings. No string slicing is needed.
+        if !std.text.is_ascii_digit(x) || !std.text.is_ascii_digit(y) {
+            if x != y { return x.cmp(y) }
+            i += 1
+            j += 1
+            continue
+        }
+        let left = digits(a, i)
+        let right = digits(b, j)
+        let n = left.end - left.significant
+        let m = right.end - right.significant
+        if n != m { return n.cmp(m) }
+        for k in 0..n {
+            let p = a.byte(left.significant + k)
+            let q = b.byte(right.significant + k)
+            if p != q { return p.cmp(q) }
+        }
+        if padding is .Equal {
+            padding = (left.significant - i).cmp(right.significant - j)
+        }
+        i = left.end
+        j = right.end
+    }
+    if i < a.len() { return .Greater }
+    if j < b.len() { return .Less }
+    padding
+}
+
+/// Sort in place using the same natural order as compare.
+pub fn sort(mut items: Vec<str>) {
+    items.sort_by { a, b => compare(a, b) }
+}

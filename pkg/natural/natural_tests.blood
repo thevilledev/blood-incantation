@@ -1,0 +1,92 @@
+namespace incantation.natural
+
+// natsort 8.4.0 natsorted with file2.txt before file02.txt in the input.
+test "natural filenames and versions" {
+    let items = "file10.txt v1.10 2 file2.txt a 10 file02.txt File3.txt file1.txt 1 v1.9".split(" ")
+    sort(mut items)
+    assert items == "1 2 10 File3.txt a file1.txt file2.txt file02.txt file10.txt v1.9 v1.10".split(" ")
+}
+
+test "padding only breaks ties after comparing all remaining text" {
+    let items: Vec<str> = []
+    sort(mut items)
+    assert items.is_empty()
+    assert compare("", "") is .Equal
+    assert compare("", "0") is .Less
+    assert compare("0", "00") is .Less
+    assert compare("file02", "file1") is .Greater
+    assert compare("02", "2a") is .Less
+    assert compare("02a", "2b") is .Less
+    assert compare("02a3", "2a10") is .Less
+    assert compare("2a003", "02a3") is .Less
+    assert compare("00a0", "0a00") is .Greater
+}
+
+test "unbounded runs and literal punctuation and Unicode" {
+    let long = "9".repeat(4096)
+    assert compare(long, "1$long") is .Less
+    assert compare("0$long", long) is .Greater
+    assert compare("${long}1", "${long}2") is .Less
+    assert compare("-2", "-10") is .Less
+    assert compare("é2", "é10") is .Less
+    assert compare("é", "ê") is .Less
+    assert compare("２", "１０") is .Greater
+    assert compare("/", "0") is .Less
+    assert compare("9", ":") is .Less
+}
+
+// Independent reference for strings up to 12 bytes over a,0,1,2.
+// Left-pad every number to 12 places, then compare the original widths.
+priv fn naive_key(s: str) -> str {
+    let key = ""
+    let widths = ""
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == 97 {
+            key.push("a")
+            i += 1
+        } else {
+            let start = i
+            while i < s.len() && s.byte(i) != 97 { i += 1 }
+            let width = i - start
+            key.push("0".repeat(12 - width))
+            key.push(s[start..i])
+            widths.push("x".repeat(width))
+            widths.push("!")
+        }
+    }
+    key.push("!")
+    key.push(widths)
+    key
+}
+
+test "random triples obey transitivity and match padded keys" {
+    let alphabet: Vec<str> = ["a", "0", "1", "2"]
+    let seed: u64 = 40
+    let samples: Vec<str> = ["0", "00", "01a", "1a", "1a0", "01a00", "1a00"]
+    for _ in 0..64 {
+        let s = ""
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+        for _ in 0..(seed % 13) {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+            s.push(alphabet[(seed >> 24) & 3])
+        }
+        samples.push(move s)
+    }
+    let keys: Vec<str> = []
+    for s in samples { keys.push(naive_key(s)) }
+    for i in 0..samples.len() {
+        for j in 0..samples.len() {
+            let order = compare(samples[i], samples[j])
+            assert order == keys[i].cmp(keys[j])
+            assert (order is .Equal) == (samples[i] == samples[j])
+            if order is .Less {
+                for c in samples {
+                    if compare(samples[j], c) is .Less {
+                        assert compare(samples[i], c) is .Less
+                    }
+                }
+            }
+        }
+    }
+}

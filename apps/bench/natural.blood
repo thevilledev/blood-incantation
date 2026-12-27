@@ -1,0 +1,21 @@
+namespace bench
+
+priv fn run_natural() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let count: u64 = 100000
+    let names: Vec<str> = Vec.with_capacity(count)
+    // Coprime stride visits every file number once.
+    for i in 0..count {
+        names.push("file${(i * 7919) % count}.txt")
+    }
+    let plain = names.clone()
+    let start = std.perf.now_ns()
+    incantation.natural.sort(mut names)
+    let middle = std.perf.now_ns()
+    plain.sort()
+    let end = std.perf.now_ns()
+    for i in 0..count {
+        assert names[i] == "file$i.txt"
+        if i > 0 { assert plain[i - 1] < plain[i] }
+    }
+    report("natural names=$count natural_ns=${middle - start} plain_ns=${end - middle}")?
+}
