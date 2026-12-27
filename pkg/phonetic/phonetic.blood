@@ -1,0 +1,222 @@
+namespace incantation.phonetic
+
+// Keep A-Z after uppercase. Only a few non-ASCII uppercase mappings
+// contain ASCII letters, including expansions such as sharp S and ligatures.
+priv fn letters(word: str) -> Vec<u8> {
+    let result: Vec<u8> = []
+    for scalar in word.chars() {
+        let c = scalar.to_u64()
+        if c >= 'a' && c <= 'z' {
+            result.push((c - 'a' + 'A').to_u8())
+        } else if c >= 'A' && c <= 'Z' {
+            result.push(c.to_u8())
+        } else if c >= 128 {
+            let expansion = match c {
+                0xdf => "SS", 0x131 => "I", 0x149 => "N", 0x17f => "S",
+                0x1f0 => "J", 0x1e96 => "H", 0x1e97 => "T", 0x1e98 => "W",
+                0x1e99 => "Y", 0x1e9a => "A", 0xfb00 => "FF", 0xfb01 => "FI",
+                0xfb02 => "FL", 0xfb03 => "FFI", 0xfb04 => "FFL",
+                0xfb05 | 0xfb06 => "ST",
+                _ => ""
+            }
+            for i in 0..expansion.len() { result.push(expansion.byte(i)) }
+        }
+    }
+    result
+}
+
+priv fn code(c: u8) -> u8 {
+    match c {
+        'B' | 'F' | 'P' | 'V' => '1',
+        'C' | 'G' | 'J' | 'K' | 'Q' | 'S' | 'X' | 'Z' => '2',
+        'D' | 'T' => '3',
+        'L' => '4',
+        'M' | 'N' => '5',
+        'R' => '6',
+        _ => 0
+    }
+}
+
+/// American Soundex for English names. Returns "" if no A-Z letters survive.
+pub fn soundex(word: str) -> str {
+    let name = letters(word)
+    if name.is_empty() { return "" }
+    let key = std.bytes.Bytes.with_capacity(4)
+    key.push_byte(name[0])
+    let previous = code(name[0])
+    for i in 1..name.len() {
+        let c = name[i]
+        if c == 'H' || c == 'W' { continue }
+        let digit = code(c)
+        if digit != 0 && digit != previous {
+            key.push_byte(digit)
+            if key.len() == 4 { break }
+        }
+        previous = digit
+    }
+    while key.len() < 4 { key.push_byte('0') }
+    key.to_str() ?? ""
+}
+
+priv fn vowel(c: u8) -> bool { c is 'A' | 'E' | 'I' | 'O' | 'U' }
+priv fn soft(c: u8) -> bool { c is 'E' | 'I' | 'Y' }
+
+priv fn silent_initial(first: u8, second: u8) -> bool {
+    match first {
+        'K' | 'G' | 'P' => second == 'N',
+        'W' => second == 'R',
+        'A' => second == 'E',
+        _ => false
+    }
+}
+
+/// Jellyfish 1.3.0 Metaphone for English names, with TH encoded as 0.
+pub fn metaphone(word: str) -> str {
+    let name = letters(word)
+    let start: u64 = if name.len() >= 2 && silent_initial(name[0], name[1]) { 1 } else { 0 }
+    let key = std.bytes.Bytes.new()
+    let i = start
+    while i < name.len() {
+        let c = name[i]
+        let previous: u8 = if i == start { 0 } else { name[i - 1] }
+        let next: u8 = if i + 1 < name.len() { name[i + 1] } else { 0 }
+        let third: u8 = if i + 2 < name.len() { name[i + 2] } else { 0 }
+        i += 1
+        if c == next && c != 'C' { continue }
+        let ia_or_io = next == 'I' && (third == 'A' || third == 'O')
+        match c {
+            'A' | 'E' | 'I' | 'O' | 'U' => if previous == 0 { key.push_byte(c) },
+            'B' => if previous != 'M' || next != 0 { key.push_byte(c) },
+            'C' if next == 'H' || (next == 'I' && third == 'A') => {
+                key.push_byte('X')
+                i += 1
+            },
+            'C' if soft(next) => {
+                key.push_byte('S')
+                i += 1
+            },
+            'C' | 'Q' => key.push_byte('K'),
+            'D' if next == 'G' && soft(third) => {
+                key.push_byte('J')
+                i += 2
+            },
+            'D' => key.push_byte('T'),
+            'G' if soft(next) => key.push_byte('J'),
+            'G' if (next == 'H' && !vowel(third)) || (next == 'N' && third == 0) => { i += 1 },
+            'G' => key.push_byte('K'),
+            'H' => if !vowel(previous) || vowel(next) { key.push_byte('H') },
+            'K' => if previous != 'C' { key.push_byte('K') },
+            'P' if next == 'H' => {
+                key.push_byte('F')
+                i += 1
+            },
+            'S' if next == 'H' || ia_or_io => {
+                key.push_byte('X')
+                i += if ia_or_io { 2 } else { 1 }
+            },
+            'T' if ia_or_io => key.push_byte('X'),
+            'T' if next == 'H' => {
+                key.push_byte('0')
+                i += 1
+            },
+            'T' if next == 'C' && third == 'H' => (),
+            'V' => key.push_byte('F'),
+            'W' if previous == 0 && next == 'H' => {
+                key.push_byte('W')
+                i += 1
+            },
+            'W' | 'Y' => if vowel(next) { key.push_byte(c) },
+            'X' if previous != 0 => key.push_str("KS"),
+            'X' if next == 'H' || ia_or_io => key.push_byte('X'),
+            'X' | 'Z' => key.push_byte('S'),
+            _ => key.push_byte(c)
+        }
+    }
+    key.to_str() ?? ""
+}
+
+// Apply the prefix and suffix substitutions before examining neighbors.
+// For KN the initial K is skipped by starting the scan at N.
+priv fn affixes(mut name: Vec<u8>) -> u64 {
+    let start: u64 = 0
+    if name.len() >= 3 && name[0] == 'M' && name[1] == 'A' && name[2] == 'C' {
+        name[1] = 'C'
+    } else if name[0] == 'K' {
+        if name.len() >= 2 && name[1] == 'N' { start = 1 } else { name[0] = 'C' }
+    } else if name.len() >= 2 && name[0] == 'P' && (name[1] == 'H' || name[1] == 'F') {
+        name[0] = 'F'
+        name[1] = 'F'
+    } else if name.len() >= 3 && name[0] == 'S' && name[1] == 'C' && name[2] == 'H' {
+        name[1] = 'S'
+        name[2] = 'S'
+    }
+    if name.len() >= 2 {
+        let last = name.len() - 1
+        let a = name[last - 1]
+        let b = name[last]
+        if (a == 'I' || a == 'E') && b == 'E' {
+            name[last - 1] = 'Y'
+            name.truncate(last)
+        } else if ((a == 'R' || a == 'N') && (b == 'T' || b == 'D')) || (a == 'D' && b == 'T') {
+            name[last - 1] = 'D'
+            name.truncate(last)
+        }
+    }
+    start
+}
+
+/// Full-length NYSIIS for English names, following jellyfish 1.3.0.
+pub fn nysiis(word: str) -> str {
+    let name = letters(word)
+    if name.is_empty() { return "" }
+    let start = affixes(mut name)
+    let key: Vec<u8> = [name[start]]
+    let i = start + 1
+    while i < name.len() {
+        let previous = name[i - 1]
+        let next: u8 = if i + 1 < name.len() { name[i + 1] } else { 0 }
+        let c = name[i]
+        i += 1
+        // For multi-letter substitutions jellyfish compares the final
+        // letter to the key's tail and appends the whole substitution.
+        let extra: u8 = 0
+        let last: u8 = match c {
+            'E' if next == 'V' => {
+                extra = 'A'
+                i += 1
+                'F'
+            },
+            'S' if next == 'C' && i + 1 < name.len() && name[i + 1] == 'H' => {
+                extra = 'S'
+                i += 2
+                'S'
+            },
+            'P' if next == 'H' => {
+                i += 1
+                'F'
+            },
+            'A' | 'E' | 'I' | 'O' | 'U' => 'A',
+            'Q' => 'G',
+            'Z' => 'S',
+            'M' => 'N',
+            'K' if next == 'N' => 'N',
+            'K' => 'C',
+            'H' if !vowel(previous) => previous,
+            'H' if !vowel(next) => 'A',
+            'W' if vowel(previous) => previous,
+            _ => c
+        }
+        if last != key[key.len() - 1] {
+            if extra != 0 { key.push(extra) }
+            key.push(last)
+        }
+    }
+    if key.len() > 1 && key[key.len() - 1] == 'S' { key.truncate(key.len() - 1) }
+    if key.len() >= 2 && key[key.len() - 2] == 'A' && key[key.len() - 1] == 'Y' {
+        let at = key.len() - 2
+        key[at] = 'Y'
+        key.truncate(at + 1)
+    }
+    if key.len() > 1 && key[key.len() - 1] == 'A' { key.truncate(key.len() - 1) }
+    std.text.from_utf8(key) ?? ""
+}
