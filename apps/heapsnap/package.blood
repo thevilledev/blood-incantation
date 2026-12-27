@@ -1,0 +1,9 @@
+Package {
+    name: "heapsnap"
+    src: "."
+    entry: "heapsnap.main"
+    caps: [.Stdio, .Env, .Fs]
+    deps: [
+        Dep { name: "incantation.heapsnapshot" },
+    ]
+}
