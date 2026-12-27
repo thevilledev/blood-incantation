@@ -50,3 +50,11 @@ jobs:
           ./ucd generate "$RUNNER_TEMP" > "$RUNNER_TEMP/data.blood"
           diff -q pkg/normalize/data.blood "$RUNNER_TEMP/data.blood"
           ./ucd verify "$RUNNER_TEMP"
+      - name: Regenerate pinned Unicode 18 tables and verify UAX 29
+        run: |
+          for file in auxiliary/{WordBreak,SentenceBreak}{Property,Test} emoji/emoji-data; do
+            curl --retry 3 -fsSL "https://www.unicode.org/Public/18.0.0/ucd/$file.txt" -o "$RUNNER_TEMP/${file##*/}.txt"
+          done
+          ./ucd generate-segment "$RUNNER_TEMP" > "$RUNNER_TEMP/segment.blood"
+          diff -q pkg/segment/data.blood "$RUNNER_TEMP/segment.blood"
+          ./ucd verify-segment "$RUNNER_TEMP"

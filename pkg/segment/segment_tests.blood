@@ -1,0 +1,79 @@
+namespace incantation.segment
+
+// Default word and sentence examples from uniseg 0.10.1.
+test "word spans retain contractions and decimals" {
+    let input = "The quick (“brown”) fox can’t jump 32.3 feet, right?"
+    let expected = "The quick brown fox can’t jump 32.3 feet right".split(" ")
+    let spans = words(input)
+    assert spans.len() == expected.len()
+    for i in 0..spans.len() {
+        assert input[spans[i].start..spans[i].end] == expected[i]
+    }
+}
+
+test "untailored sentences keep trailing spaces" {
+    let input = "Mr. Smith went to D.C. yesterday. He left."
+    let expected: Vec<str> = ["Mr. ", "Smith went to D.C. yesterday. ", "He left."]
+    let at: u64 = 0
+    for sentence in expected {
+        let end = next_sentence_boundary(input, at)
+        assert input[at..end] == sentence
+        at = end
+    }
+    assert at == input.len()
+    assert next_sentence_boundary(input, at) == at
+    assert next_sentence_boundary("", 0) == 0
+}
+
+test "ignored scalars, regional pairs and emoji sequences" {
+    let input = "a’́‍b 1,́2"
+    let spans = words(input)
+    assert spans.len() == 2
+    assert input[spans[0].start..spans[0].end] == "a’́‍b"
+    assert input[spans[1].start..spans[1].end] == "1,́2"
+    let flags = "🇫🇮🇩🇪🇦"
+    assert next_word_boundary(flags, 0) == 8
+    assert next_word_boundary(flags, 8) == 16
+    assert next_word_boundary(flags, 16) == 20
+    assert next_word_boundary(flags, 20) == 20
+    assert next_word_boundary("", 0) == 0
+    assert next_word_boundary("👩‍💻!", 0) == "👩‍💻".len()
+    assert words("👩‍💻! 🇫🇮 _").is_empty()
+}
+
+test "visit stops after first matching byte span" {
+    let seen: Vec<Span> = []
+    let completed = visit_words("… 猫 abc") { span =>
+        seen.push(span)
+        false
+    }
+    assert !completed
+    assert seen.len() == 1
+    assert seen[0] == Span { start: 4, end: 7 }
+    assert words("").is_empty()
+}
+
+// On this alphabet words are exactly maximal ASCII alphanumeric runs.
+priv fn naive(input: str) -> Vec<Span> {
+    let result: Vec<Span> = []
+    let start: u64 = 0
+    for i in 0..input.len() {
+        let b = input.byte(i)
+        if std.text.is_ascii_alpha(b) || std.text.is_ascii_digit(b) { continue }
+        if start < i { result.push(Span { start, end: i }) }
+        start = i + 1
+    }
+    if start < input.len() { result.push(Span { start, end: input.len() }) }
+    result
+}
+
+test "all five-byte strings over letters, digits and hard separators match a scan" {
+    let alphabet: Vec<str> = ["a", "8", " ", "!"]
+    for code: u64 in 0..1024 {
+        let input = ""
+        for shift: u64 in 0..5 {
+            input.push(alphabet[(code >> (shift * 2)) & 3])
+        }
+        assert words(input) == naive(input)
+    }
+}

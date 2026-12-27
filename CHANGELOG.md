@@ -16,3 +16,4 @@
 - Add union–find, minimum spanning forests, PageRank, betweenness, all-pairs shortest paths and max flow.
 - Add MinHash with locality-sensitive hashing and HNSW with an exact search baseline.
 - Add Unicode 18.0.0 normalization and conformance checks for all four UAX #15 forms.
+- Add default Unicode 18 word and sentence segmentation with UAX #29 conformance checks.

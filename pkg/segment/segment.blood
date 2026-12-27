@@ -1,0 +1,194 @@
+namespace incantation.segment
+
+/// Half-open UTF-8 byte offsets into the original string.
+@derive(Copy, Eq)
+pub struct Span { pub start: u64, pub end: u64 }
+
+// IDs follow the property lists in apps/ucd/segment.blood. The first five
+// positions represent the same rule groups in both machines.
+priv const CR: u8 = 1
+priv const LF: u8 = 2
+priv const SEPARATOR: u8 = 3
+priv const EXTEND: u8 = 4
+priv const FORMAT: u8 = 5
+
+priv fn record(c: std.text.Char) -> u64 {
+    let cp = c.to_u64()
+    if cp < 256 { return cp * 2 }
+    let i = (cp >> 8) * 2
+    let page = (PAGES.byte(i) - 48).to_u64() + (PAGES.byte(i + 1) - 48).to_u64() * 32
+    page * 512 + (cp & 255) * 2
+}
+
+priv fn separator(p: u8) -> bool { p >= CR && p <= SEPARATOR }
+
+priv const ZWJ: u8 = 6
+priv const SPACE: u8 = 7
+priv const LETTER: u8 = 8
+priv const HEBREW: u8 = 9
+priv const NUMBER: u8 = 10
+priv const KATAKANA: u8 = 11
+priv const CONNECTOR: u8 = 12
+priv const REGIONAL: u8 = 13
+priv const MID_LETTER: u8 = 14
+priv const MID_NUM: u8 = 15
+priv const MID_BOTH: u8 = 16
+priv const SINGLE: u8 = 17
+priv const DOUBLE: u8 = 18
+
+priv fn ignored(p: u8) -> bool { p == EXTEND || p == FORMAT || p == ZWJ }
+
+priv fn ahead(s: str, start: u64) -> u8 {
+    let i = start
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        let p = BREAKS.byte(record(d.c)) - 48
+        if !ignored(p) { return p }
+        i += d.len
+    }
+    0
+}
+
+priv fn letter(p: u8) -> bool { p == LETTER || p == HEBREW }
+priv fn between_letters(p: u8) -> bool { p == MID_LETTER || p == MID_BOTH || p == SINGLE }
+priv fn between_numbers(p: u8) -> bool { p == MID_NUM || p == MID_BOTH || p == SINGLE }
+
+priv fn joins(s: str, after: u64, prev: u8, left: u8, right: u8) -> bool {
+    // WB5, WB8–10
+    if (letter(left) || left == NUMBER) && (letter(right) || right == NUMBER) { return true }
+    // WB6–7c, WB11–12
+    if left == HEBREW && right == SINGLE { return true }
+    if letter(left) && between_letters(right) { return letter(ahead(s, after)) }
+    if letter(prev) && between_letters(left) && letter(right) { return true }
+    if left == HEBREW && right == DOUBLE { return ahead(s, after) == HEBREW }
+    if prev == HEBREW && left == DOUBLE && right == HEBREW { return true }
+    if left == NUMBER && between_numbers(right) { return ahead(s, after) == NUMBER }
+    if prev == NUMBER && between_numbers(left) && right == NUMBER { return true }
+    // WB13–13b
+    if left == KATAKANA && right == KATAKANA { return true }
+    if right == CONNECTOR { return left >= LETTER && left <= CONNECTOR }
+    left == CONNECTOR && right >= LETTER && right <= KATAKANA
+}
+
+/// Start at byte zero or a previous word boundary. Returns s.len() at end.
+/// Default UAX #29 includes punctuation and whitespace as segments.
+pub fn next_word_boundary(s: str, at: u64) -> u64 {
+    if at >= s.len() { return s.len() }
+    let first = std.text.decode_char(s, at)
+    let raw = BREAKS.byte(record(first.c)) - 48
+    let left = raw
+    let prev: u8 = 0
+    let odd = left == REGIONAL
+    let i = at + first.len
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        let pos = record(d.c)
+        let right = BREAKS.byte(pos) - 48
+        // WB3–3d use adjacent scalars before WB4 drops ignored classes.
+        if raw == CR && right == LF { return i + d.len }
+        if separator(raw) || separator(right) { return i }
+        let emoji = raw == ZWJ && BREAKS.byte(pos + 1) >= 64
+        let spaces = raw == SPACE && right == SPACE
+        if !ignored(right) {
+            let pair = odd && right == REGIONAL
+            if !emoji && !spaces && !pair && !joins(s, i + d.len, prev, left, right) { return i }
+            odd = right == REGIONAL && !odd
+            prev = left
+            left = right
+        }
+        raw = right
+        i += d.len
+    }
+    i
+}
+
+/// Visit only segments containing an alphanumeric scalar. Return false to stop.
+/// Thai, Lao, Khmer and Japanese need dictionaries for lexical word boundaries.
+pub fn visit_words(s: str, visit: (Span) -> bool) -> bool {
+    let start: u64 = 0
+    while start < s.len() {
+        let end = next_word_boundary(s, start)
+        for c in s[start..end].chars() {
+            if std.text.is_alphanumeric(c) {
+                if !visit(Span { start, end }) { return false }
+                break
+            }
+        }
+        start = end
+    }
+    true
+}
+
+pub fn words(s: str) -> Vec<Span> {
+    let spans: Vec<Span> = []
+    let _ = visit_words(s) { span =>
+        spans.push(span)
+        true
+    }
+    spans
+}
+
+priv const ATERM: u8 = 6
+priv const STERM: u8 = 7
+priv const CLOSE: u8 = 8
+priv const SP: u8 = 9
+priv const UPPER: u8 = 10
+priv const LOWER: u8 = 11
+priv const NUMERIC: u8 = 12
+priv const OTHER_LETTER: u8 = 13
+priv const CONTINUE_PUNCT: u8 = 14
+
+priv fn sentence_class(c: std.text.Char) -> u8 {
+    (BREAKS.byte(record(c) + 1) - 48) & 15
+}
+
+priv fn terminal(p: u8) -> bool { p == ATERM || p == STERM }
+
+// SB8: look past punctuation only once a break is otherwise possible.
+priv fn lower_follows(s: str, start: u64) -> bool {
+    let i = start
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        let p = sentence_class(d.c)
+        if p == LOWER { return true }
+        if p == UPPER || p == OTHER_LETTER || separator(p) || terminal(p) { return false }
+        i += d.len
+    }
+    false
+}
+
+/// Start at byte zero or a previous sentence boundary. Returns s.len() at end.
+/// Untailored UAX #29 retains trailing spaces and may split after abbreviations.
+pub fn next_sentence_boundary(s: str, at: u64) -> u64 {
+    if at >= s.len() { return s.len() }
+    let i = at
+    let prev: u8 = 0
+    let left: u8 = 0
+    // Pending SATerm Close* Sp*, with SB9 restricted to the Close* phase.
+    let pending: u8 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        let right = sentence_class(d.c)
+        if left == CR && right == LF { return i + d.len }
+        if separator(left) { return i }
+        if right == EXTEND || right == FORMAT {
+            i += d.len
+            continue
+        }
+        let closing = right == CLOSE && left != SP
+        if pending != 0 && !closing && right != SP && !separator(right) {
+            let decimal = left == ATERM && right == NUMERIC
+            let initial = (prev == UPPER || prev == LOWER) && left == ATERM && right == UPPER
+            let continuation = right == CONTINUE_PUNCT || terminal(right)
+            if !decimal && !initial && !continuation && !(pending == ATERM && lower_follows(s, i)) {
+                return i
+            }
+            pending = 0
+        }
+        if terminal(right) { pending = right }
+        prev = left
+        left = right
+        i += d.len
+    }
+    i
+}
