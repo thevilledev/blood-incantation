@@ -12,6 +12,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [erasure](pkg/erasure) | Encode and repair missing Reed–Solomon shards (up to 256 total). Store a checksum per shard to identify corruption. |
 | [interval](pkg/interval) | Insert, delete and query half-open intervals |
 | [iradix](docs/iradix.md) | Branch immutable radix snapshots and scan byte prefixes in order |
+| [kdtree](pkg/kdtree) | Find exact nearest and radius neighbors and cluster points with DBSCAN |
 | [linalg](pkg/linalg) | Solve dense systems with LU or Cholesky and fit least squares with pivoted QR |
 | [normalize](pkg/normalize) | Normalize and check Unicode 18.0.0 text in NFC, NFD, NFKC and NFKD |
 | [suffixarray](pkg/suffixarray) | Search a fixed byte corpus and compare suffix prefixes |
