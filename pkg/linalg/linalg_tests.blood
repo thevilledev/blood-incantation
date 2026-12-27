@@ -1,0 +1,149 @@
+namespace incantation.linalg
+
+priv fn close(x: Matrix, expected: [f64]) {
+    assert x.data.len() == expected.len()
+    for i: u64 in 0..expected.len() { assert (x.data[i] - expected[i]).abs() < 1e-10 }
+}
+
+// NumPy 2.5.3 linalg.cholesky, det, solve and lstsq.
+test "positive definite system and line fit" {
+    let a = Matrix.new(3, 3, [4.0, 12.0, -16.0, 12.0, 37.0, -43.0, -16.0, -43.0, 98.0])?
+    let b = Matrix.new(3, 1, [1.0, 2.0, 3.0])?
+    let expected: Vec<f64> = [28.583333333333, -7.666666666667, 1.333333333333]
+    let lu = a.lu()?
+    assert (lu.determinant() - 36.0).abs() < 1e-10
+    close(lu.solve(b)?, expected)
+    close(least_squares(a, b)?, expected)
+    let lower = a.clone()
+    lower.data[1] = 999.0
+    let chol = lower.cholesky()?
+    close(chol.lower, [2.0, 0.0, 0.0, 6.0, 1.0, 0.0, -8.0, 5.0, 3.0])
+    close(chol.solve(b)?, expected)
+    let design = Matrix.new(4, 2, [1.0, 1.0, 1.0, 2.0, 1.0, 3.0, 1.0, 4.0])?
+    let response = Matrix.new(4, 1, [6.0, 5.0, 7.0, 10.0])?
+    close(least_squares(design, response)?, [3.5, 1.4])
+}
+
+test "singularity and pivoted rank tolerance" {
+    let a = Matrix.new(2, 2, [1.0, 2.0, 2.0, 4.0])?
+    assert (try a.lu()) is .Err(.Singular)
+    assert (try a.cholesky()) is .Err(.NotPositiveDefinite)
+    assert a.qr()?.rank() == 1
+    assert (try least_squares(a, a)) is .Err(.Singular)
+    let wide = Matrix.new(1, 3, [0.0, 1.0, 0.0])?
+    assert wide.qr()?.rank() == 1
+    assert (try least_squares(wide, wide)) is .Err(.Singular)
+    let small = Matrix.new(2, 2, [4e-16, 0.0, 0.0, 1.0])?
+    assert small.qr()?.rank() == 1
+    small.data[0] = 5e-16
+    assert small.qr()?.rank() == 2
+    let empty = Matrix.identity(0)
+    assert empty.qr()?.rank() == 0
+    assert empty.lu()?.determinant() == 1.0
+    assert least_squares(empty, empty)?.data.is_empty()
+}
+
+test "shape overflow and invalid public fields" {
+    let overflow = Matrix.new(std.u64.MAX, 2, []) catch {
+        std.Overflow {} => Matrix.identity(0)
+        Error.Shape => Matrix.identity(1)
+        _ => ?
+    }
+    assert overflow.rows == 0
+    let a = Matrix.identity(2)
+    let lu = a.lu()?
+    let chol = a.cholesky()?
+    let bad = a.clone()
+    bad.cols = std.u64.MAX
+    assert (try bad.qr()) is .Err(.Shape)
+    assert (try bad.lu()) is .Err(.Shape)
+    assert (try bad.cholesky()) is .Err(.Shape)
+    assert (try lu.solve(bad)) is .Err(.Shape)
+    assert (try chol.solve(bad)) is .Err(.Shape)
+    assert (try least_squares(a, bad)) is .Err(.Shape)
+    let bits: Vec<u64> = [0x7ff8000000000000, 0x7ff0000000000000, 0xfff0000000000000]
+    for value in bits {
+        bad = a.clone()
+        bad.data[1] = std.f64.from_bits(value)
+        let rejected = Matrix.new(2, 2, bad.data.clone()) catch {
+            Error.NonFinite => Matrix.identity(0)
+            _ => ?
+        }
+        assert rejected.rows == 0
+        assert (try bad.lu()) is .Err(.NonFinite)
+        assert (try bad.qr()) is .Err(.NonFinite)
+        assert (try bad.cholesky()) is .Err(.NonFinite)
+        assert (try lu.solve(bad)) is .Err(.NonFinite)
+        assert (try chol.solve(bad)) is .Err(.NonFinite)
+        assert (try least_squares(a, bad)) is .Err(.NonFinite)
+    }
+}
+
+priv fn norm(data: [f64]) -> f64 {
+    let sum: f64 = 0.0
+    for v in data { sum += v * v }
+    sum.sqrt()
+}
+
+priv fn residual(a: Matrix, x: Matrix, b: Matrix) {
+    let n = a.cols
+    let r: Vec<f64> = []
+    for i: u64 in 0..n {
+        for c: u64 in 0..b.cols {
+            let sum: f64 = 0.0
+            for j: u64 in 0..n { sum += a.data[i * n + j] * x.data[j * b.cols + c] }
+            r.push(sum - b.data[i * b.cols + c])
+        }
+    }
+    assert norm(r) <= 100.0 * n.to_f64() * 2.220446049250313e-16 * norm(a.data) * norm(x.data)
+}
+
+test "random strictly diagonally dominant systems and Hilbert residuals" {
+    let sizes: Vec<u64> = [1, 2, 5, 8, 16, 31, 64, 100]
+    for n in sizes {
+        let a = Matrix.identity(n)
+        let b = Matrix.new(n, 1, Vec.filled(n, 1.0))?
+        for i: u64 in 0..n {
+            b.data[i] = (std.hash.mix64(i + 42) % 1000).to_f64() - 500.0
+            for j: u64 in 0..=i {
+                let v = (std.hash.mix64(i * n + j) % 1000).to_f64() / 1000.0 - 0.5
+                if i == j { v += n.to_f64() }
+                if n == 8 { v = 1.0 / (i + j + 1).to_f64() }
+                a.data[i * n + j] = v
+                a.data[j * n + i] = v
+            }
+        }
+        residual(a, a.lu()?.solve(b)?, b)
+        residual(a, a.cholesky()?.solve(b)?, b)
+        residual(a, least_squares(a, b)?, b)
+    }
+}
+
+// Naive two-by-two inverse from the adjugate.
+priv fn inverse(a: Matrix) -> Vec<f64> {
+    let det = a.data[0] * a.data[3] - a.data[1] * a.data[2]
+    [a.data[3] / det, -a.data[1] / det, -a.data[2] / det, a.data[0] / det]
+}
+
+test "multiple right hand sides agree with the adjugate formula" {
+    let b = Matrix.identity(2)
+    for i: u64 in 1..50 {
+        let v = i.to_f64() / 10.0
+        let a = Matrix.new(2, 2, [1.0, v, v, v * v + 4.0])?
+        let expected = inverse(a)
+        close(a.lu()?.solve(b)?, expected)
+        close(a.cholesky()?.solve(b)?, expected)
+        close(least_squares(a, b)?, expected)
+    }
+}
+
+test "ill-conditioned two-by-two inverses have small residuals" {
+    let b = Matrix.identity(2)
+    for i: u64 in 1..50 {
+        let v = i.to_f64()
+        let a = Matrix.new(2, 2, [1.0, v, v, v * v + 4.0])?
+        residual(a, a.lu()?.solve(b)?, b)
+        residual(a, a.cholesky()?.solve(b)?, b)
+        residual(a, least_squares(a, b)?, b)
+    }
+}
