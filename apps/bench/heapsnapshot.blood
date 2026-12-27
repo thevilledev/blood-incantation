@@ -1,0 +1,28 @@
+namespace bench
+
+// A ring of objects with one property per node and two shared strings.
+priv fn heap_ring(n: u64) -> str {
+    let data = r#"{"snapshot":{"meta":{"node_fields":["type","name","id","self_size","edge_count","trace_node_id","detachedness"],"node_types":[["object"],"string","number","number","number","number","number"],"edge_fields":["type","name_or_index","to_node"],"edge_types":[["property"],"string_or_number","node"]},"node_count":"#
+    data.push("$n,\"edge_count\":$n},\"nodes\":[")
+    for i in 0..n {
+        if i > 0 { data.push(",") }
+        data.push("0,0,${2 * i + 1},32,1,0,0")
+    }
+    data.push(r#"],"edges":["#)
+    for i in 0..n {
+        if i > 0 { data.push(",") }
+        data.push("0,1,${((i + 1) % n) * 7}")
+    }
+    data.push(r#"],"strings":["Object","next"]}"#)
+    move data
+}
+
+priv fn run_heapsnapshot() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let data = heap_ring(100_000)
+    let start = std.perf.now_ns()
+    let snapshot = incantation.heapsnapshot.Snapshot.parse(data)?
+    let elapsed = std.perf.now_ns() - start
+    let rate = data.len().to_f64() * 1000.0 / elapsed.to_f64()
+    let held = snapshot.storage_bytes().to_f64() / snapshot.len().to_f64()
+    report("heapsnapshot nodes=${snapshot.len()} bytes=${data.len()} ns=$elapsed MB/s=$rate bytes/node=$held")?
+}
