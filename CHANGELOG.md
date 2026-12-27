@@ -17,6 +17,7 @@
 - Add systematic Reed–Solomon encoding, parity verification and missing shard recovery to erasure.
 - Speed up erasure encoding, verification and repair with 32-byte SIMD lookups.
 - Add mixed-radix and Bluestein FFTs, real transforms and linear convolution.
+- Add DAG transitive reduction and critical paths with earliest and latest task starts.
 - Add weighted personalized PageRank with seed-based restarts and dangling mass redistribution.
 - Add seeded Leiden community detection and modularity for weighted undirected graphs.
 - Add bridges, cut vertices and vertex-biconnected blocks for undirected multigraphs.
@@ -26,6 +27,7 @@
 - Add dense LU and Cholesky solves, column-pivoted QR and full-rank least squares.
 - Add symmetric eigendecomposition, thin SVD and PCA to linalg.
 - Add Unicode 18 line breaking with greedy and balanced wrapping and UAX #14 conformance checks.
+- Add Liang hyphenation with caller-supplied patterns and exceptions in `hyphen`.
 - Add bipartite matching with minimum vertex covers and rectangular minimum-cost assignment.
 - Add streaming multi-pattern matching, string distances, interval trees and suffix arrays.
 - Add union–find, minimum spanning forests, PageRank, betweenness, all-pairs shortest paths and max flow.

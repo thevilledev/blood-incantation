@@ -1,0 +1,103 @@
+namespace incantation.hyphen
+
+// Liang (1983), Word Hy-phen-a-tion by Com-put-er. US result also
+// matches Pyphen 0.19.0 for this word.
+test "hyphenation uses the highest overlapping digits" {
+    let d = Dictionary.new("hy3ph he2n hena4 hen5at 1na n2at 1tio 2io o2n", "", 2, 3)?
+    assert d.points("hyphenation") == [2u64, 6]
+    assert d.points("HYPHENATION") == [2u64, 6]
+}
+
+test "exceptions replace patterns and respect both minima" {
+    let d = Dictionary.new("a1 b1 l1", "ta-ble\nBALE a-bc-de-f", 2, 2)?
+    assert d.points("TABLE") == [2u64]
+    assert d.points("bale").is_empty()
+    assert d.points("abcdef") == [3u64]
+    assert d.points("tables") == [2u64, 3, 4]
+    let last = Dictionary.new("", "t-able ta-ble", 1, 1)?
+    assert last.points("table") == [2u64]
+}
+
+test "minima count scalars even when lowercase changes byte length" {
+    let d = Dictionary.new("i1 é1 猫1", "Ké-猫a", 2, 1)?
+    assert d.points("éİ猫X") == [4u64, 7]
+    assert d.points("KÉ猫a") == [3u64]
+    assert d.points("KÉ猫a") == [5u64]
+    assert d.points("é猫").is_empty()
+    let huge = Dictionary.new("a1", "", std.u64.MAX, std.u64.MAX)?
+    assert huge.points("aaa").is_empty()
+}
+
+test "anchors, outer digits and duplicate matches" {
+    let d = Dictionary.new(".a1 3b. x1 x4 5x", "", 0, 0)?
+    assert d.points("acb") == [1u64, 2]
+    assert d.points("cabc").is_empty()
+    assert d.points("c.ac").is_empty()
+    assert d.points("cb.c").is_empty()
+    assert d.points("cxc") == [1u64]
+    assert d.points("a").is_empty()
+    assert d.points("").is_empty()
+    let empty = Dictionary.new("", "", 0, 0)?
+    assert empty.points("word").is_empty()
+}
+
+priv fn malformed(patterns: str, exceptions: str) -> u64 {
+    let _ = Dictionary.new(patterns, exceptions, 0, 0) catch {
+        std.Malformed { at } => return at
+    }
+    std.u64.MAX
+}
+
+test "malformed tokens report original byte offsets" {
+    assert malformed("é1a\n猫12", "") == 9
+    assert malformed("é.猫", "") == 3
+    assert malformed("a1 5", "") == 3
+    assert malformed("a-b", "") == 1
+    assert malformed("", "éa -b") == 4
+    assert malformed("", "猫--a") == 4
+    assert malformed("", "é-") == 2
+    assert malformed("", "a1b") == 1
+}
+
+// ASCII oracle: enumerate every alignment of every pattern, including
+// overlaps, using a direct substring comparison instead of trie traversal.
+priv fn naive(patterns: str, word: str) -> Vec<u64> {
+    let padded = ".${word}."
+    let scores: Vec<u8> = Vec.filled(padded.len() + 1, 0)
+    for token in patterns.split(" ") {
+        let key = ""
+        let digits: Vec<u8> = [0]
+        for i in 0..token.len() {
+            let b = token.byte(i)
+            if std.text.is_ascii_digit(b) {
+                digits[key.len()] = b - '0'
+            } else {
+                key.push(token[i..i + 1])
+                digits.push(0)
+            }
+        }
+        for pos in 0..padded.len() {
+            if !padded[pos..padded.len()].starts_with(key) { continue }
+            for gap in 0..digits.len() {
+                scores[pos + gap] = std.num.max(scores[pos + gap], digits[gap])
+            }
+        }
+    }
+    let result: Vec<u64> = []
+    for i: u64 in 1..word.len() {
+        if scores[i + 1] % 2 == 1 { result.push(i) }
+    }
+    result
+}
+
+test "all eight-letter binary words agree with direct alignment" {
+    let patterns = ".a1 a3b2a 4ab b3 b2a5b aa6a 3aa. b4b b1b 7a2b"
+    let d = Dictionary.new(patterns, "", 1, 1)?
+    for bits: u64 in 0..256 {
+        let word = ""
+        for shift: u64 in 0..8 {
+            word.push(if (bits >> shift) & 1 == 0 { "a" } else { "b" })
+        }
+        assert d.points(word) == naive(patterns, word)
+    }
+}

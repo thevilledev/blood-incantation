@@ -21,6 +21,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [kdtree](pkg/kdtree) | Find exact nearest and radius neighbors and cluster points with DBSCAN |
 | [linalg](pkg/linalg) | Solve dense systems with LU or Cholesky and fit least squares with pivoted QR. Jacobi symmetric eigenvalues, thin SVD and PCA for up to a few hundred columns |
 | [linebreak](pkg/linebreak) | Find Unicode 18 line breaks and wrap text greedily or by minimizing squared slack |
+| [hyphen](docs/hyphen.md) | Find discretionary breaks inside words with Liang patterns and explicit exceptions |
 | [matching](pkg/matching) | Find a maximum bipartite matching and minimum vertex cover or minimize rectangular assignment cost. Use large finite penalties for forbidden pairs. Check for selected penalties and loss of precision at extreme cost ranges. |
 | [normalize](pkg/normalize) | Normalize and check Unicode 18.0.0 text in NFC, NFD, NFKC and NFKD |
 | [qr](pkg/qr) | Encode Model 2 QR codes at all four correction levels. [Terminal example](docs/qr.md) |
@@ -35,7 +36,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [suffixarray](pkg/suffixarray) | Search a fixed byte corpus and compare suffix prefixes |
 | [translit](pkg/translit) | Convert Unicode to ASCII with AnyAscii 0.3.3 and build byte-limited slugs. Results can be empty or collide. Never use for security checks or unique keys. |
 | [disjoint_set](pkg/disjoint_set) | Union–find and Kruskal minimum spanning forests |
-| [graph](pkg/graph) | Uniform and personalized PageRank, betweenness, all-pairs distances, minimum spanning forests, max flow, Leiden communities, bridges, cut vertices and biconnected blocks |
+| [graph](pkg/graph) | Uniform and personalized PageRank, betweenness, all-pairs distances, minimum spanning forests, max flow, Leiden communities, bridges, cut vertices, biconnected blocks, transitive reduction and critical paths |
 | [hash](pkg/hash) | Heap-free one-shot XXH3, streaming XXH3 and MurmurHash3. All variants are unsafe against chosen keys. |
 | [minhash](pkg/minhash) | Estimate Jaccard similarity and retrieve near-duplicate candidates |
 | [hnsw](pkg/hnsw) | Exact and approximate nearest neighbours for dense vectors |
