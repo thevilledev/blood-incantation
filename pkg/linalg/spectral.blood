@@ -242,10 +242,14 @@ pub fn Pca.fit(samples: Matrix, components: u64) -> Pca fails { Error } {
     let mean: Vec<f64> = Vec.filled(n, 0.0)
     let centered = samples.clone()
     for j: u64 in 0..n {
-        for i: u64 in 0..samples.rows {
-            let x = samples.data[i * n + j]
-            mean[j] += (x - mean[j]) / (i + 1).to_f64()
+        // Accumulate offsets so small updates survive a large common shift.
+        let origin = samples.data[j]
+        let offset: f64 = 0.0
+        for i: u64 in 1..samples.rows {
+            let delta = samples.data[i * n + j] - origin
+            offset += (delta - offset) / (i + 1).to_f64()
         }
+        mean[j] = origin + offset
         for i: u64 in 0..samples.rows { centered.data[i * n + j] -= mean[j] }
     }
     let f = centered.svd()?

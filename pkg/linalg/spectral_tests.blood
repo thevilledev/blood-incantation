@@ -194,3 +194,11 @@ test "uniform extremes retain their spectra and unrepresentable results fail" {
     assert (try huge.symmetric_eigen()) is .Err(.NonFinite)
     assert (try huge.svd()) is .Err(.NonFinite)
 }
+
+test "PCA resolves two-unit steps around a large offset" {
+    let a = Matrix.new(4, 1, [1e16, 1e16 + 2.0, 1e16 + 2.0, 1e16 + 4.0])?
+    let p = Pca.fit(a, 1)?
+    assert p.mean[0] == 1e16 + 2.0
+    assert (p.variance[0] - 8.0 / 3.0).abs() < 1e-13
+    close(p.transform(a)?, [-2.0, 0.0, 0.0, 2.0])
+}
