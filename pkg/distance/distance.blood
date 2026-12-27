@@ -17,7 +17,7 @@ pub fn levenshtein(a: str, b: str) -> u64 {
     within(a, b, std.u64.MAX) ?? std.u64.MAX
 }
 
-/// Banded dynamic programming. No path within the cutoff can leave the band.
+/// Use a narrow edit band for small cutoffs and Myers otherwise.
 pub fn within(a: str, b: str, cutoff: u64) -> Option<u64> {
     if a == b { return .Some(0) }
     if cutoff == 0 { return .None }
@@ -40,6 +40,10 @@ priv fn edit_rows(a: str, b: str, n: u64, m: u64, cutoff: u64) -> Option<u64> {
     let cols = end - start
     if cols == 0 { return .Some(gap) }
     let rows = cols + gap
+    if cutoff >= rows || cutoff > 4 * (1 + (cols - 1) / 64) {
+        let distance = myers(y.view_of()[start..end], x.view_of()[start..end + gap])
+        return if distance <= cutoff { .Some(distance) } else { .None }
+    }
     let cap = if cutoff < rows { cutoff } else { rows }
 
     // After paying for the length gap, every extra insertion needs a
