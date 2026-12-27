@@ -1,0 +1,192 @@
+namespace incantation.rtree
+
+/// Closed Cartesian bounds. Unlike interval, touching edges count. No longitude wrapping.
+@derive(Copy, Eq)
+pub struct Rect {
+    pub min_x: f64
+    pub min_y: f64
+    pub max_x: f64
+    pub max_y: f64
+}
+
+@derive(Copy)
+pub struct Neighbor { pub id: u64, pub distance: f64 }
+
+@derive(Copy)
+priv struct Node {
+    priv bounds: Rect
+    priv min_id: u64
+    priv first: u64
+    priv end: u64
+}
+
+pub struct Tree {
+    priv nodes: Vec<Node>
+    priv count: u64
+}
+
+priv fn valid(r: Rect) -> bool {
+    r.min_x.is_finite() && r.max_x.is_finite() && r.min_y.is_finite() &&
+        r.max_y.is_finite() && r.min_x <= r.max_x && r.min_y <= r.max_y
+}
+
+priv fn extend(mut a: Rect, b: Rect) {
+    if b.min_x < a.min_x { a.min_x = b.min_x }
+    if b.min_y < a.min_y { a.min_y = b.min_y }
+    if b.max_x > a.max_x { a.max_x = b.max_x }
+    if b.max_y > a.max_y { a.max_y = b.max_y }
+}
+
+priv fn coordinate(a: f64, b: f64, low: f64, high: f64) -> u64 {
+    if low == high { return 0 }
+    // Normalize before averaging to retain tiny spans. Scale down first
+    // only if opposite extreme endpoints overflow the span.
+    let span = high - low
+    if span.is_finite() {
+        let sum = (a - low) / span + (b - low) / span
+        return (sum * 32767.5).to_u64()
+    }
+    let half = high * 0.5 - low * 0.5
+    let center = a * 0.5 + b * 0.5
+    ((center * 0.5 - low * 0.5) / half * 65535.0).to_u64()
+}
+
+priv fn hilbert(col: u64, row: u64) -> u64 {
+    let x = col
+    let y = row
+    let key: u64 = 0
+    let bit: u64 = 32768
+    while bit > 0 {
+        let right = (x & bit) != 0
+        let top = (y & bit) != 0
+        let quadrant: u64 = if right { if top { 2 } else { 3 } } else { if top { 1 } else { 0 } }
+        key = (key << 2) | quadrant
+        // The bottom quadrants exchange axes, with both reflected on the right.
+        if !top {
+            let old_x = x
+            x = if right { 65535 - y } else { y }
+            y = if right { 65535 - old_x } else { old_x }
+        }
+        bit >>= 1
+    }
+    key
+}
+
+@derive(Copy, Eq, Ord)
+priv struct Position { priv key: u64, priv id: u64 }
+
+/// Static packed tree with zero-based input IDs. Use 16 for typical workloads.
+/// Rejects node sizes below two, inverted bounds and non-finite coordinates.
+pub fn Tree.build(items: [Rect], node_size: u64) -> Option<Tree> {
+    if node_size < 2 { return .None }
+    let count = items.len()
+    if count == 0 { return .Some(Tree { nodes: [], count }) }
+    let extent = items[0]
+    for r in items {
+        if !valid(r) { return .None }
+        extend(mut extent, r)
+    }
+    let order: Vec<Position> = Vec.with_capacity(count)
+    for id: u64 in 0..count {
+        let r = items[id]
+        let x = coordinate(r.min_x, r.max_x, extent.min_x, extent.max_x)
+        let y = coordinate(r.min_y, r.max_y, extent.min_y, extent.max_y)
+        order.push(Position { key: hilbert(x, y), id })
+    }
+    order.sort()
+    let capacity = count
+    let width = count
+    while width > 1 {
+        width = (width - 1) / node_size + 1
+        capacity = capacity.checked_add(width) catch { std.Overflow {} => { return .None } }
+    }
+    let nodes: Vec<Node> = Vec.with_capacity(capacity)
+    for p in order {
+        nodes.push(Node { bounds: items[p.id], min_id: p.id, first: 0, end: 0 })
+    }
+    let first: u64 = 0
+    while nodes.len() - first > 1 {
+        let limit = nodes.len()
+        while first < limit {
+            let end = first + std.num.min(node_size, limit - first)
+            let bounds = nodes[first].bounds
+            let min_id = nodes[first].min_id
+            for i: u64 in (first + 1)..end {
+                extend(mut bounds, nodes[i].bounds)
+                min_id = std.num.min(min_id, nodes[i].min_id)
+            }
+            nodes.push(Node { bounds, min_id, first, end })
+            first = end
+        }
+    }
+    .Some(Tree { nodes: move nodes, count })
+}
+
+pub fn Tree.len(t: Tree) -> u64 { t.count }
+
+priv fn overlaps(a: Rect, b: Rect) -> bool {
+    a.min_x <= b.max_x && b.min_x <= a.max_x && a.min_y <= b.max_y && b.min_y <= a.max_y
+}
+
+/// Unspecified order. Returns false on an invalid query or when the visitor stops.
+pub fn Tree.visit_intersecting(t: Tree, query: Rect, visit: (u64) -> bool) -> bool {
+    if !valid(query) { return false }
+    if t.count == 0 { return true }
+    let stack: Vec<u64> = [t.nodes.len() - 1]
+    while stack.try_pop() is .Some(index) {
+        let node = t.nodes[index]
+        if !overlaps(node.bounds, query) { continue }
+        if index < t.count {
+            if !visit(node.min_id) { return false }
+        } else {
+            for i: u64 in node.first..node.end { stack.push(i) }
+        }
+    }
+    true
+}
+
+/// Ascending input IDs, empty for an invalid query.
+pub fn Tree.intersecting(t: Tree, query: Rect) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    let _ = t.visit_intersecting(query) { id =>
+        ids.push(id)
+        true
+    }
+    ids.sort()
+    ids
+}
+
+// Nonnegative squared distances sort by unsigned bits. The minimum ID makes
+// each subtree's key a lower bound even when many distances tie.
+@derive(Copy, Eq, Ord)
+priv struct Candidate { priv bits: u64, priv id: u64, priv index: u64 }
+
+priv fn candidate(t: Tree, index: u64, x: f64, y: f64) -> Candidate {
+    let node = t.nodes[index]
+    let r = node.bounds
+    let dx = x - std.num.clamp(x, r.min_x, r.max_x)
+    let dy = y - std.num.clamp(y, r.min_y, r.max_y)
+    Candidate { bits: (dx * dx + dy * dy).to_bits(), id: node.min_id, index }
+}
+
+/// Up to k boxes by squared point-to-box distance, then ID. Non-finite
+/// queries return no neighbors. Squared distances can overflow to infinity.
+pub fn Tree.nearest(t: Tree, x: f64, y: f64, k: u64) -> Vec<Neighbor> {
+    if !x.is_finite() || !y.is_finite() || k == 0 || t.count == 0 { return [] }
+    let queue: std.BinaryHeap<std.Reverse<Candidate>> = std.BinaryHeap.new()
+    queue.push(std.Reverse.new(candidate(t, t.nodes.len() - 1, x, y)))
+    let result: Vec<Neighbor> = []
+    while queue.pop() is .Some(entry) {
+        let c = entry.value
+        if c.index < t.count {
+            result.push(Neighbor { id: c.id, distance: std.f64.from_bits(c.bits) })
+            if result.len() == k { break }
+        } else {
+            let node = t.nodes[c.index]
+            for i: u64 in node.first..node.end {
+                queue.push(std.Reverse.new(candidate(t, i, x, y)))
+            }
+        }
+    }
+    result
+}
