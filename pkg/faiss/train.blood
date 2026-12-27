@@ -1,0 +1,109 @@
+namespace incantation.faiss
+
+priv fn squared(row: Vec<f64>, offset: u64, center: Vec<f64>) -> f64 {
+    let total: f64 = 0.0
+    for j: u64 in 0..center.len() {
+        let delta = row[offset + j] - center[j]
+        total += delta * delta
+    }
+    total
+}
+
+priv fn nearest(row: Vec<f64>, offset: u64, centers: Vec<Vec<f64>>) -> u64 {
+    let best: u64 = 0
+    let distance = squared(row, offset, centers[0])
+    for i: u64 in 1..centers.len() {
+        let candidate = squared(row, offset, centers[i])
+        if candidate < distance {
+            best = i
+            distance = candidate
+        }
+    }
+    best
+}
+
+// Farthest-first initialization, then serial Lloyd updates. Each call
+// operates on a contiguous block of coordinates in every training row.
+priv fn fit(rows: Vec<Vec<f64>>, offset: u64, width: u64, count: u64, iterations: u64) -> Vec<Vec<f64>> {
+    let centers: Vec<Vec<f64>> = []
+    let distances = Vec.filled(rows.len(), std.f64.INFINITY)
+    let next: u64 = 0
+    for c: u64 in 0..count {
+        centers.push(rows[next].slice(offset, offset + width))
+        next = 0
+        for i: u64 in 0..rows.len() {
+            let distance = squared(rows[i], offset, centers[c])
+            if distance < distances[i] { distances[i] = distance }
+            if distances[i] > distances[next] { next = i }
+        }
+    }
+    let labels = Vec.filled(rows.len(), count)
+    for _ in 0..iterations {
+        let sizes: Vec<u64> = Vec.filled(count, 0)
+        let sums: Vec<f64> = Vec.filled(count * width, 0.0)
+        let changed = false
+        for i: u64 in 0..rows.len() {
+            let c = nearest(rows[i], offset, centers)
+            if labels[i] != c { changed = true }
+            labels[i] = c
+            sizes[c] += 1
+            for j: u64 in 0..width { sums[c * width + j] += rows[i][offset + j] }
+        }
+        if !changed { break }
+        for c: u64 in 0..count {
+            if sizes[c] == 0 { continue }
+            for j: u64 in 0..width {
+                centers[c][j] = sums[c * width + j] / sizes[c].to_f64()
+            }
+        }
+    }
+    centers
+}
+
+priv fn widen(row: Vec<f32>) -> Vec<f64> {
+    let values: Vec<f64> = Vec.with_capacity(row.len())
+    for x in row { values.push(x.to_f64()) }
+    values
+}
+
+priv fn subtract(mut row: Vec<f64>, center: Vec<f64>) {
+    for j: u64 in 0..row.len() { row[j] -= center[j] }
+}
+
+@derive(Copy)
+pub enum Storage {
+    Flat
+    Pq { parts: u64, centroids: u64 }
+}
+
+/// Train on representative rows. The returned index starts empty.
+pub fn Ivf.train(samples: Vec<Vec<f32>>, nlist: u64, storage: Storage, iterations: u64) -> Option<Ivf> {
+    if nlist == 0 || nlist > samples.len() || iterations == 0 { return .None }
+    let dim = samples[0].len()
+    if dim == 0 { return .None }
+    if storage is .Pq { parts, centroids } {
+        if parts == 0 || dim % parts != 0 || centroids == 0 || centroids > 256 || centroids > samples.len() {
+            return .None
+        }
+    }
+    let rows: Vec<Vec<f64>> = []
+    for sample in samples {
+        if !valid(sample, dim) { return .None }
+        rows.push(widen(sample))
+    }
+    let centers = fit(rows, 0, dim, nlist, iterations)
+    let books: Vec<Vec<Vec<f64>>> = []
+    if storage is .Pq { parts, centroids } {
+        for row in mut rows {
+            let c = nearest(row, 0, centers)
+            subtract(mut row, centers[c])
+        }
+        let width = dim / parts
+        for part: u64 in 0..parts {
+            books.push(fit(rows, part * width, width, centroids, iterations))
+        }
+    }
+    let lists: Vec<Postings> = []
+    for _ in 0..nlist { lists.push(Postings { ids: [], data: [], codes: [] }) }
+    .Some(Ivf { dim, centers, books, lists, size: 0 })
+}
