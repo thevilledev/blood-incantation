@@ -1,0 +1,119 @@
+namespace incantation.ddsketch
+
+priv fn same_bins(a: Store, b: Store) -> bool {
+    if a.low != b.low || a.high != b.high || a.total != b.total || a.collapsed != b.collapsed { return false }
+    if a.bins.len() != b.bins.len() { return false }
+    for i: u64 in 0..a.bins.len() {
+        if a.bins[i] != b.bins[i] { return false }
+    }
+    true
+}
+
+// ddsketch 3.0.1 (Python), 1..10,000 at 1%: p50 ~4965.32, p99 ~9801.16.
+// Compare against sorted order statistics rather than pinning rounded estimates.
+priv fn compare_ranks(move values: Vec<f64>, limit: u64, collapse: bool) -> bool {
+    let .Some(all) = Sketch.new(0.01, limit) else { return false }
+    let .Some(left) = Sketch.new(0.01, limit) else { return false }
+    let .Some(right) = Sketch.new(0.01, limit) else { return false }
+    for i: u64 in 0..values.len() {
+        if !all.add(values[i], 1) { return false }
+        if i % 2 == 0 {
+            if !left.add(values[i], 1) { return false }
+        } else if !right.add(values[i], 1) { return false }
+    }
+    if !left.merge(right) || left.count() != values.len() || left.zeros != all.zeros { return false }
+    if !same_bins(left.positive, all.positive) || !same_bins(left.negative, all.negative) { return false }
+    if all.collapsed() != collapse { return false }
+    if collapse { return true }
+    values.sort_by { a, b =>
+        if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    let last = values.len() - 1
+    for i: u64 in 0..values.len() {
+        // Sample inside each rank interval to avoid rounding down at a boundary.
+        let q = if i == last { 1.0 } else { (i.to_f64() + 0.5) / last.to_f64() }
+        let .Some(value) = all.quantile(q) else { return false }
+        if (value - values[i]).abs() > 0.01 * values[i].abs() { return false }
+    }
+    true
+}
+
+test "all ranks and merged counters match a dense stream, log-normal and signed samples" {
+    let dense: Vec<f64> = []
+    let tail: Vec<f64> = []
+    let mixed: Vec<f64> = []
+    for i: u64 in 1..10001 {
+        dense.push(i.to_f64())
+        let u = (std.hash.mix64(2 * i) % 1000000 + 1).to_f64() / 1000001.0
+        let v = (std.hash.mix64(2 * i + 1) % 1000000).to_f64() / 1000000.0
+        let x = ((-2.0 * u.ln()).sqrt() * (6.283185307179586 * v).cos()).exp()
+        tail.push(x)
+        mixed.push(if i % 5 == 0 { 0.0 } else if i % 3 == 0 { -x } else { x })
+    }
+    assert compare_ranks(move dense, 1024, false)
+    assert compare_ranks(move tail, 1024, false)
+    assert compare_ranks(mixed.clone(), 7, true)
+    assert compare_ranks(move mixed, 1024, false)
+}
+
+test "weighted rank, exact zeros and collapse towards larger magnitudes" {
+    let .Some(s) = Sketch.new(0.01, 1) else { assert false; return }
+    assert s.add(-4.0, 2)
+    assert s.add(-1.0, 1)
+    assert s.add(0.0, 3)
+    assert s.add(1.0, 2)
+    assert s.add(8.0, 1)
+    assert s.collapsed()
+    assert s.count() == 9 && s.sum() == 1.0
+    assert ((s.quantile(0.25) ?? 0.0) + 4.0).abs() <= 0.04
+    assert (s.quantile(0.5) ?? 1.0) == 0.0
+    assert ((s.quantile(0.75) ?? 0.0) - 8.0).abs() <= 0.08
+    let .Some(copy) = Sketch.new(0.01, 1) else { assert false; return }
+    assert copy.merge(s) && copy.collapsed() && copy.sum() == 1.0
+}
+
+test "invalid inputs and incompatible merges preserve state" {
+    assert Sketch.new(0.0, 1) is .None
+    assert Sketch.new(1.0, 1) is .None
+    assert Sketch.new(1e-20, 1) is .None
+    assert Sketch.new(0.01, 0) is .None
+    assert Sketch.new(0.01, std.u64.MAX) is .None
+    let .Some(s) = Sketch.new(0.01, 2) else { assert false; return }
+    assert s.add(1.0, 0)
+    assert s.quantile(0.0) is .None
+    assert s.add(2.0, 1)
+    let bad: Vec<f64> = [std.f64.NAN, std.f64.INFINITY, -std.f64.INFINITY]
+    for x in bad {
+        assert Sketch.new(x, 1) is .None
+        assert !s.add(x, 1)
+        assert s.quantile(x) is .None
+    }
+    assert s.quantile(-0.1) is .None
+    assert s.quantile(1.1) is .None
+    assert !s.add(std.f64.from_bits(1), 1)
+    let .Some(a) = Sketch.new(0.02, 2) else { assert false; return }
+    let .Some(b) = Sketch.new(0.01, 3) else { assert false; return }
+    assert !s.merge(a) && !s.merge(b)
+    assert !s.add(2.0, std.u64.MAX)
+    assert s.count() == 1 && s.sum() == 2.0 && !s.collapsed()
+    assert s.add(0.0, std.u64.MAX - 1)
+    let .Some(one) = Sketch.new(0.01, 2) else { assert false; return }
+    assert one.add(-1.0, 1)
+    assert !s.merge(one)
+    assert s.count() == std.u64.MAX && s.sum() == 2.0
+    assert ((s.quantile(1.0) ?? 0.0) - 2.0).abs() <= 0.02
+}
+
+test "extreme index jumps stay bounded and sum overflow is atomic" {
+    let .Some(s) = Sketch.new(1e-10, 4) else { assert false; return }
+    assert s.add(std.f64.MIN_POSITIVE, 1)
+    assert ((s.quantile(0.0) ?? 0.0) / std.f64.MIN_POSITIVE - 1.0).abs() <= 1e-10
+    assert s.add(std.f64.MAX, 1)
+    assert s.collapsed() && s.memory_bytes() == 32
+    assert ((s.quantile(1.0) ?? 0.0) / std.f64.MAX - 1.0).abs() <= 1e-10
+    assert !s.add(std.f64.MAX, 1)
+    let .Some(other) = Sketch.new(1e-10, 4) else { assert false; return }
+    assert other.add(std.f64.MAX, 1)
+    assert !s.merge(other)
+    assert s.count() == 2 && s.sum() == std.f64.MAX
+}
