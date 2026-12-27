@@ -28,6 +28,7 @@ Package {
         Dep { name: "incantation.matching" },
         Dep { name: "incantation.minhash" },
         Dep { name: "incantation.normalize" },
+        Dep { name: "incantation.qr" },
         Dep { name: "incantation.rtree" },
         Dep { name: "incantation.sample" },
         Dep { name: "incantation.segment" },

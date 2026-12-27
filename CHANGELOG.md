@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add Model 2 QR encoding for versions 1–40 with numeric, alphanumeric and byte modes.
 - Add AnyAscii 0.3.3 transliteration and word-aware ASCII slugs in `translit`.
 - Add an in-memory BM25 index with removal and reciprocal rank fusion.
 - Compact BM25 postings to eight bytes and recycle document slots after list compaction.
