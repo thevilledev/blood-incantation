@@ -50,6 +50,8 @@ priv fn initial_prices(rows: Vec<Vec<u64>>, arcs: Vec<CostResidual>, mut price: 
     }
 }
 
+priv const PRICE_OVERFLOW: u64 = std.u64.MAX - 1
+
 @derive(Copy, Eq, Ord)
 priv struct CostKey { priv distance: u64, priv vertex: u64 }
 
@@ -70,12 +72,21 @@ priv fn cost_paths(rows: Vec<Vec<u64>>, arcs: Vec<CostResidual>, source: u64, mu
             let edge = arcs[i]
             let v = edge.to
             if edge.spare == 0 || settled[v] { continue }
-            let candidate = if i % 2 == 0 {
-                next[u].checked_add(edge.cost)?
-            } else {
-                next[u].checked_sub(edge.cost)?
+            let candidate = try {
+                if i % 2 == 0 {
+                    next[u].checked_add(edge.cost)?
+                } else {
+                    next[u].checked_sub(edge.cost)?
+                }
+            } catch {
+                std.Overflow {} => {
+                    // Reduced costs are nonnegative, so only positive overflow
+                    // is possible. A later relaxation may still fit.
+                    if parent[v] == NONE { parent[v] = PRICE_OVERFLOW }
+                    continue
+                }
             }
-            if parent[v] != NONE && candidate >= next[v] { continue }
+            if parent[v] < PRICE_OVERFLOW && candidate >= next[v] { continue }
             next[v] = candidate
             parent[v] = i
             let sign = std.i64.MIN.to_u64()
@@ -83,6 +94,7 @@ priv fn cost_paths(rows: Vec<Vec<u64>>, arcs: Vec<CostResidual>, source: u64, mu
             queue.push(std.Reverse.new(CostKey { distance, vertex: v }))
         }
     }
+    if parent.contains(PRICE_OVERFLOW) { fail std.Overflow {} }
     // Unreachable vertices retain their old prices.
     price = move next
 }

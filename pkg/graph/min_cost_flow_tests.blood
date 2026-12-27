@@ -151,3 +151,10 @@ test "minimum cost agrees with enumeration, Dinic and residual optimality" {
         }
     }
 }
+
+test "minimum cost ignores overflowing detours before and after finding a cheaper path" {
+    let direct = priced_graph(3, [(0,1,1,1), (0,2,1,2), (1,2,1,std.i64.MAX)])?
+    assert min_cost_flow(direct, 0, 2, 1)?.cost == 2
+    let later = priced_graph(4, [(0,1,1,1), (0,2,1,2), (1,3,1,std.i64.MAX), (2,3,1,1)])?
+    assert min_cost_flow(later, 0, 3, 1)?.cost == 3
+}
