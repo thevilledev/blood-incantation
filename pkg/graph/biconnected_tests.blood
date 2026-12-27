@@ -1,0 +1,123 @@
+namespace incantation.graph
+
+priv fn block_graph(n: u64, pairs: Vec<(u64, u64)>) -> Blocks fails { graph.Error } {
+    let edges: Vec<(graph.NodeId, graph.NodeId, u64)> = []
+    for (a, b) in pairs { edges.push((node(a), node(b), 1)) }
+    let g = graph.CsrUnGraph.from_weighted_edges(n, edges.view_of())?
+    biconnected(g)?
+}
+
+// NetworkX 3.7 bridges, articulation_points and biconnected_components.
+test "biconnected karate club and barbell_graph(4, 2)" {
+    let club = biconnected(karate_club()?)?
+    assert club.bridges == [(0, 11)]
+    assert club.cut_vertices == [0]
+    assert club.components == [
+        [0, 1, 2, 3, 7, 8, 9, 12, 13, 14, 15, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33],
+        [0, 4, 5, 6, 10, 16], [0, 11],
+    ]
+    let pairs: Vec<(u64, u64)> = [(3, 4), (4, 5), (5, 6)]
+    for i: u64 in 0..4 {
+        for j: u64 in 0..i {
+            pairs.push((i, j))
+            pairs.push((i + 6, j + 6))
+        }
+    }
+    let barbell = block_graph(10, pairs)?
+    assert barbell.bridges == [(3, 4), (4, 5), (5, 6)]
+    assert barbell.cut_vertices == [3, 4, 5, 6]
+    assert barbell.components == [[0, 1, 2, 3], [3, 4], [4, 5], [5, 6], [6, 7, 8, 9]]
+}
+
+test "biconnected roots, parallel edges, loops and isolates" {
+    assert block_graph(0, [])?.components.is_empty()
+    let blocks = block_graph(8, [(3, 0), (0, 1), (1, 0), (3, 2), (4, 4), (5, 6), (6, 6)])?
+    assert blocks.bridges == [(0, 3), (2, 3), (5, 6)]
+    assert blocks.cut_vertices == [0, 3]
+    assert blocks.components == [[0, 1], [0, 3], [2, 3], [5, 6]]
+}
+
+// Flood fill after deleting a single vertex or one occurrence of an edge.
+priv fn block_flood(n: u64, pairs: Vec<(u64, u64)>, vertex: u64, edge: u64) -> (u64, Vec<u64>) {
+    let labels: Vec<u64> = Vec.filled(n, n)
+    let count: u64 = 0
+    for root: u64 in 0..n {
+        if root == vertex || labels[root] != n { continue }
+        let stack: Vec<u64> = [root]
+        labels[root] = count
+        while stack.try_pop() is .Some(u) {
+            for i: u64 in 0..pairs.len() {
+                if i == edge { continue }
+                let (a, b) = pairs[i]
+                if a != u && b != u { continue }
+                let v = if a == u { b } else { a }
+                if v != vertex && labels[v] == n {
+                    labels[v] = count
+                    stack.push(v)
+                }
+            }
+        }
+        count += 1
+    }
+    (count, move labels)
+}
+
+test "biconnected matches deletion on random multigraphs" {
+    let seed: u64 = 32017
+    for n: u64 in 1..=12 {
+        for trial: u64 in 0..40 {
+            let pairs: Vec<(u64, u64)> = []
+            for _ in 0..trial {
+                seed = std.hash.mix64(seed)
+                pairs.push((seed % n, (seed >> 32) % n))
+            }
+            let blocks = block_graph(n, pairs)?
+            let (base, labels) = block_flood(n, pairs, n, pairs.len())
+            let bridges: u64 = 0
+            for i: u64 in 0..pairs.len() {
+                if block_flood(n, pairs, n, i).0 > base {
+                    let (a, b) = pairs[i]
+                    assert blocks.bridges.contains((std.num.min(a, b), std.num.max(a, b)))
+                    bridges += 1
+                }
+            }
+            assert blocks.bridges.len() == bridges
+            let removed: Vec<Vec<u64>> = []
+            for v: u64 in 0..n {
+                let (count, ids) = block_flood(n, pairs, v, pairs.len())
+                assert blocks.cut_vertices.contains(v) == (count > base)
+                removed.push(move ids)
+            }
+            // Two vertices share a block iff no third vertex separates them.
+            for a: u64 in 0..n {
+                for b: u64 in 0..a {
+                    let together = labels[a] == labels[b]
+                    for v: u64 in 0..n {
+                        if v != a && v != b && removed[v][a] != removed[v][b] { together = false }
+                    }
+                    let shared: u64 = 0
+                    for block in blocks.components {
+                        if block.contains(a) && block.contains(b) { shared += 1 }
+                    }
+                    assert shared == (if together { 1 } else { 0 })
+                }
+            }
+        }
+    }
+}
+
+test "biconnected traverses a million-vertex path without recursion" {
+    let n: u64 = 1_000_000
+    let edges: Vec<(graph.NodeId, graph.NodeId, u64)> = Vec.with_capacity(n - 1)
+    for i: u64 in 1..n { edges.push((node(i - 1), node(i), 1)) }
+    let g = graph.CsrUnGraph.from_weighted_edges(n, edges.view_of())?
+    let blocks = biconnected(g)?
+    assert blocks.bridges.len() == n - 1
+    assert blocks.cut_vertices.len() == n - 2
+    assert blocks.components.len() == n - 1
+    for i: u64 in 0..n - 1 {
+        assert blocks.bridges[i] == (i, i + 1)
+        assert blocks.components[i][0] == i && blocks.components[i][1] == i + 1
+        if i > 0 { assert blocks.cut_vertices[i - 1] == i }
+    }
+}
