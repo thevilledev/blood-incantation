@@ -5,6 +5,7 @@
 - Add an in-memory BM25 index with removal and reciprocal rank fusion.
 - Add byte-pair tokenization with tiktoken vocabulary loading and Cl100k and O200k text splitting.
 - Add streaming FastCDC 2020 level 2 content-defined chunking.
+- Add jump, weighted rendezvous and Maglev consistent hashing.
 - Add DDSketch for weighted relative-error quantiles with bounded bins per sign.
 - Add Unicode indel and fuzzy ratios, ranked extraction and bit-parallel Levenshtein to distance.
 - Add systematic Reed–Solomon encoding, parity verification and missing shard recovery to erasure.
