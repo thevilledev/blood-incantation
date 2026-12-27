@@ -7,6 +7,7 @@
 - Add streaming FastCDC 2020 level 2 content-defined chunking.
 - Add Unicode indel and fuzzy ratios, ranked extraction and bit-parallel Levenshtein to distance.
 - Add systematic Reed–Solomon encoding, parity verification and missing shard recovery to erasure.
+- Add mixed-radix and Bluestein FFTs, real transforms and linear convolution.
 - Add seeded Leiden community detection and modularity for weighted undirected graphs.
 - Add scalar XXH3-64/128 with streaming and MurmurHash3 x86-32 and x64-128.
 - Add immutable radix tree snapshots with ordered scans and prefix deletion.
@@ -20,3 +21,4 @@
 - Add Unicode 18.0.0 normalization and conformance checks for all four UAX #15 forms.
 - Add a packed Hilbert R-tree for closed rectangle intersections and nearest boxes.
 - Add default Unicode 18 word and sentence segmentation with UAX #29 conformance checks.
+- Add Snowball 3.2.1 English stemming for lowercase words.

@@ -11,6 +11,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [chunk](pkg/chunk) | Split byte streams into content-defined chunks for deduplication with FastCDC 2020 level 2 |
 | [distance](pkg/distance) | Unicode Levenshtein with a cutoff, Jaro–Winkler, indel distance and ranked fuzzy ratios preserving case and punctuation |
 | [erasure](pkg/erasure) | Encode and repair missing Reed–Solomon shards (up to 256 total). Store a checksum per shard to identify corruption. |
+| [fft](pkg/fft) | Transform real or complex signals of any positive length with reusable double-precision plans and compute linear convolution. |
 | [interval](pkg/interval) | Insert, delete and query half-open intervals |
 | [iradix](docs/iradix.md) | Branch immutable radix snapshots and scan byte prefixes in order |
 | [kdtree](pkg/kdtree) | Find exact nearest and radius neighbors and cluster points with DBSCAN |
@@ -19,6 +20,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [normalize](pkg/normalize) | Normalize and check Unicode 18.0.0 text in NFC, NFD, NFKC and NFKD |
 | [rtree](pkg/rtree) | Search static closed rectangles for intersections and nearest boxes with a packed Hilbert R-tree |
 | [segment](pkg/segment) | Find Unicode 18 word and sentence boundaries and visit alphanumeric word spans |
+| [stem](pkg/stem) | Stem lowercase English words with Snowball Porter2 3.2.1 |
 | [suffixarray](pkg/suffixarray) | Search a fixed byte corpus and compare suffix prefixes |
 | [disjoint_set](pkg/disjoint_set) | Union–find and Kruskal minimum spanning forests |
 | [graph](pkg/graph) | PageRank, betweenness, all-pairs distances, minimum spanning forests, max flow and Leiden communities |

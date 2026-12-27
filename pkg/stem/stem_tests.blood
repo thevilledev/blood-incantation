@@ -1,0 +1,248 @@
+namespace incantation.stem
+
+// Expected results from snowballstemmer 3.2.1 (English).
+
+test "golden words" {
+    let cases: [(str, str); 10] = [
+        ("running", "run"), ("generously", "generous"), ("skies", "sky"),
+        ("dying", "die"), ("relational", "relat"), ("happiness", "happi"),
+        ("hopping", "hop"), ("national", "nation"), ("knightly", "knight"),
+        ("consistency", "consist"),
+    ]
+    for pair in cases {
+        assert english(pair.0) == pair.1
+    }
+}
+
+test "exceptions" {
+    let cases: [(str, str); 34] = [
+        ("skis", "ski"), ("idly", "idl"), ("gently", "gentl"),
+        ("ugly", "ugli"), ("early", "earli"), ("only", "onli"),
+        ("singly", "singl"), ("sky", "sky"), ("news", "news"),
+        ("howe", "howe"), ("atlas", "atlas"), ("cosmos", "cosmos"),
+        ("bias", "bias"), ("andes", "andes"), ("lying", "lie"),
+        ("tying", "tie"), ("vying", "vie"), ("inning", "inning"),
+        ("innings", "inning"), ("outing", "outing"), ("outings", "outing"),
+        ("canning", "canning"), ("herring", "herring"), ("earring", "earring"),
+        ("evening", "evening"), ("evenings", "evening"), ("proceed", "proceed"),
+        ("exceed", "exceed"), ("succeed", "succeed"), ("proceeded", "proceed"),
+        ("proceeding", "proceed"), ("proceeds", "proceed"), ("succeeding", "succeed"),
+        ("exceedingly", "exceed"),
+    ]
+    for pair in cases {
+        assert english(pair.0) == pair.1
+    }
+}
+
+test "regions" {
+    let cases: [(str, str); 32] = [
+        ("generate", "generat"), ("generally", "general"), ("generic", "generic"),
+        ("generous", "generous"), ("generation", "generat"), ("communication", "communic"),
+        ("communism", "communism"), ("community", "communiti"), ("arsenal", "arsenal"),
+        ("arsenic", "arsenic"), ("past", "past"), ("paste", "paste"),
+        ("pasted", "paste"), ("pasting", "paste"), ("pastes", "paste"),
+        ("universe", "univers"), ("universal", "universal"), ("university", "universiti"),
+        ("lateral", "lateral"), ("laterally", "lateral"), ("later", "later"),
+        ("emerge", "emerg"), ("emergency", "emergenc"), ("organ", "organ"),
+        ("organic", "organic"), ("organize", "organiz"), ("organization", "organiz"),
+        ("international", "internat"), ("internal", "internal"), ("internment", "internment"),
+        ("interval", "interval"), ("interference", "interfer"),
+    ]
+    for pair in cases {
+        assert english(pair.0) == pair.1
+    }
+}
+
+test "apostrophes and plurals" {
+    let cases: [(str, str); 41] = [
+        ("a", "a"), ("be", "be"), ("us", "us"),
+        ("as", "as"), ("y", "y"), ("by", "by"),
+        ("'", "'"), ("''", "''"), ("'a", "'a"),
+        ("'eat", "eat"), ("'running", "run"), ("dog's", "dog"),
+        ("dog's'", "dog"), ("dogs'", "dog"), ("dogs", "dog"),
+        ("classes", "class"), ("caresses", "caress"), ("ponies", "poni"),
+        ("ties", "tie"), ("cries", "cri"), ("flies", "fli"),
+        ("lied", "lie"), ("tried", "tri"), ("worried", "worri"),
+        ("died", "die"), ("spied", "spi"), ("gas", "gas"),
+        ("this", "this"), ("gaps", "gap"), ("kiwis", "kiwi"),
+        ("status", "status"), ("stress", "stress"), ("boss", "boss"),
+        ("shoes", "shoe"), ("movies", "movi"), ("cats", "cat"),
+        ("bees", "bee"), ("boys", "boy"), ("toys", "toy"),
+        ("keys", "key"), ("churches", "church"),
+    ]
+    for pair in cases {
+        assert english(pair.0) == pair.1
+    }
+}
+
+test "verb suffixes" {
+    let cases: [(str, str); 57] = [
+        ("feed", "feed"), ("agreed", "agre"), ("freed", "freed"),
+        ("speed", "speed"), ("greed", "greed"), ("bleeding", "bleed"),
+        ("bled", "bled"), ("plastered", "plaster"), ("motoring", "motor"),
+        ("sing", "sing"), ("meeting", "meet"), ("eating", "eat"),
+        ("failing", "fail"), ("supposedly", "suppos"), ("carelessly", "careless"),
+        ("decidedly", "decid"), ("allegedly", "alleg"), ("willingly", "will"),
+        ("amazingly", "amaz"), ("seeded", "seed"), ("seeing", "see"),
+        ("weeping", "weep"), ("being", "be"), ("crying", "cri"),
+        ("hating", "hate"), ("conflated", "conflat"), ("troubled", "troubl"),
+        ("sized", "size"), ("bubbling", "bubbl"), ("fizzing", "fizz"),
+        ("hopped", "hop"), ("planned", "plan"), ("rubbing", "rub"),
+        ("added", "add"), ("egged", "egg"), ("offing", "off"),
+        ("ebbing", "ebb"), ("oddness", "odd"), ("padded", "pad"),
+        ("muffled", "muffl"), ("puffing", "puf"), ("tagged", "tag"),
+        ("swimming", "swim"), ("tapping", "tap"), ("stirring", "stir"),
+        ("sitting", "sit"), ("hoping", "hope"), ("filing", "file"),
+        ("winking", "wink"), ("fixing", "fix"), ("boxing", "box"),
+        ("snowing", "snow"), ("played", "play"), ("paying", "pay"),
+        ("trusting", "trust"), ("jumped", "jump"), ("missed", "miss"),
+    ]
+    for pair in cases {
+        assert english(pair.0) == pair.1
+    }
+}
+
+test "vowels and consonantal y" {
+    let cases: [(str, str); 31] = [
+        ("yell", "yell"), ("yellow", "yellow"), ("yearly", "year"),
+        ("yay", "yay"), ("yoyo", "yoyo"), ("say", "say"),
+        ("says", "say"), ("happy", "happi"), ("happyly", "happyli"),
+        ("spy", "spi"), ("shy", "shi"), ("play", "play"),
+        ("day", "day"), ("fly", "fli"), ("try", "tri"),
+        ("boyish", "boyish"), ("joyfully", "joy"), ("buying", "buy"),
+        ("enjoying", "enjoy"), ("enjoyingness", "enjoying"), ("yyys", "yyy"),
+        ("syzygy", "syzygi"), ("rhythm", "rhythm"), ("dryly", "dryli"),
+        ("dryer", "dryer"), ("slyly", "slyli"), ("yachting", "yacht"),
+        ("obeying", "obey"), ("yodelled", "yodel"), ("my", "my"),
+        ("skying", "ski"),
+    ]
+    for pair in cases {
+        assert english(pair.0) == pair.1
+    }
+}
+
+test "derivational endings" {
+    let cases: [(str, str); 41] = [
+        ("conditional", "condit"), ("rational", "ration"), ("valenci", "valenc"),
+        ("hesitanci", "hesit"), ("digitizer", "digit"), ("conformabli", "conform"),
+        ("radicalli", "radic"), ("differentli", "differ"), ("vileli", "vile"),
+        ("analogousli", "analog"), ("vietnamization", "vietnam"), ("predication", "predic"),
+        ("operator", "oper"), ("feudalism", "feudal"), ("decisiveness", "decis"),
+        ("hopefulness", "hope"), ("callousness", "callous"), ("formaliti", "formal"),
+        ("sensitiviti", "sensit"), ("sensibiliti", "sensibl"), ("possibly", "possibl"),
+        ("geologist", "geolog"), ("archaeologist", "archaeolog"), ("biology", "biolog"),
+        ("analogi", "analog"), ("analogies", "analog"), ("abogi", "abogi"),
+        ("fully", "fulli"), ("carefully", "care"), ("fearlessly", "fearless"),
+        ("triplicate", "triplic"), ("formative", "format"), ("formalize", "formal"),
+        ("electriciti", "electr"), ("electrical", "electr"), ("hopeful", "hope"),
+        ("goodness", "good"), ("adoption", "adopt"), ("operative", "oper"),
+        ("creative", "creativ"), ("talkative", "talkat"),
+    ]
+    for pair in cases {
+        assert english(pair.0) == pair.1
+    }
+}
+
+test "deep regions and final letters" {
+    let cases: [(str, str); 37] = [
+        ("revival", "reviv"), ("allowance", "allow"), ("inference", "infer"),
+        ("airliner", "airlin"), ("gyroscopic", "gyroscop"), ("adjustable", "adjust"),
+        ("defensible", "defens"), ("irritant", "irrit"), ("replacement", "replac"),
+        ("adjustment", "adjust"), ("dependent", "depend"), ("homologou", "homologou"),
+        ("activate", "activ"), ("angulariti", "angular"), ("homologous", "homolog"),
+        ("effective", "effect"), ("bowdlerize", "bowdler"), ("propulsion", "propuls"),
+        ("region", "region"), ("reunion", "reunion"), ("probate", "probat"),
+        ("rate", "rate"), ("cease", "ceas"), ("controll", "control"),
+        ("roll", "roll"), ("control", "control"), ("falling", "fall"),
+        ("tanned", "tan"), ("tied", "tie"), ("ski", "ski"),
+        ("blue", "blue"), ("bottle", "bottl"), ("file", "file"),
+        ("axe", "axe"), ("awe", "awe"), ("cave", "cave"),
+        ("trouble", "troubl"),
+    ]
+    for pair in cases {
+        assert english(pair.0) == pair.1
+    }
+}
+
+test "step two" {
+    let cases: [(str, str); 35] = [
+        ("bababational", "babab"), ("bababtional", "bababt"), ("bababenci", "babab"),
+        ("bababanci", "babab"), ("babababli", "babab"), ("bababentli", "babab"),
+        ("bababizer", "babab"), ("bababization", "babab"), ("bababation", "babab"),
+        ("bababator", "babab"), ("bababalism", "babab"), ("bababaliti", "babab"),
+        ("bababalli", "babab"), ("bababfulness", "babab"), ("bababousli", "babab"),
+        ("bababousness", "babab"), ("bababiveness", "babab"), ("bababiviti", "babab"),
+        ("bababbiliti", "bababbl"), ("bababbli", "bababbl"), ("bababogist", "bababog"),
+        ("babablogi", "babablog"), ("bababfulli", "babab"), ("babablessli", "bababless"),
+        ("bababcli", "bababc"), ("bababdli", "bababd"), ("bababeli", "babab"),
+        ("bababgli", "bababg"), ("bababhli", "bababh"), ("bababkli", "bababk"),
+        ("bababmli", "bababm"), ("bababnli", "bababn"), ("bababrli", "bababr"),
+        ("bababtli", "bababt"), ("bababvli", "bababvli"),
+    ]
+    for pair in cases {
+        assert english(pair.0) == pair.1
+    }
+}
+
+test "step three" {
+    let cases: [(str, str); 9] = [
+        ("bababationalli", "babab"), ("bababtionalli", "bababt"), ("bababalize", "babab"),
+        ("bababicate", "babab"), ("bababiciti", "babab"), ("bababical", "babab"),
+        ("bababful", "babab"), ("bababness", "babab"), ("bababative", "babab"),
+    ]
+    for pair in cases {
+        assert english(pair.0) == pair.1
+    }
+}
+
+test "step four" {
+    let cases: [(str, str); 20] = [
+        ("bababal", "babab"), ("bababance", "babab"), ("bababence", "babab"),
+        ("bababer", "babab"), ("bababic", "babab"), ("bababable", "babab"),
+        ("bababible", "babab"), ("bababant", "babab"), ("bababement", "babab"),
+        ("bababment", "babab"), ("bababent", "babab"), ("bababism", "babab"),
+        ("bababate", "babab"), ("bababiti", "babab"), ("bababous", "babab"),
+        ("bababive", "babab"), ("bababize", "babab"), ("bababsion", "bababs"),
+        ("bababtion", "bababt"), ("bababzion", "bababzion"),
+    ]
+    for pair in cases {
+        assert english(pair.0) == pair.1
+    }
+}
+
+test "empty and multibyte words" {
+    assert english("") == ""
+    assert english("éy") == "éy"
+    assert english("東京") == "東京"
+    assert english("ありがとう") == "ありがとう"
+    assert english("café") == "café"
+    assert english("cafés") == "café"
+    assert english("aéing") == "aée"
+    assert english("naïvely") == "naïv"
+    assert english("dog’s") == "dog"
+    assert english("dogs’") == "dog"
+    assert english("’hopping") == "hop"
+}
+
+// For stems ending in k, no later step applies. Scan the preceding
+// letters directly for the vowel that permits dropping a plural s.
+priv fn naive_plural(prefix: str) -> str {
+    for c: u32 in prefix.chars() {
+        if c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' {
+            return "${prefix}k"
+        }
+    }
+    "${prefix}ks"
+}
+
+test "plural removal agrees with a direct vowel scan" {
+    let alphabet: [str; 9] = ["a", "b", "c", "e", "i", "o", "u", "k", "n"]
+    for a in alphabet {
+        for b in alphabet {
+            for c in alphabet {
+                let prefix = "$a$b$c"
+                assert english("${prefix}ks") == naive_plural(prefix)
+            }
+        }
+    }
+}
