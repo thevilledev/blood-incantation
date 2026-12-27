@@ -16,6 +16,7 @@
 - Add systematic Reed–Solomon encoding, parity verification and missing shard recovery to erasure.
 - Speed up erasure encoding, verification and repair with 32-byte SIMD lookups.
 - Add mixed-radix and Bluestein FFTs, real transforms and linear convolution.
+- Add DAG transitive reduction and critical paths with earliest and latest task starts.
 - Add weighted personalized PageRank with seed-based restarts and dangling mass redistribution.
 - Add seeded Leiden community detection and modularity for weighted undirected graphs.
 - Add bridges, cut vertices and vertex-biconnected blocks for undirected multigraphs.
