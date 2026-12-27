@@ -19,6 +19,8 @@ pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.I
         let data = read(args[1], "UnicodeData", "0736451de439ae7baf1425136617da495e09ee5afbe6e394374db7009ea08950")
         let props = read(args[1], "DerivedNormalizationProps", "98ac7f67d985fe781e317f6182e885e94cabb0c314769e6dd73e48b226931ccd")
         std.sys.Stdio.write_out(generate(data, props))?
+    } else if args[0] == "generate-translit" {
+        std.sys.Stdio.write_out(generate_translit(args[1]))?
     } else if args[0] == "generate-linebreak" {
         std.sys.Stdio.write_out(generate_linebreak(args[1]))?
     } else if args[0] == "verify-linebreak" {
