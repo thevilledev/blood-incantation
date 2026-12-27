@@ -1,0 +1,32 @@
+namespace bench
+
+priv fn measure_routes(label: str, edges: Vec<(graph.NodeId, graph.NodeId, u64)>) needs { std.sys.Stdio } fails { std.sys.IoError, graph.Error, incantation.graph.Error } {
+    let g = graph.CsrDiGraph.from_weighted_edges(10_000, edges.view_of())?
+    let start = std.perf.now_ns()
+    let routes = incantation.graph.shortest_routes(g, 0, 9999, 10)?
+    let elapsed = std.perf.now_ns() - start
+    let total: u64 = 0
+    for route in routes { total += route.cost }
+    report("routes $label n=10000 edges=${edges.len()} k=10 found=${routes.len()} ns=$elapsed total=$total")?
+}
+
+priv fn run_routes() needs { std.sys.Stdio } fails { std.sys.IoError, graph.Error, incantation.graph.Error } {
+    let edges: Vec<(graph.NodeId, graph.NodeId, u64)> = []
+    for u: u64 in 0..10_000 {
+        if u % 100 != 0 {
+            edges.push((id(u - 1), id(u), 1))
+            edges.push((id(u), id(u - 1), 1))
+        }
+        if u >= 100 {
+            edges.push((id(u - 100), id(u), 1))
+            edges.push((id(u), id(u - 100), 1))
+        }
+    }
+    measure_routes("grid", edges)?
+    edges.clear()
+    for i: u64 in 0..60_000 {
+        let bits = std.hash.mix64(i + 37)
+        edges.push((id(i / 6), id(bits % 10_000), 1 + (bits >> 32) % 100))
+    }
+    measure_routes("random", edges)?
+}
