@@ -1,0 +1,40 @@
+namespace bench
+
+priv fn fft_signal(n: u64) -> Vec<f64> {
+    let values: Vec<f64> = []
+    for k: u64 in 0..n { values.push((k % 17).to_f64() / 17.0) }
+    move values
+}
+
+priv fn direct_convolution(x: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(x.len() * 2 - 1, 0.0)
+    for i: u64 in 0..x.len() {
+        for j: u64 in 0..x.len() { out[i + j] += x[i] * x[j] }
+    }
+    move out
+}
+
+priv fn run_fft() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let sizes: Vec<u64> = [1024, 65536, 100000, 65537]
+    for n in sizes {
+        let .Some(plan) = incantation.fft.Plan.new(n) else { assert false; return }
+        let re = fft_signal(n)
+        let im: Vec<f64> = Vec.filled(n, 0.0)
+        let start = std.perf.now_ns()
+        assert plan.forward(mut re, mut im)
+        let elapsed = std.perf.now_ns() - start
+        assert re[0] > 0.0
+        report("fft n=$n forward_ns=$elapsed")?
+    }
+    let lengths: Vec<u64> = [1024, 2048, 2561, 3072, 3584, 4096]
+    for n in lengths {
+        let x = fft_signal(n)
+        let start = std.perf.now_ns()
+        let expected = direct_convolution(x)
+        let split = std.perf.now_ns()
+        let out = incantation.fft.convolve(x, x)
+        let end = std.perf.now_ns()
+        assert (out[n] - expected[n]).abs() < 1e-8
+        report("fft convolution n=$n direct_ns=${split - start} convolve_ns=${end - split}")?
+    }
+}

@@ -1,0 +1,117 @@
+namespace incantation.fft
+
+// NumPy 2.5.3: np.fft.fft([1,2,3,4,5]) and np.convolve([1,2,3],[0,1,0.5]).
+test "NumPy signs, bin order and full convolution" {
+    let .Some(p) = Plan.new(5) else { assert false; return }
+    let re: Vec<f64> = [1.0, 2.0, 3.0, 4.0, 5.0]
+    let im: Vec<f64> = Vec.filled(5, 0.0)
+    assert p.forward(mut re, mut im)
+    let expected: Vec<f64> = [0.0, 3.4409548011779334, 0.8122992405822659, -0.8122992405822659, -3.4409548011779334]
+    assert (re[0] - 15.0).abs() < 1e-13
+    for k: u64 in 0..5 {
+        if k > 0 { assert (re[k] + 2.5).abs() < 1e-13 }
+        assert (im[k] - expected[k]).abs() < 1e-13
+    }
+    let linear: Vec<f64> = [0.0, 1.0, 2.5, 4.0, 1.5]
+    assert convolve([1.0, 2.0, 3.0], [0.0, 1.0, 0.5]) == linear
+}
+
+priv fn signal(n: u64, seed: u64) -> Vec<f64> {
+    let values: Vec<f64> = []
+    for i: u64 in 0..n {
+        values.push((std.hash.mix64(seed + i) % 2048).to_f64() / 1024.0 - 1.0)
+    }
+    move values
+}
+
+priv fn dft(x: [f64], y: [f64]) -> (Vec<f64>, Vec<f64>) {
+    let n = x.len()
+    let re: Vec<f64> = Vec.filled(n, 0.0)
+    let im: Vec<f64> = Vec.filled(n, 0.0)
+    for k: u64 in 0..n {
+        for j: u64 in 0..n {
+            let angle = -2.0 * std.f64.PI * ((k * j) % n).to_f64() / n.to_f64()
+            let (s, c) = angle.sin_cos()
+            re[k] += x[j] * c - y[j] * s
+            im[k] += x[j] * s + y[j] * c
+        }
+    }
+    (move re, move im)
+}
+
+priv fn assert_relative(actual: [f64], expected: [f64], tolerance: f64) {
+    assert actual.len() == expected.len()
+    let error = 0.0
+    let norm = 0.0
+    for k: u64 in 0..actual.len() {
+        let diff = actual[k] - expected[k]
+        error += diff * diff
+        norm += expected[k] * expected[k]
+    }
+    assert error.sqrt() <= tolerance * norm.sqrt()
+}
+
+priv fn assert_transforms(n: u64) {
+    let .Some(p) = Plan.new(n) else { assert false; return }
+    assert p.len() == n
+    let tolerance = 1e-12 * n.to_f64().log2()
+    let x = signal(n, 11)
+    let y = signal(n, 123)
+    let re = x.clone()
+    let im = y.clone()
+    assert p.forward(mut re, mut im)
+    if n <= 256 {
+        let (a, b) = dft(x, y)
+        assert_relative(re, a, tolerance)
+        assert_relative(im, b, tolerance)
+    }
+    assert p.inverse(mut re, mut im)
+    assert_relative(re, x, tolerance)
+    assert_relative(im, y, tolerance)
+    let .Some((r, i)) = p.real_forward(x) else { assert false; return }
+    assert r.len() == n / 2 + 1 && i.len() == r.len()
+    assert i[0] == 0.0
+    if n % 2 == 0 { assert i[n / 2] == 0.0 }
+    let .Some(restored) = p.real_inverse(r, i) else { assert false; return }
+    assert_relative(restored, x, tolerance)
+}
+
+test "complex DFT and real and complex round trips for smooth and prime lengths" {
+    for n: u64 in 1..=256 { assert_transforms(n) }
+    assert_transforms(1009)
+    assert_transforms(10007)
+}
+
+test "linear convolution agrees with direct sums" {
+    let a = signal(3584, 1)
+    let b = signal(3073, 36)
+    let expected: Vec<f64> = Vec.filled(a.len() + b.len() - 1, 0.0)
+    for i: u64 in 0..a.len() {
+        for j: u64 in 0..b.len() { expected[i + j] += a[i] * b[j] }
+    }
+    assert_relative(convolve(a, b), expected, 1e-12)
+    assert convolve([], b).is_empty()
+}
+
+test "invalid lengths and nonfinite data fail atomically" {
+    assert Plan.new(0) is .None
+    assert Plan.new(std.u64.MAX) is .None
+    let .Some(p) = Plan.new(3) else { assert false; return }
+    let x: Vec<f64> = [1.0, 2.0, 3.0]
+    let before = x.clone()
+    let short: Vec<f64> = [1.0]
+    assert !p.forward(mut x, mut short)
+    assert x == before && short[0] == 1.0
+    assert p.real_forward(short) is .None
+    assert p.real_inverse(short, short) is .None
+    let invalid: Vec<f64> = [std.f64.NAN, std.f64.INFINITY, std.f64.NEG_INFINITY]
+    for value in invalid {
+        let bad: Vec<f64> = [1.0, 2.0, value]
+        assert !p.inverse(mut bad, mut x)
+        assert !p.forward(mut x, mut bad)
+        assert x == before && bad[0] == 1.0 && bad[1] == 2.0
+        assert p.real_forward(bad) is .None
+        assert p.real_inverse([0.0, 1.0], [0.0, value]) is .None
+        assert convolve(bad, x).is_empty()
+    }
+}

@@ -15,6 +15,7 @@ Package {
         Dep { name: "incantation.ddsketch" },
         Dep { name: "incantation.distance" },
         Dep { name: "incantation.erasure" },
+        Dep { name: "incantation.fft" },
         Dep { name: "incantation.hash" },
         Dep { name: "incantation.hnsw" },
         Dep { name: "incantation.iradix" },
