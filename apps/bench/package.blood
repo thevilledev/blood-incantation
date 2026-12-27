@@ -22,6 +22,7 @@ Package {
         Dep { name: "incantation.faiss" },
         Dep { name: "incantation.iradix" },
         Dep { name: "incantation.kdtree" },
+        Dep { name: "incantation.language" },
         Dep { name: "incantation.linalg" },
         Dep { name: "incantation.linebreak" },
         Dep { name: "incantation.hyphen" },

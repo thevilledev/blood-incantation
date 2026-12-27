@@ -26,6 +26,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [qr](pkg/qr) | Encode Model 2 QR codes at all four correction levels. [Terminal example](docs/qr.md) |
 | [rtree](pkg/rtree) | Search static closed rectangles for intersections and nearest boxes with a packed Hilbert R-tree |
 | [sample](pkg/sample) | Draw weighted choices, uniform subsets, reservoirs and exponential, gamma, Poisson and binomial variates. Seeded streams differ from NumPy and are unsuitable for secrets. |
+| [language](pkg/language) | Detect 70 languages with ISO 639-3 codes and whatlang 0.18.0 confidence. Use at least 50 letters when possible. Only the first 8 KiB count. |
 | [segment](pkg/segment) | Find Unicode 18 word and sentence boundaries and visit alphanumeric word spans |
 | [textsplit](pkg/textsplit) | Split text into trimmed UTF-8 spans with a caller-supplied token budget and optional overlap |
 | [stats](pkg/stats) | Merge running summaries, evaluate distribution tails and normal quantiles, run Welch and KS tests and compute Pearson and Spearman correlations |

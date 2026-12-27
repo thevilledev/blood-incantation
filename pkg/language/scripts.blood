@@ -1,0 +1,143 @@
+namespace incantation.language
+
+// Script IDs and ranges from whatlang 0.18.0 src/scripts/{detect,chars}.rs.
+priv const LATIN: u64 = 0
+priv const CYRILLIC: u64 = 1
+priv const ARABIC: u64 = 2
+priv const MANDARIN: u64 = 3
+priv const DEVANAGARI: u64 = 4
+priv const HEBREW: u64 = 5
+priv const ETHIOPIC: u64 = 6
+priv const GEORGIAN: u64 = 7
+priv const BENGALI: u64 = 8
+priv const HANGUL: u64 = 9
+priv const HIRAGANA: u64 = 10
+priv const KATAKANA: u64 = 11
+priv const GREEK: u64 = 12
+priv const KANNADA: u64 = 13
+priv const TAMIL: u64 = 14
+priv const THAI: u64 = 15
+priv const GUJARATI: u64 = 16
+priv const GURMUKHI: u64 = 17
+priv const TELUGU: u64 = 18
+priv const MALAYALAM: u64 = 19
+priv const ORIYA: u64 = 20
+priv const MYANMAR: u64 = 21
+priv const SINHALA: u64 = 22
+priv const KHMER: u64 = 23
+priv const ARMENIAN: u64 = 24
+priv const UNKNOWN: u64 = 25
+
+// Fold the fullwidth ASCII forms before both script voting and scoring.
+priv fn fold_width(c: u64) -> u64 {
+    if c >= 0xFF01 && c <= 0xFF5E { return c - 0xFEE0 }
+    if c == 0x3000 { return 32 }
+    c
+}
+
+priv fn script_of(c: u64) -> u64 {
+    if c >= 97 && c <= 122 { return LATIN }
+    if c >= 65 && c <= 90 { return LATIN }
+    if c >= 0x0080 && c <= 0x00FF { return LATIN }
+    if c >= 0x0100 && c <= 0x017F { return LATIN }
+    if c >= 0x0180 && c <= 0x024F { return LATIN }
+    if c >= 0x0250 && c <= 0x02AF { return LATIN }
+    if c >= 0x1D00 && c <= 0x1D7F { return LATIN }
+    if c >= 0x1D80 && c <= 0x1DBF { return LATIN }
+    if c >= 0x1E00 && c <= 0x1EFF { return LATIN }
+    if c >= 0x2100 && c <= 0x214F { return LATIN }
+    if c >= 0x2C60 && c <= 0x2C7F { return LATIN }
+    if c >= 0xA720 && c <= 0xA7FF { return LATIN }
+    if c >= 0xAB30 && c <= 0xAB6F { return LATIN }
+    if c >= 0x0400 && c <= 0x0484 { return CYRILLIC }
+    if c >= 0x0487 && c <= 0x052F { return CYRILLIC }
+    if c >= 0x2DE0 && c <= 0x2DFF { return CYRILLIC }
+    if c >= 0xA640 && c <= 0xA69D { return CYRILLIC }
+    if c == 0x1D2B { return CYRILLIC }
+    if c == 0x1D78 { return CYRILLIC }
+    if c == 0xA69F { return CYRILLIC }
+    if c >= 0x0600 && c <= 0x06FF { return ARABIC }
+    if c >= 0x0750 && c <= 0x07FF { return ARABIC }
+    if c >= 0x08A0 && c <= 0x08FF { return ARABIC }
+    if c >= 0xFB50 && c <= 0xFDFF { return ARABIC }
+    if c >= 0xFE70 && c <= 0xFEFF { return ARABIC }
+    if c >= 0x10E60 && c <= 0x10E7F { return ARABIC }
+    if c >= 0x1EE00 && c <= 0x1EEFF { return ARABIC }
+    if c >= 0x2E80 && c <= 0x2E99 { return MANDARIN }
+    if c >= 0x2E9B && c <= 0x2EF3 { return MANDARIN }
+    if c >= 0x2F00 && c <= 0x2FD5 { return MANDARIN }
+    if c == 0x3005 { return MANDARIN }
+    if c == 0x3007 { return MANDARIN }
+    if c >= 0x3021 && c <= 0x3029 { return MANDARIN }
+    if c >= 0x3038 && c <= 0x303B { return MANDARIN }
+    if c >= 0x3400 && c <= 0x4DB5 { return MANDARIN }
+    if c >= 0x4E00 && c <= 0x9FCC { return MANDARIN }
+    if c >= 0xF900 && c <= 0xFA6D { return MANDARIN }
+    if c >= 0xFA70 && c <= 0xFAD9 { return MANDARIN }
+    if c >= 0x0900 && c <= 0x097F { return DEVANAGARI }
+    if c >= 0xA8E0 && c <= 0xA8FF { return DEVANAGARI }
+    if c >= 0x1CD0 && c <= 0x1CFF { return DEVANAGARI }
+    if c >= 0x0590 && c <= 0x05FF { return HEBREW }
+    if c >= 0x1200 && c <= 0x139F { return ETHIOPIC }
+    if c >= 0x2D80 && c <= 0x2DDF { return ETHIOPIC }
+    if c >= 0xAB00 && c <= 0xAB2F { return ETHIOPIC }
+    if c >= 0x10A0 && c <= 0x10FF { return GEORGIAN }
+    if c >= 0x1C90 && c <= 0x1CBF { return GEORGIAN }
+    if c >= 0x0980 && c <= 0x09FF { return BENGALI }
+    if c >= 0xAC00 && c <= 0xD7AF { return HANGUL }
+    if c >= 0x1100 && c <= 0x11FF { return HANGUL }
+    if c >= 0x3130 && c <= 0x318F { return HANGUL }
+    if c >= 0x3200 && c <= 0x32FF { return HANGUL }
+    if c >= 0xA960 && c <= 0xA97F { return HANGUL }
+    if c >= 0xD7B0 && c <= 0xD7FF { return HANGUL }
+    if c >= 0xFFA0 && c <= 0xFFDC { return HANGUL }
+    if c >= 0xFF66 && c <= 0xFF9D { return KATAKANA }
+    if c >= 0x3040 && c <= 0x309F { return HIRAGANA }
+    if c >= 0x30A0 && c <= 0x30FF { return KATAKANA }
+    if c >= 0x0370 && c <= 0x03FF { return GREEK }
+    if c >= 0x0C80 && c <= 0x0CFF { return KANNADA }
+    if c >= 0x0B80 && c <= 0x0BFF { return TAMIL }
+    if c >= 0x0E00 && c <= 0x0E7F { return THAI }
+    if c >= 0x0A80 && c <= 0x0AFF { return GUJARATI }
+    if c >= 0x0A00 && c <= 0x0A7F { return GURMUKHI }
+    if c >= 0x0C00 && c <= 0x0C7F { return TELUGU }
+    if c >= 0x0D00 && c <= 0x0D7F { return MALAYALAM }
+    if c >= 0x0B00 && c <= 0x0B7F { return ORIYA }
+    if c >= 0x1000 && c <= 0x109F { return MYANMAR }
+    if c >= 0x0D80 && c <= 0x0DFF { return SINHALA }
+    if c >= 0x1780 && c <= 0x17FF { return KHMER }
+    if c >= 0x19E0 && c <= 0x19FF { return KHMER }
+    if c >= 0x0530 && c <= 0x058F { return ARMENIAN }
+    if c >= 0xFB13 && c <= 0xFB17 { return ARMENIAN }
+    UNKNOWN
+}
+
+priv fn single_language(script: u64) -> str {
+    match script {
+        BENGALI => "ben"
+        HANGUL => "kor"
+        GEORGIAN => "kat"
+        GREEK => "ell"
+        KANNADA => "kan"
+        TAMIL => "tam"
+        THAI => "tha"
+        GUJARATI => "guj"
+        GURMUKHI => "pan"
+        TELUGU => "tel"
+        MALAYALAM => "mal"
+        ORIYA => "ori"
+        MYANMAR => "mya"
+        SINHALA => "sin"
+        KHMER => "khm"
+        ETHIOPIC => "amh"
+        ARMENIAN => "hye"
+        HIRAGANA => "jpn"
+        KATAKANA => "jpn"
+        _ => ""
+    }
+}
+
+/// Supported ISO 639-3 codes in whatlang 0.18.0 language ID order.
+pub fn languages() -> Vec<str> {
+    "epo eng rus cmn spa por ita ben fra deu ukr kat ara hin jpn heb yid pol amh jav kor nob dan swe fin tur nld hun ces ell bul bel mar kan ron slv hrv srp mkd lit lav est tam vie urd tha guj uzb pan aze ind tel pes mal ori mya nep sin khm tuk aka zul sna afr lat slk cat tgl hye cym".split(" ")
+}

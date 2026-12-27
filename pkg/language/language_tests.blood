@@ -1,0 +1,93 @@
+namespace incantation.language
+
+// Golden codes and confidence from Rust whatlang 0.18.0, default method.
+priv fn expect_code(text: str, code: str) -> f64 {
+    let .Some(guess) = detect(text) else {
+        assert false
+        return 0.0
+    }
+    assert guess.code == code
+    assert guess.confidence >= 0.0 && guess.confidence <= 1.0
+    guess.confidence
+}
+
+test "whatlang mixed sentence examples" {
+    let english = expect_code("The quick brown fox jumps over the lazy dog and runs away from the hunters.", "eng")
+    assert english > 0.90633 && english < 0.90634
+    assert expect_code("Der schnelle braune Fuchs springt über den faulen Hund und läuft davon.", "deu") == 1.0
+    assert expect_code("Le renard brun saute par-dessus le chien paresseux et s'enfuit dans la forêt.", "fra") == 1.0
+    assert expect_code("Быстрая коричневая лиса прыгает через ленивую собаку.", "rus") == 1.0
+    assert expect_code("素早い茶色の狐がのろまな犬を飛び越える。", "jpn") == 1.0
+    let short = expect_code("ok", "hun")
+    assert short > 0.02312 && short < 0.02313
+    assert expect_code("19h15.", "epo") == 0.0
+}
+
+test "script decisions and bounded prefix" {
+    assert expect_code("Ελληνικά", "ell") == 1.0
+    assert expect_code("ภาษาไทย", "tha") == 1.0
+    assert expect_code("한국어", "kor") == 1.0
+    assert expect_code("ᲥᲐᲠᲗᲣᲚᲘ", "kat") == 1.0
+    assert expect_code("你好世界", "cmn") == 1.0
+    let han = "漢".repeat(18)
+    assert expect_code("${han}の", "jpn") == 0.5
+    assert expect_code("${han}漢の", "cmn") == 0.5
+    let spaces = " ".repeat(8191)
+    let inputs: Vec<str> = ["", "12345 !!!", "?!…", "１２３！", "١٢٣،", "${spaces}狐hello"]
+    for input in inputs { assert detect(input).is_none() }
+    let codes = languages()
+    assert codes.len() == 70
+    for i in 0..codes.len() {
+        assert codes[i].len() == 3
+        for j in 0..i { assert codes[i] != codes[j] }
+    }
+}
+
+// Independently enumerate overlapping windows and rank by pairwise
+// frequency comparisons, including descending scalar order on ties.
+priv fn naive_count(keys: Vec<u64>, key: u64) -> u64 {
+    let count: u64 = 0
+    for other in keys {
+        if other == key { count += 1 }
+    }
+    count
+}
+
+test "trigram ranks agree with naive window counts" {
+    let inputs: Vec<str> = ["a", "ab ab  ab", "a  b c", "ёж ещё ёж", "the other theatre", "äää aaa äää"]
+    for input in inputs {
+        let chars: Vec<u64> = [32]
+        for ch in input.chars() { chars.push(ch.to_u64()) }
+        chars.push(32)
+        let windows: Vec<u64> = []
+        let unique: Vec<u64> = []
+        for i in 0..chars.len() - 2 {
+            let a = chars[i]
+            let b = chars[i + 1]
+            let c = chars[i + 2]
+            if (a == 32 && b == 32) || (b == 32 && c == 32) { continue }
+            let key = a * 4398046511104 + b * 2097152 + c
+            windows.push(key)
+            if !unique.contains(key) { unique.push(key) }
+        }
+        let sample = sample_text(input)
+        assert sample.ranks.len() == unique.len()
+        for key in unique {
+            let n = naive_count(windows, key)
+            let rank: u64 = 0
+            for other in unique {
+                let m = naive_count(windows, other)
+                if m > n || (m == n && other > key) { rank += 1 }
+            }
+            assert (sample.ranks.lookup(key) ?? 999) == rank
+        }
+    }
+}
+
+test "width variants distinguish kana, Latin and Hangul" {
+    assert expect_code("ｶﾀｶﾅ", "jpn") == 1.0
+    assert expect_code("漢漢漢漢漢ｶﾞ", "jpn") == 0.5
+    assert detect("ﾞﾟ").is_none()
+    assert expect_code("Ｔｈｅ　ｑｕｉｃｋ　ｂｒｏｗｎ　ｆｏｘ", "eng") == expect_code("The quick brown fox", "eng")
+    assert expect_code("ﾡﾢ", "kor") == 1.0
+}
