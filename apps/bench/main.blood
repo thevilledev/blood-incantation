@@ -10,7 +10,7 @@ priv struct UsageError {}
 pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { UsageError, std.sys.IoError, graph.Error, incantation.bpe.Error, incantation.graph.Error, incantation.linalg.Error, std.Overflow, std.NotFound } {
     let args = std.os.args()
     let suite = if args.len() == 0 { "all" } else { args[0] }
-    let suites: Vec<str> = ["all", "distance", "graph", "aho", "bpe", "suffix", "minhash", "normalize", "hash", "hnsw", "iradix", "linalg"]
+    let suites: Vec<str> = ["all", "distance", "graph", "aho", "bm25", "bpe", "suffix", "minhash", "normalize", "hash", "hnsw", "iradix", "linalg"]
     if args.len() > 1 || !suites.contains(suite) {
         let usage = "usage: bench [${suites[0]}"
         for i: u64 in 1..suites.len() {
@@ -23,6 +23,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { UsageError, std.sys.I
     if suite == "all" || suite == "distance" { run_distance()? }
     if suite == "all" || suite == "graph" { run_graph()? }
     if suite == "all" || suite == "aho" { run_aho()? }
+    if suite == "all" || suite == "bm25" { run_bm25()? }
     if suite == "all" || suite == "bpe" { run_bpe()? }
     if suite == "all" || suite == "suffix" { suffix()? }
     if suite == "all" || suite == "minhash" { sketches()? }
