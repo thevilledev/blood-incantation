@@ -23,6 +23,7 @@ Package {
         Dep { name: "incantation.normalize" },
         Dep { name: "incantation.rtree" },
         Dep { name: "incantation.segment" },
+        Dep { name: "incantation.stem" },
         Dep { name: "incantation.suffixarray" },
     ]
 }
