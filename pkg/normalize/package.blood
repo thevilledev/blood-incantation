@@ -1,0 +1,5 @@
+Package {
+    name: "incantation.normalize"
+    src: "."
+    caps: []
+}

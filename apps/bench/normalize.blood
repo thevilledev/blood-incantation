@@ -1,0 +1,18 @@
+namespace bench
+
+priv fn time_nfc(label: str, input: str, expected: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    assert input.len() == 1048576
+    let start = std.perf.now_ns()
+    let output = incantation.normalize.normalize(input, .Nfc)
+    let elapsed = std.perf.now_ns() - start
+    assert output == expected
+    report("normalize $label bytes=${input.len()} nfc_ns=$elapsed")?
+}
+
+priv fn run_normalize() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let ascii = "text".repeat(262144)
+    let accented = "é ".repeat(262144)
+    time_nfc("ASCII", ascii, ascii)?
+    time_nfc("NFC", "é".repeat(524288), "é".repeat(524288))?
+    time_nfc("NFD", "é ".repeat(262144), accented)?
+}
