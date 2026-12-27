@@ -35,3 +35,27 @@ indices. Parsing takes linear time in the file size for a fixed schema.
 
 Verified against Node 22.24.0 and 24.22.3 on Linux x86-64. Chrome and
 Electron snapshots remain unverified.
+
+## Retained sizes
+
+```blood
+let kept = incantation.heapsnapshot.retention(snapshot)?
+let reachable_bytes = kept.retained[0]
+```
+
+For a reachable node at index `i`, `kept.retained[i]` counts its own bytes
+plus those of every object that would become unreachable if it disappeared.
+`kept.dominator[i]` gives the closest other node on every path from root
+index 0 to that node. The root and unreachable nodes have no dominator.
+Unreachable nodes retain only their own bytes. This can give a lower root
+total than memlab, which can include unreachable objects there.
+
+The graph skips weak references, self references and shortcuts from
+non-root nodes. It includes shortcuts from the root. The implementation
+omits memlab's rule that ignores references from non-page objects into
+page objects. The three Node 24 snapshots checked against memlab agreed
+on every reachable non-root size. Chrome page behavior remains unverified.
+
+The dominator pass takes O(E log V) time. Summing sizes from leaves to
+root takes O(V) time. Total working space is O(V + E). An empty snapshot
+or a sum exceeding u64 raises `incantation.graph.Error.InvalidParameters`.
