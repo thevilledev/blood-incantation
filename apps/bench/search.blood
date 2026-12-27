@@ -136,3 +136,26 @@ priv fn sketches() needs { std.sys.Stdio } fails { std.sys.IoError, std.Overflow
     }
     report("MinHash n=1010 build_ns=$build MAE=${error / 1010.0} recall=$hits/$positives false_positives=${ids.len() - hits}/${1010 - positives}")?
 }
+
+priv fn radix() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 100000
+    let keys: Vec<str> = []
+    for i: u64 in 0..n { keys.push("service/region/$i/route") }
+    let tree: incantation.iradix.Tree<u64> = incantation.iradix.Tree.new()
+    let versions: Vec<incantation.iradix.Snapshot> = [incantation.iradix.Snapshot.empty()]
+    let start = std.perf.now_ns()
+    for i: u64 in 0..n {
+        let next = tree.insert(versions[i], keys[i], i)
+        versions.push(next)
+    }
+    let build = std.perf.now_ns() - start
+    let sum: u64 = 0
+    let lookups = std.perf.now_ns()
+    for i: u64 in 0..n {
+        sum += tree.get(versions[i + 1], keys[i]) ?? n
+    }
+    let elapsed = std.perf.now_ns() - lookups
+    assert sum == n * (n - 1) / 2
+    let peak = std.perf.peak_rss_bytes() ?? 0
+    report("iradix versions=$n build_ns=$build lookup_ns=$elapsed peak_rss=$peak")?
+}

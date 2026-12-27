@@ -1,0 +1,204 @@
+namespace incantation.iradix
+
+/// Immutable root in its originating Tree. Copying a snapshot takes constant time.
+@derive(Copy, Eq)
+pub struct Snapshot { priv root: u64 }
+
+/// An append-only arena. Node zero represents the empty tree.
+pub struct Tree<V> {
+    priv nodes: Vec<Node>
+    priv keys: Vec<Vec<u8>>
+    priv values: Vec<V>
+}
+
+// The first depth bytes of keys[sample] encode the entire path. Splitting
+// and merging edges only changes indices, never the stored key bytes.
+priv struct Node {
+    priv sample: u64
+    priv depth: u64
+    priv value: Option<u64>
+    priv size: u64
+    priv children: Vec<u64>
+}
+
+pub fn Tree.new<V>() -> Tree<V> {
+    Tree { nodes: [Node { sample: 0, depth: 0, value: .None, size: 0, children: [] }],
+        keys: [], values: [] }
+}
+
+pub fn Snapshot.empty() -> Snapshot { Snapshot { root: 0 } }
+
+priv fn root<V>(t: Tree<V>, s: Snapshot) -> u64 {
+    if s.root < t.nodes.len() { s.root } else { 0 }
+}
+
+pub fn Tree.len<V>(t: Tree<V>, s: Snapshot) -> u64 { t.nodes[root(t, s)].size }
+
+priv fn common<V>(t: Tree<V>, id: u64, key: [u8], start: u64) -> u64 {
+    let node = t.nodes[id]
+    let end = std.num.min(node.depth, key.len())
+    let pos = start
+    while pos < end && t.keys[node.sample][pos] == key[pos] { pos += 1 }
+    pos
+}
+
+priv fn label<V>(t: Tree<V>, child: u64, depth: u64) -> u8 {
+    t.keys[t.nodes[child].sample][depth]
+}
+
+// Lower bound among siblings sorted by the first byte after the parent.
+priv fn slot<V>(t: Tree<V>, id: u64, byte: u8) -> u64 {
+    let node = t.nodes[id]
+    let lo: u64 = 0
+    let hi = node.children.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if label(t, node.children[mid], node.depth) < byte { lo = mid + 1 }
+        else { hi = mid }
+    }
+    lo
+}
+
+priv fn child_at<V>(t: Tree<V>, id: u64, pos: u64, byte: u8) -> u64 {
+    let node = t.nodes[id]
+    if pos == node.children.len() { return 0 }
+    let child = node.children[pos]
+    if label(t, child, node.depth) == byte { child } else { 0 }
+}
+
+/// Return the matched byte length and value, including a possible empty key.
+pub fn Tree.longest_prefix<V: std.Copy>(t: Tree<V>, s: Snapshot, key: [u8]) -> Option<(u64, V)> {
+    let best: Option<(u64, V)> = .None
+    let id = root(t, s)
+    let start: u64 = 0
+    while id != 0 {
+        let depth = t.nodes[id].depth
+        if common(t, id, key, start) != depth { break }
+        if t.nodes[id].value is .Some(i) { best = .Some((depth, t.values[i])) }
+        if depth == key.len() { break }
+        id = child_at(t, id, slot(t, id, key[depth]), key[depth])
+        start = depth
+    }
+    best
+}
+
+pub fn Tree.get<V: std.Copy>(t: Tree<V>, s: Snapshot, key: [u8]) -> Option<V> {
+    if t.longest_prefix(s, key) is .Some(pair) && pair.0 == key.len() { return .Some(pair.1) }
+    .None
+}
+
+/// Visit matching keys in byte order. Return false from visit to stop.
+pub fn Tree.walk_prefix<V>(t: Tree<V>, s: Snapshot, prefix: [u8], visit: ([u8], V) -> bool) -> bool {
+    let id = root(t, s)
+    let start: u64 = 0
+    while id != 0 {
+        let end = common(t, id, prefix, start)
+        if end == prefix.len() { break }
+        if end < t.nodes[id].depth { return true }
+        id = child_at(t, id, slot(t, id, prefix[end]), prefix[end])
+        start = end
+    }
+    if id == 0 { return true }
+    let stack: Vec<u64> = [id]
+    while stack.try_pop() is .Some(current) {
+        let node = t.nodes[current]
+        if node.value is .Some(i) && !visit(t.keys[i].view_of(), t.values[i]) { return false }
+        for j: u64 in 0..node.children.len() {
+            stack.push(node.children[node.children.len() - 1 - j])
+        }
+    }
+    true
+}
+
+priv fn save<V>(mut t: Tree<V>, depth: u64, value: Option<u64>, move children: Vec<u64>) -> u64 {
+    // Collapse a valueless unary branch directly to its surviving child.
+    if value is .None {
+        if children.len() == 0 { return 0 }
+        if children.len() == 1 { return children[0] }
+    }
+    let sample = if value is .Some(i) { i } else { t.nodes[children[0]].sample }
+    let size: u64 = if value is .Some(_) { 1 } else { 0 }
+    for child in children { size += t.nodes[child].size }
+    let id = t.nodes.len()
+    t.nodes.push(Node { sample, depth, value, size, children: move children })
+    id
+}
+
+priv fn split<V>(mut t: Tree<V>, id: u64, key: [u8], end: u64, entry: u64) -> u64 {
+    if id == 0 { return save(mut t, key.len(), .Some(entry), []) }
+    if end == key.len() { return save(mut t, end, .Some(entry), [id]) }
+    let leaf = save(mut t, key.len(), .Some(entry), [])
+    if key[end] < label(t, id, end) { return save(mut t, end, .None, [leaf, id]) }
+    save(mut t, end, .None, [id, leaf])
+}
+
+@derive(Copy)
+priv struct Step { priv parent: u64, priv pos: u64, priv missing: bool }
+
+priv fn rebuild<V>(mut t: Tree<V>, move path: Vec<Step>, replacement: u64) -> Snapshot {
+    let child = replacement
+    while path.try_pop() is .Some(step) {
+        let parent = step.parent
+        let depth = t.nodes[parent].depth
+        let value = t.nodes[parent].value
+        let children = t.nodes[parent].children.clone()
+        if step.missing {
+            children.push(child)
+            let i = children.len() - 1
+            while i > step.pos {
+                children[i] = children[i - 1]
+                i -= 1
+            }
+            children[i] = child
+        } else if child == 0 {
+            let _ = children.try_remove(step.pos)
+        } else {
+            children[step.pos] = child
+        }
+        child = save(mut t, depth, value, move children)
+    }
+    Snapshot { root: child }
+}
+
+priv fn update<V>(mut t: Tree<V>, s: Snapshot, key: [u8], entry: Option<u64>, prefix: bool) -> Snapshot {
+    let path: Vec<Step> = []
+    let id = root(t, s)
+    let start: u64 = 0
+    let replacement = loop {
+        let end = common(t, id, key, start)
+        if prefix && end == key.len() { break 0u64 }
+        if id == 0 || end < t.nodes[id].depth {
+            let .Some(i) = entry else { return s }
+            break split(mut t, id, key, end, i)
+        }
+        if end == key.len() {
+            if entry is .None && t.nodes[id].value is .None { return s }
+            let children = t.nodes[id].children.clone()
+            break save(mut t, end, entry, move children)
+        }
+        let pos = slot(t, id, key[end])
+        let child = child_at(t, id, pos, key[end])
+        path.push(Step { parent: id, pos, missing: child == 0 })
+        id = child
+        start = end
+    }
+    rebuild(mut t, move path, replacement)
+}
+
+/// Return a new version with key inserted or replaced.
+pub fn Tree.insert<V>(mut t: Tree<V>, s: Snapshot, key: [u8], move value: V) -> Snapshot {
+    let entry = t.values.len()
+    let bytes = key.to_vec()
+    t.keys.push(move bytes)
+    t.values.push(move value)
+    update(mut t, s, key, .Some(entry), false)
+}
+
+pub fn Tree.remove<V>(mut t: Tree<V>, s: Snapshot, key: [u8]) -> Snapshot {
+    update(mut t, s, key, .None, false)
+}
+
+/// Drop the whole matching subtree, including prefixes ending inside an edge.
+pub fn Tree.remove_prefix<V>(mut t: Tree<V>, s: Snapshot, prefix: [u8]) -> Snapshot {
+    update(mut t, s, prefix, .None, true)
+}

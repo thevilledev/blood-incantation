@@ -1,0 +1,90 @@
+namespace incantation.iradix
+
+priv fn scan(t: Tree<u64>, s: Snapshot, prefix: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let complete = t.walk_prefix(s, prefix) { _, value =>
+        out.push(value)
+        true
+    }
+    assert complete
+    out
+}
+
+// Expected order and longest matches from hashicorp/go-immutable-radix/v2 v2.1.0.
+test "branches share untouched keys and split compressed edges" {
+    let t: Tree<u64> = Tree.new()
+    let a = t.insert(Snapshot.empty(), "foobar", 1)
+    a = t.insert(a, "foobaz", 2)
+    a = t.insert(a, "foo", 3)
+    a = t.insert(a, "food", 4)
+    a = t.insert(a, "bar", 5)
+    assert t.remove(a, "foob") == a
+    let b = t.remove_prefix(a, "foob")
+    let c = t.insert(b, "foo", 9)
+    assert t.len(a) == 5 && t.len(b) == 3 && t.len(c) == 3
+    assert scan(t, a, "") == [5u64, 3, 1, 2, 4]
+    assert scan(t, a, "foob") == [1u64, 2]
+    assert scan(t, b, "") == [5u64, 3, 4]
+    assert scan(t, c, "") == [5u64, 9, 4]
+    assert t.longest_prefix(a, "foobar!") is .Some(p) && p.0 == 6 && p.1 == 1
+    assert t.longest_prefix(a, "fooba") is .Some(q) && q.0 == 3 && q.1 == 3
+    assert t.longest_prefix(a, "fo") is .None
+    let d = t.remove(a, "foobar")
+    assert t.get(d, "foobar") is .None
+    assert t.get(d, "foobaz") == .Some(2)
+    assert t.get(a, "foobar") == .Some(1)
+    assert t.nodes[d.root].children[0] == t.nodes[a.root].children[0]
+}
+
+test "binary order, empty fallback and early stopping" {
+    let t: Tree<u64> = Tree.new()
+    let g = t.insert(Snapshot.empty(), [255], 1)
+    g = t.insert(g, [0, 255], 2)
+    g = t.insert(g, [0], 3)
+    g = t.insert(g, "", 4)
+    g = t.insert(g, [0, 0], 5)
+    g = t.insert(g, [128], 6)
+    assert scan(t, g, "") == [4u64, 3, 5, 2, 6, 1]
+    assert scan(t, g, [0]) == [3u64, 5, 2]
+    assert t.longest_prefix(g, "x") is .Some(p) && p.0 == 0 && p.1 == 4
+    let h = t.remove(g, "")
+    assert t.len(h) == 5 && t.longest_prefix(h, "x") is .None
+    assert t.remove_prefix(g, "") == Snapshot.empty()
+    let complete = t.walk_prefix(g, [0]) { key, value =>
+        assert key.len() == 1 && value == 3
+        false
+    }
+    assert !complete
+}
+
+test "branching versions agree with independent flat maps" {
+    let t: Tree<u64> = Tree.new()
+    let roots: Vec<Snapshot> = [Snapshot.empty()]
+    let maps: Vec<Vec<u64>> = [Vec.filled(256, 0)]
+    for i: u64 in 1..=1024 {
+        let hash = std.hash.mix64(i)
+        let base = if i <= 256 || i % 7 != 0 { i - 1 } else { hash % i }
+        let byte = if i <= 256 { 256 - i } else { hash % 256 }
+        let key: [u8; 2] = [42, byte.to_u8()]
+        let expected = maps[base].clone()
+        let s = roots[base]
+        if i > 256 && i % 3 == 0 {
+            s = t.remove(s, key)
+            expected[byte] = 0
+        } else {
+            s = t.insert(s, key, i)
+            expected[byte] = i
+        }
+        roots.push(s)
+        maps.push(move expected)
+    }
+    for i: u64 in 0..roots.len() {
+        let count: u64 = 0
+        for j: u64 in 0..256 {
+            let key: [u8; 2] = [42, j.to_u8()]
+            assert (t.get(roots[i], key) ?? 0) == maps[i][j]
+            if maps[i][j] != 0 { count += 1 }
+        }
+        assert t.len(roots[i]) == count
+    }
+}
