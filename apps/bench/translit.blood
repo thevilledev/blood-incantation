@@ -1,0 +1,22 @@
+namespace bench
+
+priv fn translit_sample(label: str, phrase: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let size: u64 = 1048576
+    let input = phrase.repeat(size / phrase.len())
+    input.push(" ".repeat(size - input.len()))
+    assert input.len() == size
+    let start = std.perf.now_ns()
+    let output = incantation.translit.ascii(input)
+    let ascii_ns = std.perf.now_ns() - start
+    let slug_start = std.perf.now_ns()
+    let slug = incantation.translit.slug(input, std.u64.MAX)
+    let slug_ns = std.perf.now_ns() - slug_start
+    assert std.text.is_ascii(output) && !slug.is_empty()
+    report("translit $label bytes=$size ascii_ns=$ascii_ns slug_ns=$slug_ns ascii_bytes=${output.len()} slug_bytes=${slug.len()}")?
+}
+
+priv fn run_translit() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    translit_sample("ASCII", "Hello, World! The quick brown fox. ")?
+    translit_sample("Cyrillic", "Борис читает книгу. Привет, мир! ")?
+    translit_sample("Chinese", "深圳是中国的一座城市。北京上海广州。")?
+}

@@ -30,6 +30,7 @@ Package {
         Dep { name: "incantation.sample" },
         Dep { name: "incantation.segment" },
         Dep { name: "incantation.textsplit" },
+        Dep { name: "incantation.translit" },
         Dep { name: "incantation.stats" },
         Dep { name: "incantation.stem" },
         Dep { name: "incantation.suffixarray" },
