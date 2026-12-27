@@ -112,7 +112,7 @@ pub fn minimum_spanning_forest<N>(g: graph.CsrUnGraph<N, i64>) -> Vec<incantatio
             if i < v { edges.push(incantation.disjoint_set.Edge { a: i, b: v, weight: weights[j] }) }
         }
     }
-    incantation.disjoint_set.kruskal(g.node_count(), edges)?
+    incantation.disjoint_set.kruskal_owned(g.node_count(), move edges)?
 }
 
 pub struct Distances {

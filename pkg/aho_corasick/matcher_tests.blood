@@ -92,9 +92,25 @@ test "offset overflow rejects the entire chunk before emission" {
     m.feed_stream(mut stream, "a") { hit => hits.push(hit) }?
     let rejected = false
     m.feed_stream(mut stream, "bb") { hit => hits.push(hit) } catch {
-        std.Overflow {} => { rejected = true }
+        std.Overflow {} => { rejected = true }, _ => ?
     }
     assert rejected && hits.len() == 0
     m.feed_stream(mut stream, "b") { hit => hits.push(hit) }?
     assert hits.len() == 1 && hits[0].end == std.u64.MAX
+}
+
+test "long root skips preserve offsets and stream bounds" {
+    let .Some(m) = Matcher.compile([['a','b'], ['a','c']]) else { assert false; return }
+    let s = Stream.new()
+    let hits: Vec<Hit> = []
+    m.feed_stream(mut s, std.text.repeat("x", 4096)) { hit => hits.push(hit) }?
+    m.feed_stream(mut s, "xxxxa") { hit => hits.push(hit) }?
+    m.feed_stream(mut s, "b") { hit => hits.push(hit) }?
+    assert hits.len() == 1 && hits[0].start == 4100 && hits[0].end == 4102
+    let .Some(empty) = Matcher.compile([]) else { assert false; return }
+    let invalid = false
+    empty.feed_stream(mut s, "c") { _ => assert false } catch {
+        InvalidStream {} => { invalid = true }, _ => ?
+    }
+    assert invalid
 }
