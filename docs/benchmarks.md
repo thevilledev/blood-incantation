@@ -7,7 +7,9 @@ Run each suite in a separate process for memory measurements. The default
 | Command | Workload |
 | --- | --- |
 | `./bench graph` | Directed ring plus seven deterministic outgoing arcs per vertex. Also a complete directed weighted graph for Floyd–Warshall and the same edge list interpreted as undirected for Kruskal. |
+| `./bench hash` | Vary seed on 16 B, 256 B and 1 MiB (100,000 / 20,000 / 8 calls). Seven-run median ns/call on Linux x86-64 Intel Xeon, Blood 0.0.25, Clang 17. XXH3-64 3.5 / 215 / 144627, XXH3-128 4.8 / 220 / 135947, Murmur3-32 5.5 / 85 / 399021, Murmur3-128 6.6 / 45 / 192489, std XXH64 3.8 / 26 / 79668, std wyhash 3.3 / 28 / 191910. |
 | `./bench aho` | 10, 1,000 and 10,000 keys. Each scan reads 1 MiB. The miss case compares two full scans with Blood regex. The dense case counts all 131,072 hits. Peak RSS includes both engines and inputs. |
+| `./bench distance` | Best 5 by ratio from 10,000 numbered Alex Smith names in 2.76 ms. Levenshtein pairs with two substitutions per eight scalars at lengths 16, 64 and 1,024 took 378 → 313, 3,575 → 912 and 769,801 → 52,320 ns per pair after switching to Myers. Medians of five runs on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17). |
 | `./bench suffix` | Build a suffix array over 128 KiB, then count all overlapping hits for 1,000 eight-byte queries using the index and a direct byte search. |
 | `./bench minhash` | 1,010 sets with known intersection sizes. Report mean absolute Jaccard error, recall and false positives for 16 bands of 8 rows at a 0.7 threshold. |
 | `./bench hnsw` | 5,000 vectors with 16 dimensions. Compare recall@10 and p95 latency against exhaustive search over 100 held-out queries. RSS growth per vector includes allocator overhead and appears when measurable. |
