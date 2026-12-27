@@ -1,0 +1,98 @@
+namespace incantation.faiss
+
+test "Flat and exhaustive IVF agree with independent brute force including ties" {
+    let rows: Vec<Vec<f32>> = []
+    for i: u64 in 0..97 {
+        rows.push([(i % 13).to_f32() - 6.0, (i % 7).to_f32() - 3.0])
+    }
+    let .Some(ivf) = Ivf.train(rows, 7, .Flat, 8) else { assert false; return }
+    let .Some(l2) = Flat.new(2, .L2) else { assert false; return }
+    let .Some(ip) = Flat.new(2, .InnerProduct) else { assert false; return }
+    for i: u64 in 0..rows.len() {
+        assert (ivf.add(rows[i]) ?? 999) == i
+        assert (l2.add(rows[i]) ?? 999) == i
+        assert (ip.add(rows[i]) ?? 999) == i
+    }
+    let queries: Vec<Vec<f32>> = [[0.0, 0.0], [-2.5, 1.0], [5.0, -3.0]]
+    for q in queries {
+        let .Some(full) = ivf.search(q, 100, 7) else { assert false; return }
+        let .Some(exact) = l2.search(q, 10) else { assert false; return }
+        let .Some(products) = ip.search(q, 100) else { assert false; return }
+        assert full.len() == rows.len() && products.len() == rows.len() && exact.len() == 10
+        let distances: Vec<f64> = []
+        let dots: Vec<f64> = []
+        for row in rows {
+            let x = row[0] - q[0]
+            let y = row[1] - q[1]
+            distances.push((x * x + y * y).to_f64())
+            dots.push((row[0] * q[0] + row[1] * q[1]).to_f64())
+        }
+        for rank: u64 in 0..rows.len() {
+            let closest: u64 = 0
+            let largest: u64 = 0
+            for i: u64 in 1..rows.len() {
+                if distances[i] < distances[closest] { closest = i }
+                if dots[i] > dots[largest] { largest = i }
+            }
+            assert full[rank].id == closest && full[rank].score == distances[closest]
+            if rank < 10 { assert exact[rank].id == closest && exact[rank].score == distances[closest] }
+            assert products[rank].id == largest && products[rank].score == dots[largest]
+            distances[closest] = std.f64.INFINITY
+            dots[largest] = -std.f64.INFINITY
+        }
+    }
+}
+
+test "PQ shares residual words across lists and scores unseen combinations" {
+    let samples: Vec<Vec<f32>> = [[9.0, 18.0], [11.0, 22.0], [99.0, 198.0], [101.0, 202.0]]
+    let storage = Storage.Pq { parts: 2, centroids: 2 }
+    for _ in 0..2 {
+        let .Some(index) = Ivf.train(samples, 2, storage, 4) else { assert false; return }
+        assert index.len() == 0
+        // Residual words are ±1 and ±2. The first two rows both
+        // reconstruct to (101, 198), the third to (9, 22).
+        assert index.add([100.5, 199.0]) is .Some(_)
+        assert index.add([102.0, 197.0]) is .Some(_)
+        assert index.add([8.0, 23.0]) is .Some(_)
+        assert index.payload_bytes() == 94
+        let .Some(local) = index.search([100.0, 200.0], 3, 1) else { assert false; return }
+        assert local.len() == 2 && local[0].id == 0 && local[1].id == 1
+        assert local[0].score == 5.0 && local[1].score == 5.0
+        let .Some(all) = index.search([9.0, 22.0], 3, 2) else { assert false; return }
+        assert all.len() == 3 && all[0].id == 2 && all[0].score == 0.0
+        assert all[1].id == 0 && all[1].score == 39440.0
+    }
+}
+
+test "invalid input, empty and duplicate clusters, and zero k" {
+    let bad = std.f32.from_bits(2139095040)
+    let rows: Vec<Vec<f32>> = [[1.0, 1.0], [1.0, 1.0]]
+    assert Flat.new(0, .L2) is .None
+    assert Ivf.train([], 1, .Flat, 1) is .None
+    assert Ivf.train([[]], 1, .Flat, 1) is .None
+    assert Ivf.train([[1.0], []], 1, .Flat, 1) is .None
+    assert Ivf.train([[bad]], 1, .Flat, 1) is .None
+    assert Ivf.train(rows, 0, .Flat, 1) is .None
+    assert Ivf.train(rows, 3, .Flat, 1) is .None
+    assert Ivf.train(rows, 1, .Flat, 0) is .None
+    assert Ivf.train(rows, 1, .Pq { parts: 0, centroids: 1 }, 1) is .None
+    assert Ivf.train(rows, 1, .Pq { parts: 3, centroids: 1 }, 1) is .None
+    assert Ivf.train(rows, 1, .Pq { parts: 1, centroids: 0 }, 1) is .None
+    assert Ivf.train(rows, 1, .Pq { parts: 1, centroids: 3 }, 1) is .None
+    let .Some(index) = Ivf.train(rows, 2, .Pq { parts: 1, centroids: 2 }, 2) else { assert false; return }
+    let .Some(flat) = Flat.new(2, .L2) else { assert false; return }
+    let .Some(empty) = index.search(rows[0], 1, 1) else { assert false; return }
+    assert empty.is_empty()
+    assert index.add([bad, 0.0]) is .None
+    assert flat.add([]) is .None
+    assert (index.add(rows[0]) ?? 1) == 0
+    assert (flat.add(rows[0]) ?? 1) == 0
+    assert index.search([], 1, 1) is .None
+    assert flat.search([bad, 1.0], 1) is .None
+    assert index.search(rows[0], 0, 0) is .None
+    assert index.search(rows[0], 1, 3) is .None
+    let .Some(zero) = index.search(rows[0], 0, 1) else { assert false; return }
+    assert zero.is_empty()
+    let .Some(hit) = index.search(rows[0], 1, 1) else { assert false; return }
+    assert hit.len() == 1 && hit[0].score == 0.0
+}

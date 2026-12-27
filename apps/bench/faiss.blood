@@ -1,0 +1,54 @@
+namespace bench
+
+priv fn run_faiss() needs { std.sys.Stdio } fails { std.sys.IoError, std.Overflow } {
+    let .Some(flat) = incantation.faiss.Flat.new(16, .L2) else { fail std.Overflow {} }
+    let rows: Vec<Vec<f32>> = []
+    let state: u64 = 42
+    for i: u64 in 0..10100 {
+        let row: Vec<f32> = []
+        for _ in 0..16 {
+            state = state * 48271 % 2147483647
+            row.push((state % 65536).to_f32() / 65536.0)
+        }
+        if i < 10000 { assert flat.add(row) is .Some(_) }
+        rows.push(row)
+    }
+    let truth: Vec<Vec<incantation.faiss.Hit>> = []
+    let scans: Vec<u64> = []
+    for i: u64 in 10000..10100 {
+        let start = std.perf.now_ns()
+        let .Some(hits) = flat.search(rows[i], 10) else { fail std.Overflow {} }
+        scans.push(std.perf.now_ns() - start)
+        truth.push(hits)
+    }
+    scans.sort()
+    report("Flat L2 n=10000 d=16 bytes=${flat.len() * 64} p50_ns=${scans[49]} p95_ns=${scans[94]}")?
+    let samples = rows.slice(0, 2560)
+    let variants: Vec<incantation.faiss.Storage> = [.Flat, .Pq { parts: 8, centroids: 64 }]
+    for storage in variants {
+        let name = if storage is .Flat { "IVF-Flat" } else { "IVF-PQ" }
+        let start = std.perf.now_ns()
+        let .Some(index) = incantation.faiss.Ivf.train(samples, 32, storage, 12) else { fail std.Overflow {} }
+        let trained = std.perf.now_ns()
+        for i: u64 in 0..10000 { assert index.add(rows[i]) is .Some(_) }
+        let added = std.perf.now_ns()
+        report("$name bytes=${index.payload_bytes()} train_ns=${trained - start} add_ns=${added - trained}")?
+        let probes: Vec<u64> = [1, 4, 16, 32]
+        for nprobe in probes {
+            let times: Vec<u64> = []
+            let matches: u64 = 0
+            for i: u64 in 0..100 {
+                let before = std.perf.now_ns()
+                let .Some(hits) = index.search(rows[10000 + i], 10, nprobe) else { fail std.Overflow {} }
+                times.push(std.perf.now_ns() - before)
+                for hit in hits {
+                    for target in truth[i] {
+                        if hit.id == target.id { matches += 1; break }
+                    }
+                }
+            }
+            times.sort()
+            report("$name nprobe=$nprobe recall@10=${matches.to_f64() / 1000.0} p50_ns=${times[49]} p95_ns=${times[94]}")?
+        }
+    }
+}

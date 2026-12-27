@@ -13,6 +13,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [ddsketch](pkg/ddsketch) | Merge weighted signed quantiles with relative error bounds and explicit low-magnitude collapse |
 | [distance](pkg/distance) | Unicode Levenshtein with a cutoff, Jaro–Winkler, indel distance and ranked fuzzy ratios preserving case and punctuation |
 | [erasure](pkg/erasure) | Encode and repair missing Reed–Solomon shards (up to 256 total). Store a checksum per shard to identify corruption. |
+| [faiss](docs/faiss.md) | Search dense vectors with exact L2 or inner product, IVF-Flat or compressed residual IVF-PQ |
 | [fft](pkg/fft) | Transform real or complex signals of any positive length with reusable double-precision plans and compute linear convolution. |
 | [interval](pkg/interval) | Insert, delete and query half-open intervals |
 | [iradix](docs/iradix.md) | Branch immutable radix snapshots and scan byte prefixes in order |

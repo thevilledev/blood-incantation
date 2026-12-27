@@ -1,0 +1,90 @@
+namespace incantation.faiss
+
+priv struct Postings {
+    priv ids: Vec<u64>
+    priv data: Vec<f32>
+    priv codes: Vec<u8>
+}
+
+pub struct Ivf {
+    priv dim: u64
+    priv centers: Vec<Vec<f64>>
+    priv books: Vec<Vec<Vec<f64>>>
+    priv lists: Vec<Postings>
+    priv size: u64
+}
+
+pub fn Ivf.len(index: Ivf) -> u64 { index.size }
+
+/// Logical bytes of vectors or codes, IDs, coarse centers and codebooks.
+pub fn Ivf.payload_bytes(index: Ivf) -> u64 {
+    let centers = 8 * index.dim * index.centers.len()
+    if index.books.is_empty() { return centers + index.size * (8 + 4 * index.dim) }
+    centers + 8 * index.dim * index.books[0].len() + index.size * (8 + index.books.len())
+}
+
+pub fn Ivf.add(mut index: Ivf, row: Vec<f32>) -> Option<u64> {
+    if !valid(row, index.dim) { return .None }
+    let values = widen(row)
+    let c = nearest(values, 0, index.centers)
+    if index.books.is_empty() {
+        for x in row { index.lists[c].data.push(x) }
+    } else {
+        subtract(mut values, index.centers[c])
+        let width = index.dim / index.books.len()
+        for p: u64 in 0..index.books.len() {
+            let code = nearest(values, p * width, index.books[p])
+            index.lists[c].codes.push(code.to_u8())
+        }
+    }
+    let id = index.size
+    index.lists[c].ids.push(id)
+    index.size += 1
+    .Some(id)
+}
+
+// Asymmetric distance computation. Cache each query residual's distance
+// to every codeword once per probed list, then sum one lookup per part.
+priv fn scan_codes(index: Ivf, c: u64, query: Vec<f64>, k: u64, mut best: std.BinaryHeap<Key>) {
+    let residual = query.clone()
+    subtract(mut residual, index.centers[c])
+    let parts = index.books.len()
+    let count = index.books[0].len()
+    let table: Vec<f64> = Vec.with_capacity(parts * count)
+    for p: u64 in 0..parts {
+        let offset = p * (index.dim / parts)
+        for word in index.books[p] { table.push(squared(residual, offset, word)) }
+    }
+    for i: u64 in 0..index.lists[c].ids.len() {
+        let cost: f64 = 0.0
+        for p: u64 in 0..parts {
+            let code = index.lists[c].codes[i * parts + p]
+            cost += table[p * count + code.to_u64()]
+        }
+        offer(mut best, k, index.lists[c].ids[i], cost)
+    }
+}
+
+pub fn Ivf.search(index: Ivf, query: Vec<f32>, k: u64, nprobe: u64) -> Option<Vec<Hit>> {
+    if !valid(query, index.dim) || nprobe == 0 || nprobe > index.lists.len() { return .None }
+    if k == 0 || index.size == 0 { return .Some([]) }
+    let values = widen(query)
+    let coarse: std.BinaryHeap<Key> = std.BinaryHeap.new()
+    for c: u64 in 0..index.centers.len() {
+        offer(mut coarse, nprobe, c, squared(values, 0, index.centers[c]))
+    }
+    let best: std.BinaryHeap<Key> = std.BinaryHeap.new()
+    for probe in results(mut coarse, .L2) {
+        let c = probe.id
+        if index.lists[c].ids.is_empty() { continue }
+        if index.books.is_empty() {
+            for i: u64 in 0..index.lists[c].ids.len() {
+                let cost = exact_cost(index.lists[c].data, i * index.dim, query, .L2)
+                offer(mut best, k, index.lists[c].ids[i], cost)
+            }
+        } else {
+            scan_codes(index, c, values, k, mut best)
+        }
+    }
+    .Some(results(mut best, .L2))
+}

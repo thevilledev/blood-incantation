@@ -1,0 +1,90 @@
+namespace incantation.faiss
+
+@derive(Copy)
+pub enum Metric { L2, InnerProduct }
+
+@derive(Copy)
+pub struct Hit { pub id: u64, pub score: f64 }
+
+priv fn valid(row: Vec<f32>, dim: u64) -> bool {
+    if row.len() != dim { return false }
+    for x in row {
+        if !x.is_finite() { return false }
+    }
+    true
+}
+
+// Map finite costs to ascending unsigned keys. Reverse the bit order for
+// negatives and canonicalize signed zeros so IDs break all numeric ties.
+@derive(Copy, Eq, Ord)
+priv struct Key { priv rank: u64, priv id: u64 }
+
+priv fn offer(mut best: std.BinaryHeap<Key>, k: u64, id: u64, cost: f64) {
+    let sign: u64 = 1 << 63
+    let rank = if cost < 0.0 { std.u64.MAX - cost.to_bits() }
+        else if cost == 0.0 { sign } else { sign + cost.to_bits() }
+    let key = Key { rank, id }
+    if best.len() < k {
+        best.push(key)
+    } else if key < (best.peek_cloned() ?? key) {
+        let _ = best.replace_top(key)
+    }
+}
+
+priv fn results(mut best: std.BinaryHeap<Key>, metric: Metric) -> Vec<Hit> {
+    let hits: Vec<Hit> = Vec.with_capacity(best.len())
+    let sign: u64 = 1 << 63
+    while best.pop() is .Some(key) {
+        let bits = if key.rank < sign { std.u64.MAX - key.rank } else { key.rank - sign }
+        let cost = std.f64.from_bits(bits)
+        let score = if metric is .InnerProduct { -cost } else { cost }
+        hits.push(Hit { id: key.id, score })
+    }
+    hits.reverse()
+    hits
+}
+
+priv fn exact_cost(data: Vec<f32>, start: u64, query: Vec<f32>, metric: Metric) -> f64 {
+    let total: f64 = 0.0
+    if metric is .InnerProduct {
+        for j: u64 in 0..query.len() {
+            total += query[j].to_f64() * data[start + j].to_f64()
+        }
+        return -total
+    }
+    for j: u64 in 0..query.len() {
+        let delta = query[j].to_f64() - data[start + j].to_f64()
+        total += delta * delta
+    }
+    total
+}
+
+pub struct Flat {
+    priv dim: u64
+    priv metric: Metric
+    priv data: Vec<f32>
+}
+
+pub fn Flat.new(dim: u64, metric: Metric) -> Option<Flat> {
+    if dim == 0 { return .None }
+    .Some(Flat { dim, metric, data: [] })
+}
+
+pub fn Flat.len(index: Flat) -> u64 { index.data.len() / index.dim }
+
+pub fn Flat.add(mut index: Flat, row: Vec<f32>) -> Option<u64> {
+    if !valid(row, index.dim) { return .None }
+    let id = index.len()
+    for x in row { index.data.push(x) }
+    .Some(id)
+}
+
+pub fn Flat.search(index: Flat, query: Vec<f32>, k: u64) -> Option<Vec<Hit>> {
+    if !valid(query, index.dim) { return .None }
+    if k == 0 { return .Some([]) }
+    let best: std.BinaryHeap<Key> = std.BinaryHeap.new()
+    for id: u64 in 0..index.len() {
+        offer(mut best, k, id, exact_cost(index.data, id * index.dim, query, index.metric))
+    }
+    .Some(results(mut best, index.metric))
+}

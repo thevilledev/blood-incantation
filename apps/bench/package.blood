@@ -19,6 +19,7 @@ Package {
         Dep { name: "incantation.fft" },
         Dep { name: "incantation.hash" },
         Dep { name: "incantation.hnsw" },
+        Dep { name: "incantation.faiss" },
         Dep { name: "incantation.iradix" },
         Dep { name: "incantation.kdtree" },
         Dep { name: "incantation.linalg" },
