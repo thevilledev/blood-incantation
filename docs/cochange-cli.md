@@ -38,6 +38,18 @@ lose their history after a rename. Exclusions and the current-file filter
 apply before weighting, and at least two paths must survive. The CLI warns
 on shallow history or fewer than ten usable commits.
 
+## Git index compatibility
+
+All four commands need a full Git index. Blood 0.0.25 rejects split
+(`link`) and sparse-directory (`sdir`) indexes. The CLI reports the
+format on stderr and exits with status 2. To retry in the same checkout,
+run the command for your format.
+
+- For a split index, run `git update-index --no-split-index`.
+- For a sparse index, run `git sparse-checkout reapply --no-sparse-index`.
+  This keeps sparse checkout enabled. Only files present in the working
+  tree can be suggested.
+
 ## Measured results
 
 `score` holds out the newest 10% of usable commits, rounded down. In each

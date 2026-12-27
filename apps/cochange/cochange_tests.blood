@@ -86,3 +86,9 @@ test "a held-out target cannot win a six-way tie by appearing first" {
     assert score.questions == 2 && score.hits == 1 && score.baseline == 1
     assert data.ids.lookup("z") == .Some(6)
 }
+
+test "unsupported index diagnostics give the matching Git recovery command" {
+    assert index_help(0x6c696e6b).contains("git update-index --no-split-index")
+    assert index_help(0x73646972).contains("git sparse-checkout reapply --no-sparse-index")
+    assert index_help(0).contains("full index")
+}

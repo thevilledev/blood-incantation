@@ -40,6 +40,17 @@ priv fn rate(n: u64, total: u64) -> str {
     "${tenth / 10}.${tenth % 10}%"
 }
 
+// Git index extension signatures are big-endian four-byte codes.
+priv fn index_help(code: u32) -> str {
+    if code == 0x6c696e6b { // link
+        return "Unsupported split index. Run git update-index --no-split-index and retry."
+    }
+    if code == 0x73646972 { // sdir
+        return "Unsupported sparse index. Run git sparse-checkout reapply --no-sparse-index and retry."
+    }
+    "Unsupported Git index extension ($code). Retry in a checkout with a full index."
+}
+
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, git.Error, git.index.Error, graph.Error, incantation.graph.Error, std.Overflow } {
     let .Some(opts) = parse(std.os.args()) else {
@@ -47,6 +58,10 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs }
         return 2
     }
     let data = try { history(mut opts.paths, opts.command == "check", opts.excluded)? } catch {
+        git.index.Error.UnsupportedExtension { code } => {
+            std.sys.Stdio.eprintln(index_help(code))
+            return 2
+        },
         UnmergedIndex {} => {
             std.sys.Stdio.eprintln("Resolve index conflicts before checking staged changes.")
             return 2
