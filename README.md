@@ -14,6 +14,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [fft](pkg/fft) | Transform real or complex signals of any positive length with reusable double-precision plans and compute linear convolution. |
 | [interval](pkg/interval) | Insert, delete and query half-open intervals |
 | [iradix](docs/iradix.md) | Branch immutable radix snapshots and scan byte prefixes in order |
+| [kdtree](pkg/kdtree) | Find exact nearest and radius neighbors and cluster points with DBSCAN |
 | [linalg](pkg/linalg) | Solve dense systems with LU or Cholesky and fit least squares with pivoted QR. Jacobi symmetric eigenvalues, thin SVD and PCA for up to a few hundred columns |
 | [normalize](pkg/normalize) | Normalize and check Unicode 18.0.0 text in NFC, NFD, NFKC and NFKD |
 | [segment](pkg/segment) | Find Unicode 18 word and sentence boundaries and visit alphanumeric word spans |

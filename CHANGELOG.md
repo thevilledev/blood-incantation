@@ -11,6 +11,7 @@
 - Add seeded Leiden community detection and modularity for weighted undirected graphs.
 - Add scalar XXH3-64/128 with streaming and MurmurHash3 x86-32 and x64-128.
 - Add immutable radix tree snapshots with ordered scans and prefix deletion.
+- Add exact k-d tree nearest and radius queries and deterministic DBSCAN clustering.
 - Add dense LU and Cholesky solves, column-pivoted QR and full-rank least squares.
 - Add symmetric eigendecomposition, thin SVD and PCA to linalg.
 - Add streaming multi-pattern matching, string distances, interval trees and suffix arrays.

@@ -1,0 +1,157 @@
+namespace incantation.kdtree
+
+// SciPy 1.18.1 KDTree.query and query_ball_point.
+test "grid top five and inclusive radius" {
+    let points: Vec<f64> = []
+    for id: u64 in 0..256 {
+        points.push((id % 16).to_f64())
+        points.push((id / 16).to_f64())
+    }
+    let .Some(tree) = Tree.build(points, 2) else { assert false; return }
+    assert tree.len() == 256
+    let .Some(hits) = tree.nearest([5.2, 3.1], 5) else { assert false; return }
+    let ids: Vec<u64> = [53, 54, 69, 37, 70]
+    assert hits.len() == ids.len()
+    for i: u64 in 0..ids.len() { assert hits[i].id == ids[i] }
+    assert (hits[0].distance - 0.05).abs() < 1e-12
+    let .Some(ball) = tree.within([5.0, 3.0], 2.0) else { assert false; return }
+    assert ball.len() == 13 && ball[12].distance == 4.0
+}
+
+// scikit-learn 1.9.1 DBSCAN, mapping -1 to None.
+test "density clusters and noise" {
+    let points: Vec<f64> = [0.0,0.0, 0.0,1.0, 1.0,0.0, 1.0,1.0,
+        10.0,10.0, 10.0,11.0, 11.0,10.0, 50.0,50.0]
+    let .Some(tree) = Tree.build(points, 2) else { assert false; return }
+    let .Some(labels) = dbscan(tree, 1.5, 3) else { assert false; return }
+    let expected: Vec<Option<u64>> = [.Some(0), .Some(0), .Some(0), .Some(0),
+        .Some(1), .Some(1), .Some(1), .None]
+    assert labels == expected
+}
+
+test "earlier noise becomes a border of the first reachable cluster" {
+    let .Some(tree) = Tree.build([0.0, 1.0, -1.0, -2.0, -2.0, -2.0, 2.0, 2.0, 2.0], 1)
+        else { assert false; return }
+    let .Some(labels) = dbscan(tree, 1.0, 4) else { assert false; return }
+    assert labels[0] == .Some(0) && labels[1] == .Some(0) && labels[2] == .Some(1)
+}
+
+test "duplicate splits and self membership" {
+    let data: Vec<f64> = Vec.filled(513, 7.0)
+    let .Some(tree) = Tree.build(data, 1) else { assert false; return }
+    let .Some(hits) = tree.nearest([7.0], 20) else { assert false; return }
+    for i: u64 in 0..20 { assert hits[i].id == i }
+    let .Some(labels) = dbscan(tree, 0.0, 513) else { assert false; return }
+    for label in labels { assert label == .Some(0) }
+    let .Some(noise) = dbscan(tree, 0.0, 514) else { assert false; return }
+    for label in noise { assert label is .None }
+}
+
+test "invalid inputs and empty tree" {
+    let inf = std.f64.INFINITY
+    let nan = std.f64.from_bits(9221120237041090560)
+    assert Tree.build([], 0) is .None
+    assert Tree.build([1.0], 2) is .None
+    let .Some(tree) = Tree.build([], 1) else { assert false; return }
+    assert tree.len() == 0
+    assert tree.nearest([], 1) is .None
+    assert tree.within([], 1.0) is .None
+    assert dbscan(tree, 1.0, 0) is .None
+    let bad: Vec<f64> = [inf, -inf, nan]
+    for value in bad {
+        assert Tree.build([value], 1) is .None
+        assert tree.nearest([value], 0) is .None
+        assert tree.within([value], 1.0) is .None
+        assert tree.within([0.0], value) is .None
+        assert dbscan(tree, value, 1) is .None
+    }
+    assert tree.within([0.0], -1.0) is .None
+    assert dbscan(tree, -1.0, 1) is .None
+    let .Some(empty) = tree.nearest([0.0], std.u64.MAX) else { assert false; return }
+    assert empty.is_empty()
+}
+
+test "finite radii whose squares overflow or underflow" {
+    let scales: Vec<f64> = [1e200, 1e-200]
+    for x in scales {
+        let .Some(tree) = Tree.build([2.0 * x, x, 0.0], 1) else { assert false; return }
+        let .Some(hits) = tree.within([0.0], x) else { assert false; return }
+        assert hits.len() == 2 && hits[0].id == 2 && hits[1].id == 1
+        let .Some(top) = tree.nearest([0.0], 1) else { assert false; return }
+        assert top[0].id == 2
+    }
+}
+
+priv fn brute(points: [f64], query: [f64]) -> Vec<Neighbor> {
+    let out: Vec<Neighbor> = []
+    for i: u64 in 0..(points.len() / query.len()) {
+        let d: f64 = 0.0
+        for j: u64 in 0..query.len() {
+            let diff = query[j] - points[i * query.len() + j]
+            d += diff * diff
+        }
+        out.push(Neighbor { id: i, distance: d })
+    }
+    out.sort_by { a, b =>
+        if a.distance < b.distance { .Less }
+        else if a.distance > b.distance { .Greater }
+        else { a.id.cmp(b.id) }
+    }
+    out
+}
+
+priv fn check_prefix(hits: Vec<Neighbor>, expected: Vec<Neighbor>, count: u64) {
+    assert hits.len() == count
+    for i: u64 in 0..count {
+        assert hits[i].id == expected[i].id && hits[i].distance == expected[i].distance
+    }
+}
+
+test "both queries match exhaustive search across dimensions with ties and duplicates" {
+    for dim: u64 in 1..9 {
+        let points: Vec<f64> = []
+        for i: u64 in 0..193 {
+            for j: u64 in 0..dim {
+                points.push((std.hash.mix64((i % 137) * dim + j) % 7).to_f64() - 3.0)
+            }
+        }
+        let .Some(tree) = Tree.build(points, dim) else { assert false; return }
+        for q: u64 in 0..12 {
+            let query: Vec<f64> = []
+            for j: u64 in 0..dim { query.push(((q + j) % 9).to_f64() - 4.0) }
+            let expected = brute(points, query)
+            let sizes: Vec<u64> = [0, 1, 10, 97, std.u64.MAX]
+            for k in sizes {
+                let .Some(hits) = tree.nearest(query, k) else { assert false; return }
+                check_prefix(hits, expected, std.num.min(k, tree.len()))
+            }
+            let radius = q.to_f64()
+            let count: u64 = 0
+            for item in expected {
+                if item.distance <= radius * radius { count += 1 }
+            }
+            let .Some(ball) = tree.within(query, radius) else { assert false; return }
+            check_prefix(ball, expected, count)
+        }
+    }
+}
+
+test "density expansion crosses leaf boundaries in original row order" {
+    let points: Vec<f64> = []
+    for i: u64 in 0..100 {
+        points.push(1000.0 - i.to_f64())
+        points.push(i.to_f64())
+    }
+    let .Some(tree) = Tree.build(points, 1) else { assert false; return }
+    let .Some(labels) = dbscan(tree, 1.0, 3) else { assert false; return }
+    for id: u64 in 0..200 { assert labels[id] == .Some(id % 2) }
+}
+
+test "mirrored coordinates preserve both row IDs at the median" {
+    let points: Vec<f64> = []
+    for i: u64 in 0..10000 { points.push(i.to_f64()) }
+    for i: u64 in 0..10000 { points.push((9999 - i).to_f64()) }
+    let .Some(tree) = Tree.build(points, 1) else { assert false; return }
+    let .Some(hits) = tree.within([5000.0], 0.0) else { assert false; return }
+    assert hits.len() == 2 && hits[0].id == 5000 && hits[1].id == 14999
+}
