@@ -48,4 +48,11 @@ priv fn run_bm25() needs { std.sys.Stdio } fails { std.sys.IoError, std.Overflow
     }
     times.sort()
     report("BM25 n=${index.len()} build_ns=$build p50_ns=${times[49]} p95_ns=${times[94]} hits=$hits")?
+
+    // Remove a strict majority to exercise compaction before reusing IDs.
+    let churn_start = std.perf.now_ns()
+    for i: u64 in 0..60000 { assert index.remove(i) }
+    for i: u64 in 0..60000 { assert index.insert(i, docs[i]) }
+    let churn = std.perf.now_ns() - churn_start
+    report("BM25 remove_reinsert=60000 ns=$churn n=${index.len()}")?
 }

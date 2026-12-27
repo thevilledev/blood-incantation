@@ -1,0 +1,62 @@
+namespace incantation.bm25
+
+// Compare against the pre-compaction full-scan oracle (blood-incantation
+// 2d10114, Lucene 10.2.2 IDF), including unsuccessful mutations.
+test "churn preserves score bits and order across partial compactions" {
+    let .Some(index) = Index.new(1.2, 0.75) else { assert false; return }
+    let docs: Map<u64, Vec<str>> = Map.new()
+    for step: u64 in 0..500 {
+        let random = std.hash.mix64(982451653 + step)
+        let id = std.u64.MAX - random % 30
+        let tokens = sample(step * 20, (random >> 8) % 16)
+        if (random & 65536) == 0 {
+            let fresh = !docs.contains(id)
+            assert index.insert(id, tokens) == fresh
+            if fresh { docs.insert(id, move tokens) }
+        } else {
+            assert index.remove(id) == docs.remove(id).is_some()
+        }
+        let query = sample(step * 20 + 16, 4)
+        let expected = scan(docs, query)
+        let hits = index.search(query, std.u64.MAX)
+        assert hits.len() == expected.len()
+        for i: u64 in 0..hits.len() {
+            assert hits[i].id == expected[i].id
+            assert hits[i].score.to_bits() == expected[i].score.to_bits()
+        }
+    }
+}
+
+test "last stale reference releases the slot only after a strict majority dies" {
+    let .Some(index) = Index.new(1.2, 0.75) else { assert false; return }
+    assert index.insert(1, ["x", "y", "x"])
+    assert index.insert(2, ["x"])
+    assert index.insert(3, ["y"])
+    assert index.remove(1)
+    assert index.free.is_empty()
+    assert index.lists[0].entries.len() == 2
+    assert index.insert(1, ["z"])
+    assert index.remove(2)
+    assert index.docs[0].pending == 1
+    assert index.insert(2, ["x"])
+    assert index.search(["y"], 10).len() == 1
+    assert index.remove(3)
+    assert index.docs[0].pending == 0
+    assert index.free.contains(0)
+    assert index.insert(4, [])
+    assert index.insert(5, ["y"])
+    assert index.docs.len() == 4
+    assert index.search(["y"], 10)[0].id == 5
+}
+
+test "term capacity counts only distinct new keys and overflow is atomic" {
+    let .Some(index) = Index.new(1.2, 0.75) else { assert false; return }
+    assert index.insert(1, ["x"])
+    assert fits(index.dictionary, ["x", "y", "y"], 1)
+    assert !fits(index.dictionary, ["x", "y", "z"], 1)
+    assert !fits(index.dictionary, ["y"], 0)
+    index.total = std.u64.MAX
+    assert !index.insert(2, ["z"])
+    assert index.len() == 1 && index.lists.len() == 1 && index.docs.len() == 1
+    assert index.total == std.u64.MAX
+}
