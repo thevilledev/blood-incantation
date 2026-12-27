@@ -1,0 +1,129 @@
+namespace incantation.rtree
+
+priv fn rect(min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> Rect {
+    Rect { min_x, min_y, max_x, max_y }
+}
+
+// Flatbush 4.5.0, search(2, 2, 4, 4) sorted and neighbors(0, 0, 5).
+test "closed edges and point-to-box distance" {
+    let items = [rect(1.0, 1.0, 4.0, 4.0), rect(4.0, 4.0, 5.0, 5.0),
+        rect(-2.0, 0.0, -2.0, 0.0), rect(2.0, 2.0, 2.0, 2.0), rect(8.0, 3.0, 9.0, 9.0)]
+    let .Some(tree) = Tree.build(items, 2) else { assert false; return }
+    let q = rect(2.0, 2.0, 4.0, 4.0)
+    assert tree.len() == 5
+    let hits: Vec<u64> = [0, 1, 3]
+    assert tree.intersecting(q) == hits
+    let calls: u64 = 0
+    let done = tree.visit_intersecting(q) { _ =>
+        calls += 1
+        false
+    }
+    assert !done && calls == 1
+    let ids: Vec<u64> = [0, 2, 3, 1, 4]
+    let distances: Vec<f64> = [2.0, 4.0, 8.0, 32.0, 73.0]
+    let result = tree.nearest(0.0, 0.0, 9)
+    assert result.len() == 5
+    for i: u64 in 0..5 {
+        assert result[i].id == ids[i] && result[i].distance == distances[i]
+    }
+}
+
+test "invalid bounds, empty and singleton" {
+    let p = rect(1.0, 1.0, 1.0, 1.0)
+    assert Tree.build([p], 0) is .None
+    assert Tree.build([p], 1) is .None
+    let .Some(empty) = Tree.build([], 16) else { assert false; return }
+    assert empty.len() == 0 && empty.intersecting(p).is_empty()
+    assert empty.nearest(1.0, 1.0, 1).is_empty()
+    let .Some(tree) = Tree.build([p], 16) else { assert false; return }
+    assert tree.nearest(1.0, 1.0, 0).is_empty()
+    assert tree.nearest(1.0, 1.0, 1)[0].distance == 0.0
+    let inf = std.f64.from_bits(0x7ff0000000000000)
+    let nan = std.f64.from_bits(0x7ff8000000000000)
+    let invalid = [rect(2.0, 0.0, 1.0, 1.0), rect(0.0, 2.0, 1.0, 1.0),
+        rect(nan, 0.0, 1.0, 1.0), rect(0.0, -inf, 1.0, 1.0), rect(0.0, 0.0, inf, 1.0)]
+    for r in invalid {
+        assert Tree.build([p, r], 16) is .None
+        assert tree.intersecting(r).is_empty()
+        let ok = tree.visit_intersecting(r) { _ => assert false; true }
+        assert !ok
+    }
+    assert tree.nearest(inf, 0.0, 1).is_empty()
+    assert tree.nearest(0.0, nan, 1).is_empty()
+}
+
+priv fn gap(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo { return lo - v }
+    if v > hi { return v - hi }
+    0.0
+}
+
+priv fn compare(tree: Tree, items: [Rect], q: Rect) {
+    let hits: Vec<u64> = []
+    let ranked: Vec<Neighbor> = []
+    for i: u64 in 0..items.len() {
+        let r = items[i]
+        if !(r.max_x < q.min_x || r.min_x > q.max_x || r.max_y < q.min_y || r.min_y > q.max_y) {
+            hits.push(i)
+        }
+        let dx = gap(q.min_x, r.min_x, r.max_x)
+        let dy = gap(q.min_y, r.min_y, r.max_y)
+        ranked.push(Neighbor { id: i, distance: dx * dx + dy * dy })
+    }
+    assert tree.intersecting(q) == hits
+    ranked.sort_by { a, b =>
+        if a.distance == b.distance { a.id.cmp(b.id) } else { a.distance.to_bits().cmp(b.distance.to_bits()) }
+    }
+    let actual = tree.nearest(q.min_x, q.min_y, 10)
+    assert actual.len() == std.num.min(10, items.len())
+    for i: u64 in 0..actual.len() {
+        assert actual[i].id == ranked[i].id && actual[i].distance == ranked[i].distance
+    }
+}
+
+test "degenerate extents, duplicates, nested rectangles and distance ties" {
+    let points: Vec<Rect> = []
+    let nested: Vec<Rect> = []
+    for i: u64 in 0..100 {
+        let x = i.to_f64()
+        points.push(rect(x, 0.0, x, 0.0))
+        nested.push(rect(-x, -x, x, x))
+    }
+    let origin = rect(0.0, 0.0, 0.0, 0.0)
+    let duplicates: Vec<Rect> = Vec.filled(100, origin)
+    let .Some(line) = Tree.build(points, 3) else { assert false; return }
+    compare(line, points, rect(50.5, 0.0, 70.0, 2.0))
+    let .Some(stack) = Tree.build(nested, 4) else { assert false; return }
+    compare(stack, nested, origin)
+    let .Some(same) = Tree.build(duplicates, 2) else { assert false; return }
+    compare(same, duplicates, origin)
+    let extreme = [rect(-1.0e308, 0.0, -1.0e308, 0.0), origin, rect(1.0e308, 0.0, 1.0e308, 0.0)]
+    let .Some(wide) = Tree.build(extreme, std.u64.MAX) else { assert false; return }
+    compare(wide, extreme, origin)
+}
+
+test "window and nearest agree with exhaustive search of 10000 boxes" {
+    let items: Vec<Rect> = []
+    for i: u64 in 0..10000 {
+        let x = (std.hash.mix64(4 * i) % 10000).to_f64()
+        let y = (std.hash.mix64(4 * i + 1) % 10000).to_f64()
+        let w = (std.hash.mix64(4 * i + 2) % 250).to_f64()
+        let h = (std.hash.mix64(4 * i + 3) % 250).to_f64()
+        items.push(rect(x, y, x + w, y + h))
+    }
+    let .Some(tree) = Tree.build(items, 16) else { assert false; return }
+    for i: u64 in 0..24 {
+        let x = (std.hash.mix64(50000 + i) % 10000).to_f64()
+        let y = (std.hash.mix64(60000 + i) % 10000).to_f64()
+        compare(tree, items, rect(x, y, x + 150.0, y + 150.0))
+    }
+}
+
+test "Hilbert quadrants and quantization" {
+    assert coordinate(0.0, 2.0, 0.0, 2.0) == 32767
+    assert coordinate(-1.0, 1.0, -1.0e308, 1.0e308) == 32767
+    assert hilbert(0, 0) == 0
+    assert hilbert(0, 65535) == 1431655765
+    assert hilbert(65535, 65535) == 2863311530
+    assert hilbert(65535, 0) == 4294967295
+}

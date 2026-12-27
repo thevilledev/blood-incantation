@@ -1,0 +1,65 @@
+namespace bench
+
+@derive(Copy, Eq, Ord)
+priv struct BoxRank { priv bits: u64, priv id: u64 }
+
+priv fn scan_nearest(items: [incantation.rtree.Rect], x: f64, y: f64) -> Vec<BoxRank> {
+    let heap: std.BinaryHeap<BoxRank> = std.BinaryHeap.new()
+    for id: u64 in 0..items.len() {
+        let r = items[id]
+        let dx = x - std.num.clamp(x, r.min_x, r.max_x)
+        let dy = y - std.num.clamp(y, r.min_y, r.max_y)
+        let rank = BoxRank { bits: (dx * dx + dy * dy).to_bits(), id }
+        if heap.len() < 10 {
+            heap.push(rank)
+        } else if rank < (heap.peek_cloned() ?? rank) {
+            let _ = heap.replace_top(rank)
+        }
+    }
+    let result: Vec<BoxRank> = []
+    while heap.pop() is .Some(rank) { result.push(rank) }
+    result.reverse()
+    result
+}
+
+priv fn scan_window(items: [incantation.rtree.Rect], q: incantation.rtree.Rect) -> Vec<u64> {
+    let hits: Vec<u64> = []
+    for i: u64 in 0..items.len() {
+        let r = items[i]
+        if r.min_x <= q.max_x && r.max_x >= q.min_x && r.min_y <= q.max_y && r.max_y >= q.min_y {
+            hits.push(i)
+        }
+    }
+    hits
+}
+
+priv fn run_rtree() needs { std.sys.Stdio } fails { std.sys.IoError, std.Overflow } {
+    let sizes: Vec<u64> = [100000, 1000000]
+    for n in sizes {
+        let items: Vec<incantation.rtree.Rect> = Vec.with_capacity(n)
+        for i: u64 in 0..n {
+            let x = (std.hash.mix64(i * 2) % 100000).to_f64()
+            let y = (std.hash.mix64(i * 2 + 1) % 100000).to_f64()
+            items.push(incantation.rtree.Rect { min_x: x, min_y: y, max_x: x + 100.0, max_y: y + 100.0 })
+        }
+        let start = std.perf.now_ns()
+        let .Some(tree) = incantation.rtree.Tree.build(items, 16) else { fail std.Overflow {} }
+        let build = std.perf.now_ns() - start
+        let q = incantation.rtree.Rect { min_x: 50000.0, min_y: 50000.0, max_x: 51000.0, max_y: 51000.0 }
+        let before = std.perf.now_ns()
+        let hits = tree.intersecting(q)
+        let window = std.perf.now_ns() - before
+        let t = std.perf.now_ns()
+        let neighbors = tree.nearest(q.min_x, q.min_y, 10)
+        let nearest = std.perf.now_ns() - t
+        let scan = std.perf.now_ns()
+        let expected = scan_window(items, q)
+        let flat_window = std.perf.now_ns() - scan
+        let linear = std.perf.now_ns()
+        let ranked = scan_nearest(items, q.min_x, q.min_y)
+        let flat_nearest = std.perf.now_ns() - linear
+        assert tree.len() == n && hits == expected && neighbors.len() == 10
+        for i: u64 in 0..10 { assert neighbors[i].id == ranked[i].id }
+        report("rtree n=$n build_ns=$build window_ns=$window scan_window_ns=$flat_window nearest10_ns=$nearest scan_nearest10_ns=$flat_nearest")?
+    }
+}
