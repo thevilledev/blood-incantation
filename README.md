@@ -12,6 +12,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [iradix](docs/iradix.md) | Branch immutable radix snapshots and scan byte prefixes in order |
 | [linalg](pkg/linalg) | Solve dense systems with LU or Cholesky and fit least squares with pivoted QR |
 | [normalize](pkg/normalize) | Normalize and check Unicode 18.0.0 text in NFC, NFD, NFKC and NFKD |
+| [segment](pkg/segment) | Find Unicode 18 word and sentence boundaries and visit alphanumeric word spans |
 | [suffixarray](pkg/suffixarray) | Search a fixed byte corpus and compare suffix prefixes |
 | [disjoint_set](pkg/disjoint_set) | Union–find and Kruskal minimum spanning forests |
 | [graph](pkg/graph) | PageRank, betweenness, all-pairs distances, minimum spanning forests and max flow |

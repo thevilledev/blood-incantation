@@ -1,0 +1,23 @@
+namespace bench
+
+priv fn count_words(label: str, phrase: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let size: u64 = 1048576
+    let input = phrase.repeat(size / phrase.len())
+    input.push(" ".repeat(size - input.len()))
+    assert input.len() == size
+    let count: u64 = 0
+    let start = std.perf.now_ns()
+    let completed = incantation.segment.visit_words(input) { _ =>
+        count += 1
+        true
+    }
+    let elapsed = std.perf.now_ns() - start
+    assert completed && count > 0
+    let rate = count * 1000000000 / std.num.max(elapsed, 1)
+    report("segment $label bytes=$size words=$count words_per_second=$rate")?
+}
+
+priv fn run_segment() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    count_words("ASCII", "The quick brown fox can't jump 32.3 feet, right? ")?
+    count_words("mixed", "Café 世界 Καλημέρα мир नमस्ते مرحبا 32.3 カタカナ! ")?
+}
