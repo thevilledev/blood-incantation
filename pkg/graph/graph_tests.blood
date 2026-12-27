@@ -40,3 +40,65 @@ test "Dinic finds a minimum cut with reverse and parallel arcs" {
     assert cut.source_side[0] && !cut.source_side[5]
     assert max_flow(g, 5, 0)?.value == 0
 }
+
+test "minimum cut agrees with exhaustive partitions of seeded directed multigraphs" {
+    for seed: u64 in 0..100 {
+        let edges: Vec<(graph.NodeId, graph.NodeId, u64)> = []
+        for i: u64 in 0..24 {
+            let bits = std.hash.mix64(seed * 24 + i)
+            edges.push((node(bits % 6), node((bits / 6) % 6), (bits / 36) % 9))
+        }
+        let g = graph.CsrDiGraph.from_weighted_edges(6, edges.view_of())?
+        let cut = max_flow(g, 0, 5)?
+        let best = std.u64.MAX
+        for mask: u64 in 0..16 {
+            let side = (mask << 1) | 1
+            let cost: u64 = 0
+            for (a, b, weight) in edges {
+                if ((side >> a.index()) & 1) == 1 && ((side >> b.index()) & 1) == 0 { cost += weight }
+            }
+            if cost < best { best = cost }
+        }
+        assert cut.value == best
+        let actual: u64 = 0
+        for (a, b, weight) in edges {
+            if cut.source_side[a.index()] && !cut.source_side[b.index()] { actual += weight }
+        }
+        assert actual == best
+    }
+}
+
+test "reject overflowing flows, identical terminals and negative cycles" {
+    let capacities: Vec<(graph.NodeId, graph.NodeId, u64)> = [
+        (node(0), node(1), std.u64.MAX), (node(0), node(1), 1),
+    ]
+    let network = graph.CsrDiGraph.from_weighted_edges(2, capacities.view_of())?
+    let overflow = try {
+        let _ = max_flow(network, 0, 1)?
+        false
+    } catch { std.Overflow {} => true, _ => ? }
+    assert overflow
+    let bad_terminals = try {
+        let _ = max_flow(network, 0, 0)?
+        false
+    } catch { Error.InvalidTerminals {} => true, _ => ? }
+    assert bad_terminals
+    let costs: Vec<(graph.NodeId, graph.NodeId, i64)> = [(node(0), node(1), 1), (node(1), node(0), -2)]
+    let g = graph.CsrDiGraph.from_weighted_edges(2, costs.view_of())?
+    let negative = try {
+        let _ = floyd_warshall(g)?
+        false
+    } catch { Error.NegativeCycle {} => true, _ => ? }
+    assert negative
+}
+
+test "isolates receive uniform rank and zero centrality" {
+    let edges: Vec<(graph.NodeId, graph.NodeId)> = []
+    let empty = graph.CsrDiGraph.from_edges(0, edges.view_of())?
+    assert pagerank(empty, 0.85, 1e-8, 10)?.scores.len() == 0
+    let g = graph.CsrDiGraph.from_edges(4, edges.view_of())?
+    let r = pagerank(g, 0.85, 1e-8, 10)?
+    assert r.converged && r.scores[0] == 0.25
+    assert betweenness(g)?[2] == 0.0
+    assert !pagerank(g, 0.85, 0.0, 0)?.converged
+}

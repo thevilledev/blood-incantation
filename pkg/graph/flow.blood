@@ -7,30 +7,48 @@ pub struct Cut {
 }
 
 @derive(Copy)
-priv struct Arc { priv to: u64, priv remaining: u64, priv next: u64 }
+priv struct Arc { priv to: u64, priv remaining: u64, priv reverse: u64 }
 
 priv const NONE: u64 = std.u64.MAX;
 
-/// Every arc at index i has its reverse at i XOR 1.
-priv fn residual<N>(g: graph.CsrDiGraph<N, u64>, mut heads: Vec<u64>) -> Vec<Arc> fails { graph.Error } {
-    let arcs: Vec<Arc> = Vec.with_capacity(2 * g.edge_count())
-    for u: u64 in 0..g.node_count() {
+/// Keep each vertex's forward and reverse residual edges contiguous. The second
+/// pass uses the level array as temporary insertion cursors.
+priv fn residual<N>(g: graph.CsrDiGraph<N, u64>, mut offsets: Vec<u64>, mut cursor: Vec<u64>) -> Vec<Arc> fails { graph.Error } {
+    let n = g.node_count()
+    for u: u64 in 0..n {
         let neighbors = g.neighbor_ids_raw(node(u))?
         let weights = g.edge_weights_of(node(u))?
         for i: u64 in 0..neighbors.len() {
             let v = neighbors[i].to_u64()
             if v == u || weights[i] == 0 { continue }
-            arcs.push(Arc { to: v, remaining: weights[i], next: heads[u] })
-            heads[u] = arcs.len() - 1
-            arcs.push(Arc { to: u, remaining: 0, next: heads[v] })
-            heads[v] = arcs.len() - 1
+            offsets[u + 1] += 1
+            offsets[v + 1] += 1
+        }
+    }
+    for u: u64 in 0..n {
+        cursor[u] = offsets[u]
+        offsets[u + 1] += offsets[u]
+    }
+    let arcs: Vec<Arc> = Vec.filled(offsets[n], Arc { to: 0, remaining: 0, reverse: 0 })
+    for u: u64 in 0..n {
+        let neighbors = g.neighbor_ids_raw(node(u))?
+        let weights = g.edge_weights_of(node(u))?
+        for i: u64 in 0..neighbors.len() {
+            let v = neighbors[i].to_u64()
+            if v == u || weights[i] == 0 { continue }
+            let forward = cursor[u]
+            let reverse = cursor[v]
+            arcs[forward] = Arc { to: v, remaining: weights[i], reverse }
+            arcs[reverse] = Arc { to: u, remaining: 0, reverse: forward }
+            cursor[u] += 1
+            cursor[v] += 1
         }
     }
     arcs
 }
 
-priv fn levels(heads: Vec<u64>, arcs: Vec<Arc>, source: u64, mut level: Vec<u64>, mut queue: Vec<u64>) {
-    for i: u64 in 0..heads.len() { level[i] = NONE }
+priv fn levels(offsets: Vec<u64>, arcs: Vec<Arc>, source: u64, sink: u64, mut level: Vec<u64>, mut queue: Vec<u64>) {
+    for i: u64 in 0..level.len() { level[i] = NONE }
     level[source] = 0
     queue.clear()
     queue.push(source)
@@ -38,14 +56,14 @@ priv fn levels(heads: Vec<u64>, arcs: Vec<Arc>, source: u64, mut level: Vec<u64>
     while head < queue.len() {
         let u = queue[head]
         head += 1
-        let edge = heads[u]
-        while edge != NONE {
+        for edge: u64 in offsets[u]..offsets[u + 1] {
             let arc = arcs[edge]
             if arc.remaining > 0 && level[arc.to] == NONE {
                 level[arc.to] = level[u] + 1
+                // Every vertex one level closer than the sink is already labeled.
+                if arc.to == sink { return }
                 queue.push(arc.to)
             }
-            edge = arc.next
         }
     }
 }
@@ -54,16 +72,16 @@ priv fn levels(heads: Vec<u64>, arcs: Vec<Arc>, source: u64, mut level: Vec<u64>
 pub fn max_flow<N>(g: graph.CsrDiGraph<N, u64>, source: u64, sink: u64) -> Cut fails { graph.Error, Error, std.Overflow } {
     let n = g.node_count()
     if source == sink || source >= n || sink >= n { fail Error.InvalidTerminals {} }
-    let heads: Vec<u64> = Vec.filled(n, NONE)
-    let arcs = residual(g, mut heads)?
+    let offsets: Vec<u64> = Vec.filled(n + 1, 0)
     let current: Vec<u64> = Vec.filled(n, NONE)
     let level: Vec<u64> = Vec.filled(n, NONE)
+    let arcs = residual(g, mut offsets, mut level)?
     let path: Vec<u64> = Vec.with_capacity(n)
     let value: u64 = 0
     loop {
-        levels(heads, arcs, source, mut level, mut path)
+        levels(offsets, arcs, source, sink, mut level, mut path)
         if level[sink] == NONE { break }
-        for i: u64 in 0..n { current[i] = heads[i] }
+        for i: u64 in 0..n { current[i] = offsets[i] }
         path.clear()
         let u = source
         loop {
@@ -75,22 +93,23 @@ pub fn max_flow<N>(g: graph.CsrDiGraph<N, u64>, source: u64, sink: u64) -> Cut f
                 value = value.checked_add(amount)?
                 for edge in path {
                     arcs[edge].remaining -= amount
-                    arcs[edge ^ 1].remaining += amount
+                    let reverse = arcs[edge].reverse
+                    arcs[reverse].remaining += amount
                 }
                 path.clear()
                 u = source
                 continue
             }
             let edge = current[u]
-            if edge == NONE {
+            if edge == offsets[u + 1] {
                 let .Some(previous) = path.try_pop() else { break }
-                u = arcs[previous ^ 1].to
-                current[u] = arcs[previous].next
+                u = arcs[arcs[previous].reverse].to
+                current[u] = previous + 1
             } else if arcs[edge].remaining > 0 && level[arcs[edge].to] == level[u] + 1 {
                 path.push(edge)
                 u = arcs[edge].to
             } else {
-                current[u] = arcs[edge].next
+                current[u] = edge + 1
             }
         }
     }
