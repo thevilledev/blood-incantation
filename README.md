@@ -15,11 +15,13 @@ Each library is a separate pure Blood package with `caps: []`.
 | [erasure](pkg/erasure) | Encode and repair Reed–Solomon shards with SIMD (up to 256 shards). Store a checksum per shard to identify corruption. |
 | [faiss](docs/faiss.md) | Search dense vectors with exact L2 or inner product, IVF-Flat or compressed residual IVF-PQ |
 | [fft](pkg/fft) | Transform real or complex signals of any positive length with reusable double-precision plans and compute linear convolution. |
+| [geometry](pkg/geometry) | Classify planar turns and ring containment, compute convex hulls and signed areas, and simplify polylines |
 | [interval](pkg/interval) | Insert, delete and query half-open intervals |
 | [iradix](docs/iradix.md) | Branch immutable radix snapshots and scan byte prefixes in order |
 | [kdtree](pkg/kdtree) | Find exact nearest and radius neighbors and cluster points with DBSCAN |
 | [linalg](pkg/linalg) | Solve dense systems with LU or Cholesky and fit least squares with pivoted QR. Jacobi symmetric eigenvalues, thin SVD and PCA for up to a few hundred columns |
 | [linebreak](pkg/linebreak) | Find Unicode 18 line breaks and wrap text greedily or by minimizing squared slack |
+| [hyphen](docs/hyphen.md) | Find discretionary breaks inside words with Liang patterns and explicit exceptions |
 | [matching](pkg/matching) | Find a maximum bipartite matching and minimum vertex cover or minimize rectangular assignment cost. Use large finite penalties for forbidden pairs. Check for selected penalties and loss of precision at extreme cost ranges. |
 | [normalize](pkg/normalize) | Normalize and check Unicode 18.0.0 text in NFC, NFD, NFKC and NFKD |
 | [qr](pkg/qr) | Encode Model 2 QR codes at all four correction levels. [Terminal example](docs/qr.md) |

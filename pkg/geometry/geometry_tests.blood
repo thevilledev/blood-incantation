@@ -1,0 +1,139 @@
+namespace incantation.geometry
+
+priv fn pt(x: f64, y: f64) -> Point { Point { x, y } }
+
+// Shapely 2.2.0 Polygon.area, convex_hull, contains and touches.
+test "concave ring open and closed, rays along edges and through vertices" {
+    let ring: Vec<Point> = [pt(0.0, 0.0), pt(10.0, 0.0), pt(10.0, 10.0), pt(5.0, 5.0), pt(0.0, 10.0)]
+    for i: u64 in 0..2 {
+        if i == 1 { ring.push(pt(0.0, 0.0)) }
+        assert signed_area(ring) == .Some(75.0)
+        let .Some(hull) = convex_hull(ring) else { assert false; return }
+        assert hull.len() == 4 && signed_area(hull) == .Some(100.0)
+        assert locate(ring, pt(5.0, 4.0)) == .Some(.Inside)
+        assert locate(ring, pt(5.0, 6.0)) == .Some(.Outside)
+        assert locate(ring, pt(5.0, 5.0)) == .Some(.Boundary)
+        assert locate(ring, pt(2.0, 5.0)) == .Some(.Inside)
+        assert locate(ring, pt(-1.0, 0.0)) == .Some(.Outside)
+        assert locate(ring, pt(5.0, 0.0)) == .Some(.Boundary)
+        assert locate(ring, pt(7.0, 7.0)) == .Some(.Boundary)
+        assert locate(ring, pt(5.0, 10.0)) == .Some(.Outside)
+    }
+    ring.reverse()
+    assert signed_area(ring) == .Some(-75.0)
+    assert locate(ring, pt(2.0, 5.0)) == .Some(.Inside)
+}
+
+// Shapely 2.2.0 LineString.simplify.
+test "Douglas Peucker uses segment distance and preserves endpoints" {
+    let line: Vec<Point> = [pt(0.0, 0.0), pt(1.0, 0.1), pt(2.0, -0.1), pt(3.0, 5.0), pt(4.0, 6.0),
+        pt(5.0, 7.0), pt(6.0, 8.1), pt(7.0, 9.0), pt(8.0, 9.0), pt(9.0, 9.0)]
+    let kept: Vec<u64> = [0, 2, 3, 7, 9]
+    let .Some(out) = simplify(line, 1.0) else { assert false; return }
+    assert out.len() == kept.len()
+    for i: u64 in 0..out.len() {
+        assert out[i].x == line[kept[i]].x && out[i].y == line[kept[i]].y
+    }
+    let spike: Vec<Point> = [pt(0.0, 0.0), pt(3.0, 0.0), pt(1.0, 0.0)]
+    assert (simplify(spike, 1.0) ?? []).len() == 3
+    assert (simplify(spike, 2.0) ?? []).len() == 2
+    assert (simplify([pt(1.0, 1.0), pt(2.0, 2.0), pt(1.0, 1.0)], 0.0) ?? []).len() == 3
+    assert (simplify([pt(1.0, 1.0)], 0.0) ?? []).len() == 1
+    assert simplify([], 0.0) is .Some(_)
+}
+
+// Exact dyadic arithmetic. For u = 2^-52 the determinant is
+// (i + l - j - k)u + (il - jk)u². The linear term dominates unless zero.
+test "one ULP grid agrees with exact rational signs" {
+    let u: f64 = 2.220446049250313e-16
+    let a = pt(0.0, 0.0)
+    for i: i64 in 0..8 {
+        for j: i64 in 0..8 {
+            let b = pt(1.0 + i.to_f64() * u, 1.0 + j.to_f64() * u)
+            for k: i64 in 0..8 {
+                for l: i64 in 0..8 {
+                    let c = pt(1.0 + k.to_f64() * u, 1.0 + l.to_f64() * u)
+                    let linear = i + l - j - k
+                    let sign = if linear == 0 { i * l - j * k } else { linear }
+                    let expected: Turn = if sign < 0 { .Right } else if sign > 0 { .Left } else { .Straight }
+                    assert turn(a, b, c) == .Some(expected)
+                    assert turn(b, c, a) == .Some(expected)
+                }
+            }
+        }
+    }
+    let tiny = pt(1e-90, 0.0)
+    assert turn(tiny, pt(1e90, 1e90), pt(1.0, 1.0)) == .Some(.Left)
+    let triangle: Vec<Point> = [pt(1.0, 1.0), pt(1.0 + u, 1.0), pt(1.0, 1.0 + u)]
+    assert signed_area(triangle) == .Some(u * u * 0.5)
+}
+
+test "degenerate sets and ring boundaries" {
+    let a = pt(1.0, 1.0)
+    assert signed_area([]) == .Some(0.0)
+    assert locate([], a) == .Some(.Outside)
+    assert locate([a], a) == .Some(.Boundary)
+    assert locate([a], pt(0.0, 1.0)) == .Some(.Outside)
+    assert convex_hull([]) is .Some(_)
+    assert (convex_hull([a, a]) ?? []).len() == 1
+    let points: Vec<Point> = [a, pt(2.0, 2.0), a, pt(0.0, 0.0), pt(2.0, 2.0)]
+    let .Some(hull) = convex_hull(points) else { assert false; return }
+    assert hull.len() == 2 && hull[0].x == 0.0 && hull[1].x == 2.0
+    for p in points { assert locate(hull, p) == .Some(.Boundary) }
+}
+
+// Naive half-plane scan, exact for these small integral coordinates.
+priv fn side(a: Point, b: Point, p: Point) -> f64 {
+    (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+}
+
+test "strict hull edges support the entire cloud and locate agrees with half planes" {
+    for seed: u64 in 0..64 {
+        let points: Vec<Point> = []
+        for i: u64 in 0..48 {
+            let bits = std.hash.mix64(seed * 48 + i)
+            points.push(pt((bits % 17).to_f64(), ((bits >> 16) % 17).to_f64()))
+        }
+        let .Some(hull) = convex_hull(points) else { assert false; return }
+        let n = hull.len()
+        assert n >= 3
+        for i: u64 in 0..n {
+            let a = hull[i]
+            let b = hull[(i + 1) % n]
+            assert side(a, b, hull[(i + 2) % n]) > 0.0
+            for p in points { assert side(a, b, p) >= 0.0 }
+        }
+        for p in points { assert locate(hull, p) != .Some(.Outside) }
+        for j: u64 in 0..289 {
+            let p = pt((j % 17).to_f64(), (j / 17).to_f64())
+            let expected: Location = .Inside
+            for i: u64 in 0..n {
+                let cross = side(hull[i], hull[(i + 1) % n], p)
+                if cross < 0.0 {
+                    expected = .Outside
+                    break
+                }
+                if cross == 0.0 { expected = .Boundary }
+            }
+            assert locate(hull, p) == .Some(expected)
+        }
+    }
+}
+
+test "all inputs validated before early returns" {
+    let nan = std.f64.from_bits(9221120237041090560)
+    let bad: Vec<f64> = [nan, std.f64.INFINITY, -std.f64.INFINITY, 1e91, -1e-91]
+    let a = pt(0.0, 0.0)
+    for x in bad {
+        let p = pt(0.0, x)
+        assert turn(a, a, p) is .None
+        assert signed_area([p]) is .None
+        assert locate([a, a, p], a) is .None
+        assert locate([], pt(x, 0.0)) is .None
+        assert convex_hull([p]) is .None
+        assert simplify([p], 1.0) is .None
+    }
+    assert simplify([], nan) is .None
+    assert simplify([], std.f64.INFINITY) is .None
+    assert simplify([], -1.0) is .None
+}
