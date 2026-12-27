@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add AnyAscii 0.3.3 transliteration and word-aware ASCII slugs in `translit`.
 - Add an in-memory BM25 index with removal and reciprocal rank fusion.
 - Compact BM25 postings to eight bytes and recycle document slots after list compaction.
 - Add byte-pair tokenization with tiktoken vocabulary loading and Cl100k and O200k text splitting.

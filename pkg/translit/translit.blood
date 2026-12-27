@@ -1,0 +1,59 @@
+namespace incantation.translit
+
+// Little-endian base-32 pairs. Two pairs address a length-prefixed reading.
+priv fn pair(data: str, i: u64) -> u64 {
+    (data.byte(i) - 48).to_u64() | ((data.byte(i + 1) - 48).to_u64() << 5)
+}
+
+/// AnyAscii 0.3.3 scalar readings. Unmapped scalars and ordinary combining
+/// accents disappear. Marks with explicit readings keep them. Language is
+/// ignored, so ö becomes o and Japanese kanji get Chinese readings.
+pub fn ascii(s: str) -> str {
+    if std.text.is_ascii(s) { return s.clone() }
+    let out = ""
+    for c in s.chars() {
+        let cp = c.to_u64()
+        if cp < 128 {
+            out.push_byte(cp.to_u8())
+            continue
+        }
+        let page = pair(PAGES, (cp >> 8) * 2)
+        let i = page * 1024 + (cp & 255) * 4
+        let offset = pair(RECORDS, i) | (pair(RECORDS, i + 2) << 10)
+        if offset == 0 { continue }
+        let size = (READINGS.byte(offset) - 48).to_u64()
+        let start = offset + 1
+        let reading: view str = READINGS[start..(start + size)]
+        out.push(reading)
+    }
+    out
+}
+
+/// Lowercase ASCII words separated by one hyphen. Only split a word if
+/// the first word alone exceeds max_bytes. Zero budget gives an empty slug.
+/// Handle empty results and collisions. Never use for security or unique keys.
+pub fn slug(s: str, max_bytes: u64) -> str {
+    if max_bytes == 0 { return "" }
+    let text = ascii(s)
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        if !std.text.is_ascii_alnum(text.byte(i)) {
+            i += 1
+            continue
+        }
+        let start = i
+        while i < text.len() && std.text.is_ascii_alnum(text.byte(i)) { i += 1 }
+        if !out.is_empty() {
+            if i - start >= max_bytes - out.len() { break }
+            out.push("-")
+        }
+        let count = std.num.min(i - start, max_bytes - out.len())
+        for j in start..(start + count) {
+            let lower = std.text.ascii_lower(text.byte(j))
+            out.push_ascii(std.text.Ascii(lower))
+        }
+        if out.len() == max_bytes { break }
+    }
+    out
+}
