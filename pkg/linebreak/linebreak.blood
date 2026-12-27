@@ -186,6 +186,8 @@ priv fn trim_end(s: str, start: u64, limit: u64) -> u64 {
         let cp = std.text.decode_char(s, i).c.to_u64()
         if cp != 32 && cp != 9 && cp != 0x1680 && !(cp >= 0x2000 && cp <= 0x200a) &&
             cp != 0x205f && cp != 0x3000 && !hard(symbol(cp).kind) { break }
+        // Prepend can attach to a space. LF may be part of a trimmable CRLF.
+        if cp != 10 && std.text.prev_grapheme(s, end) != i { break }
         end = i
     }
     end

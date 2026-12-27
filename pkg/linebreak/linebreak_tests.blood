@@ -119,3 +119,10 @@ test "spaces and tabs spanning break opportunities leave no trailing gap" {
     assert wrap("a \t", 1.0, columns) == expected
     assert wrap_balanced("a \t", 10.0, columns) == expected
 }
+
+test "trim only complete space graphemes after a prepend character" {
+    let input = "a\u{600} "
+    let expected: Vec<Line> = [Line { start: 0, end: input.len() }]
+    assert wrap(input, 8.0, columns) == expected
+    assert wrap_balanced(input, 8.0, columns) == expected
+}
