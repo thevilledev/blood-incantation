@@ -3,5 +3,5 @@ Package {
     src: "."
     entry: "ucd.main"
     caps: [.Fs, .Stdio, .Env]
-    deps: [Dep { name: "incantation.normalize" }, Dep { name: "incantation.segment" }]
+    deps: [Dep { name: "incantation.linebreak" }, Dep { name: "incantation.normalize" }, Dep { name: "incantation.segment" }]
 }

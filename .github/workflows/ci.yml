@@ -58,3 +58,11 @@ jobs:
           ./ucd generate-segment "$RUNNER_TEMP" > "$RUNNER_TEMP/segment.blood"
           diff -q pkg/segment/data.blood "$RUNNER_TEMP/segment.blood"
           ./ucd verify-segment "$RUNNER_TEMP"
+      - name: Regenerate pinned Unicode 18 tables and verify UAX 14
+        run: |
+          for file in LineBreak EastAsianWidth auxiliary/LineBreakTest; do
+            curl --retry 3 -fsSL "https://www.unicode.org/Public/18.0.0/ucd/$file.txt" -o "$RUNNER_TEMP/${file##*/}.txt"
+          done
+          ./ucd generate-linebreak "$RUNNER_TEMP" > "$RUNNER_TEMP/linebreak.blood"
+          diff -q pkg/linebreak/data.blood "$RUNNER_TEMP/linebreak.blood"
+          ./ucd verify-linebreak "$RUNNER_TEMP"

@@ -1,0 +1,329 @@
+namespace incantation.linebreak
+
+@derive(Copy, Eq)
+pub enum Break { Allowed, Mandatory }
+
+@derive(Copy, Eq)
+pub struct Line { pub start: u64, pub end: u64 }
+
+@derive(Copy)
+priv struct Symbol {
+    priv kind: u64 = 0
+    priv east: bool = false
+    priv initial: bool = false
+    priv final_quote: bool = false
+    priv pictographic: bool = false
+    priv dotted: bool = false
+}
+
+priv fn symbol(cp: u64) -> Symbol {
+    let i = (cp >> 8) * 2
+    let page = if cp < 256 { 0u64 } else {
+        (PAGES.byte(i) - 48).to_u64() + (PAGES.byte(i + 1) - 48).to_u64() * 32
+    }
+    let j = page * 512 + (cp & 255) * 2
+    let bits = (BREAKS.byte(j) - 48).to_u64() + (BREAKS.byte(j + 1) - 48).to_u64() * 32
+    Symbol { kind: bits & 63, east: bits & 64 != 0, initial: bits & 128 != 0,
+        final_quote: bits & 256 != 0, pictographic: bits & 512 != 0, dotted: cp == 0x25cc }
+}
+
+priv fn hard(k: u64) -> bool { k >= BK && k <= NL }
+priv fn mark(k: u64) -> bool { k == CM || k == ZWJ }
+priv fn boundary(k: u64) -> bool { k == 0 || hard(k) || k == SP || k == ZW }
+priv fn alpha(k: u64) -> bool { k == AL || k == HL }
+priv fn affix(k: u64) -> bool { k == PR || k == PO }
+priv fn hyphen(k: u64) -> bool { k == HY || k == HH }
+priv fn closing(k: u64) -> bool { k == CL || k == CP || k == EX || k == SY }
+priv fn ideographic(k: u64) -> bool { k == ID || k == EB || k == EM }
+priv fn hangul(k: u64) -> bool { k >= JL && k <= H3 }
+priv fn aksara(x: Symbol) -> bool { x.kind == AK || x.kind == AS || x.dotted }
+
+// Look through LB9 marks only where a later rule needs right context.
+priv fn ahead(s: str, start: u64, skip_decimal: bool) -> Symbol {
+    let at = start
+    let decimal = skip_decimal
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let x = symbol(d.c.to_u64())
+        at += d.len
+        if mark(x.kind) { continue }
+        if decimal && x.kind == IS {
+            decimal = false
+            continue
+        }
+        return x
+    }
+    Symbol {}
+}
+
+@derive(Copy)
+priv struct Context {
+    priv prev: Symbol = Symbol {}
+    priv left: Symbol = Symbol {}
+    priv non_space: u64 = 0
+    priv opening_quote: bool = false
+    priv numeric: bool = false
+    priv numeric_close: bool = false
+    priv odd_ri: bool = false
+    priv zwj: bool = false
+}
+
+priv fn advance(mut ctx: Context, x: Symbol) {
+    let k = x.kind
+    let l = ctx.left.kind
+    if k != SP {
+        ctx.non_space = k
+        ctx.opening_quote = k == QU && x.initial && (boundary(l) || l == OP || l == QU || l == GL)
+    }
+    ctx.numeric_close = ctx.numeric && (k == CL || k == CP)
+    ctx.numeric = k == NU || (ctx.numeric && (k == SY || k == IS))
+    ctx.odd_ri = k == RI && !ctx.odd_ri
+    ctx.prev = ctx.left
+    ctx.left = x
+}
+
+priv fn allowed(ctx: Context, right: Symbol, s: str, after: u64) -> bool {
+    let l = ctx.left.kind
+    let r = right.kind
+    let p = ctx.prev.kind
+    // LB6–8a. Hard breaks and combining sequences are handled by the scanner.
+    if hard(r) || r == SP || r == ZW { return false }
+    if ctx.non_space == ZW { return true }
+    if ctx.zwj { return false }
+
+    // LB11–17, including the space-sensitive quotation and decimal rules.
+    if l == WJ || r == WJ || l == GL { return false }
+    if r == GL && l != SP && !hyphen(l) { return false }
+    if closing(r) || ctx.non_space == OP || ctx.opening_quote { return false }
+    if r == QU && right.final_quote {
+        let next = ahead(s, after, false).kind
+        if boundary(next) || closing(next) || next == GL || next == WJ || next == QU || next == IS { return false }
+    }
+    if r == IS { return l == SP && ahead(s, after, false).kind == NU }
+    if r == NS && (ctx.non_space == CL || ctx.non_space == CP) { return false }
+    if r == B2 && ctx.non_space == B2 { return false }
+
+    // LB18–22
+    if l == SP { return true }
+    if r == QU && (!right.initial || !ctx.left.east || !ahead(s, after, false).east) { return false }
+    if l == QU && (!ctx.left.final_quote || !right.east || !ctx.prev.east) { return false }
+    if l == CB || r == CB { return true }
+    if hyphen(l) && alpha(r) && (boundary(p) || p == CB || p == GL) { return false }
+    if r == BA || hyphen(r) || r == NS || l == BB { return false }
+    if p == HL && hyphen(l) && r != HL { return false }
+    if (l == SY && r == HL) || r == IN { return false }
+
+    // LB23–25. numeric tracks NU (SY | IS)* without rescanning punctuation.
+    if (alpha(l) && r == NU) || (l == NU && alpha(r)) { return false }
+    if (l == PR && ideographic(r)) || (ideographic(l) && r == PO) { return false }
+    if (affix(l) && alpha(r)) || (alpha(l) && affix(r)) { return false }
+    if affix(r) && (ctx.numeric || ctx.numeric_close) { return false }
+    if affix(l) && r == OP && ahead(s, after, true).kind == NU { return false }
+    if r == NU && (affix(l) || l == HY || l == IS || ctx.numeric) { return false }
+
+    // LB26–28a
+    if l == JL && (r == JL || r == JV || r == H2 || r == H3) { return false }
+    if (l == JV || l == H2) && (r == JV || r == JT) { return false }
+    if (l == JT || l == H3) && r == JT { return false }
+    if (hangul(l) && r == PO) || (l == PR && hangul(r)) { return false }
+    if alpha(l) && alpha(r) { return false }
+    if l == AP && aksara(right) { return false }
+    if aksara(ctx.left) && (r == VF || r == VI) { return false }
+    if aksara(ctx.prev) && l == VI && (r == AK || right.dotted) { return false }
+    if aksara(ctx.left) && aksara(right) && ahead(s, after, false).kind == VF { return false }
+
+    // LB29–31
+    if l == IS && alpha(r) { return false }
+    if (alpha(l) || l == NU) && r == OP && !right.east { return false }
+    if l == CP && !ctx.left.east && (alpha(r) || r == NU) { return false }
+    if ctx.odd_ri && r == RI { return false }
+    if (l == EB || ctx.left.pictographic) && r == EM { return false }
+    true
+}
+
+/// Visit UAX #14 byte offsets through the mandatory end of nonempty text.
+/// Return false to stop. SA letters use AL, so Thai needs dictionary tailoring.
+pub fn visit_breaks(s: str, visit: (u64, Break) -> bool) -> bool {
+    let ctx = Context {}
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let x = symbol(d.c.to_u64())
+        let l = ctx.left.kind
+        let joiner = x.kind == ZWJ
+        if mark(x.kind) {
+            if !boundary(l) {
+                ctx.zwj = joiner
+                at += d.len
+                continue
+            }
+            x = Symbol { kind: AL }
+        }
+        if hard(l) {
+            if !(l == CR && x.kind == LF) && !visit(at, .Mandatory) { return false }
+        } else if at > 0 && allowed(ctx, x, s, at + d.len) && !visit(at, .Allowed) {
+            return false
+        }
+        advance(mut ctx, x)
+        ctx.zwj = joiner
+        at += d.len
+    }
+    s.is_empty() || visit(s.len(), .Mandatory)
+}
+
+@derive(Copy)
+priv struct Fragment {
+    priv start: u64
+    priv end: u64
+    priv width: f64
+    priv gap: f64 = 0.0
+}
+
+priv fn trim_end(s: str, start: u64, limit: u64) -> u64 {
+    let end = limit
+    while end > start {
+        let i = s.floor_char_boundary(end - 1)
+        let cp = std.text.decode_char(s, i).c.to_u64()
+        if cp != 32 && cp != 9 && cp != 0x1680 && !(cp >= 0x2000 && cp <= 0x200a) &&
+            cp != 0x205f && cp != 0x3000 && !hard(symbol(cp).kind) { break }
+        end = i
+    }
+    end
+}
+
+priv fn valid(value: f64) -> bool { value.is_finite() && value >= 0.0 }
+
+priv fn append_fragment(mut parts: Vec<Fragment>, s: str, start: u64, limit: u64,
+    mandatory: bool, width: f64, measure: (view str) -> f64) -> bool {
+    let end = trim_end(s, start, limit)
+    let text: view str = s[start..end]
+    let size = if end == start { 0.0 } else { measure(text) }
+    if !valid(size) { return false }
+    let gap: f64 = 0.0
+    if !mandatory && end < limit {
+        let spaces: view str = s[end..limit]
+        gap = measure(spaces)
+        if !valid(gap) { return false }
+    }
+    if size <= width || std.text.next_grapheme(s, start) == end {
+        parts.push(Fragment { start, end, width: size, gap })
+        return true
+    }
+    // Expose emergency opportunities only inside an oversized fragment.
+    let base = parts.len()
+    let at = start
+    while at < end {
+        let next = std.text.next_grapheme(s, at)
+        let cluster: view str = s[at..next]
+        let length = measure(cluster)
+        if !valid(length) { return false }
+        // LB13 can keep a run of spaces inside an oversized fragment.
+        if trim_end(s, at, next) == at {
+            if parts.len() == base {
+                parts.push(Fragment { start: at, end: at, width: 0.0 })
+            }
+            parts[parts.len() - 1].gap += length
+        } else {
+            parts.push(Fragment { start: at, end: next, width: length })
+        }
+        at = next
+    }
+    parts[parts.len() - 1].gap = gap
+    true
+}
+
+priv fn greedy(parts: Vec<Fragment>, width: f64, mut lines: Vec<Line>) {
+    let first: u64 = 0
+    let used = parts[0].width
+    for i: u64 in 1..parts.len() {
+        let total = used + parts[i - 1].gap + parts[i].width
+        if total > width {
+            lines.push(Line { start: parts[first].start, end: parts[i - 1].end })
+            first = i
+            used = parts[i].width
+        } else {
+            used = total
+        }
+    }
+    lines.push(Line { start: parts[first].start, end: parts[parts.len() - 1].end })
+}
+
+priv fn balanced(parts: Vec<Fragment>, width: f64, mut lines: Vec<Line>) {
+    let n = parts.len()
+    // Avoid quadratic work for a whole paragraph of zero-width fragments.
+    let total: f64 = 0.0
+    for part in parts {
+        total += part.width
+        total += part.gap
+        if total > width { break }
+    }
+    if total <= width {
+        lines.push(Line { start: parts[0].start, end: parts[n - 1].end })
+        return
+    }
+    let cost = Vec.filled<f64>(n, 0.0)
+    let next = Vec.filled<u64>(n, n)
+    // Scale extreme widths before squaring to keep costs representable.
+    let scale = if width > 1e140 || (width > 0.0 && width < 1e-140) { width } else { 1.0 }
+    let i = n
+    while i > 0 {
+        i -= 1
+        let used: f64 = 0.0
+        for j in i..n {
+            used += parts[j].width
+            if j > i && used > width { break }
+            if j + 1 == n {
+                cost[i] = 0.0
+                next[i] = n
+                break
+            }
+            let slack = std.num.max(width - used, 0.0) / scale
+            let candidate = slack * slack + cost[j + 1]
+            if j == i || candidate < cost[i] {
+                cost[i] = candidate
+                next[i] = j + 1
+            }
+            used += parts[j].gap
+        }
+    }
+    while i < n {
+        lines.push(Line { start: parts[i].start, end: parts[next[i] - 1].end })
+        i = next[i]
+    }
+}
+
+priv fn layout(s: str, width: f64, measure: (view str) -> f64, balance: bool) -> Vec<Line> {
+    if !valid(width) { return [] }
+    let lines: Vec<Line> = []
+    let parts: Vec<Fragment> = []
+    let start: u64 = 0
+    let cluster: u64 = 0
+    let complete = visit_breaks(s) { limit, kind =>
+        // An allowed UAX #14 opportunity can be inside a grapheme cluster.
+        while cluster < limit { cluster = std.text.next_grapheme(s, cluster) }
+        if cluster > limit { return true }
+        let mandatory = kind == .Mandatory
+        if !append_fragment(mut parts, s, start, limit, mandatory, width, measure) { return false }
+        if mandatory {
+            if balance { balanced(parts, width, mut lines) } else { greedy(parts, width, mut lines) }
+            parts.clear()
+        }
+        start = limit
+        true
+    }
+    if complete { move lines } else { [] }
+}
+
+/// Greedy half-open byte ranges without trailing spaces or hard separators.
+/// Measure fragments and intervening spaces separately (additive, no kerning).
+/// Oversized fragments split at graphemes, even at zero width. Negative or
+/// nonfinite widths or measurements return an empty vector.
+pub fn wrap(s: str, width: f64, measure: (view str) -> f64) -> Vec<Line> {
+    layout(s, width, measure, false)
+}
+
+/// As wrap, minimizing squared slack except on the last line of each paragraph.
+/// Time is proportional to the number of fitting candidate lines.
+pub fn wrap_balanced(s: str, width: f64, measure: (view str) -> f64) -> Vec<Line> {
+    layout(s, width, measure, true)
+}
