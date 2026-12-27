@@ -24,6 +24,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [linebreak](pkg/linebreak) | Find Unicode 18 line breaks and wrap text greedily or by minimizing squared slack |
 | [hyphen](docs/hyphen.md) | Find discretionary breaks inside words with Liang patterns and explicit exceptions |
 | [matching](pkg/matching) | Find a maximum bipartite matching and minimum vertex cover or minimize rectangular assignment cost. Use large finite penalties for forbidden pairs. Check for selected penalties and loss of precision at extreme cost ranges. |
+| [natural](pkg/natural) | Sort names by ASCII digit value and Unicode code point, breaking ties by fewer leading zeros |
 | [normalize](pkg/normalize) | Normalize and check Unicode 18.0.0 text in NFC, NFD, NFKC and NFKD |
 | [qr](pkg/qr) | Encode Model 2 QR codes at all four correction levels. [Terminal example](docs/qr.md) |
 | [rtree](pkg/rtree) | Search static closed rectangles for intersections and nearest boxes with a packed Hilbert R-tree |
