@@ -1,0 +1,39 @@
+namespace bench
+
+priv fn matching(count: u64) needs { std.sys.Stdio } fails { std.sys.IoError, std.Overflow } {
+    let strings: Vec<str> = []
+    let patterns: Vec<Vec<u8>> = []
+    for i: u64 in 0..count {
+        let word = "key$i;"
+        let bytes: [u8] = word
+        patterns.push(bytes.to_vec())
+        strings.push(move word)
+    }
+    let start = std.perf.now_ns()
+    let .Some(m) = incantation.aho_corasick.Matcher.compile(patterns) else { fail std.Overflow {} }
+    let build = std.perf.now_ns() - start
+    let .Some(reference) = regex.aho_build(strings) else { fail std.Overflow {} }
+    let sparse = std.text.repeat("abcdefgh", 131072)
+    let dense = std.text.repeat("key0;xyz", 131072)
+    let hits: u64 = 0
+    let scan = std.perf.now_ns()
+    m.feed(sparse) { _ => hits += 1 }?
+    let sparse_ns = std.perf.now_ns() - scan
+    let baseline = std.perf.now_ns()
+    let found = reference.find_bytes_at(sparse, 0)
+    let regex_ns = std.perf.now_ns() - baseline
+    assert hits == 0 && found is .None
+    m.reset()
+    let full = std.perf.now_ns()
+    m.feed(dense) { _ => hits += 1 }?
+    let dense_ns = std.perf.now_ns() - full
+    assert hits == 131072
+    let peak = std.perf.peak_rss_bytes() ?? 0
+    report("Aho peak_rss=$peak patterns=$count build_ns=$build miss_ns=$sparse_ns regex_miss_ns=$regex_ns dense_ns=$dense_ns hits=$hits")?
+}
+
+priv fn run_aho() needs { std.sys.Stdio } fails { std.sys.IoError, std.Overflow } {
+    matching(10)?
+    matching(1000)?
+    matching(10000)?
+}

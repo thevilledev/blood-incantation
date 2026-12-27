@@ -1,0 +1,44 @@
+namespace bench
+
+priv fn vector(i: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for j: u64 in 0..16 { out.push((std.hash.mix64(i * 16 + j) % 10000).to_f32() / 10000.0) }
+    out
+}
+
+priv fn vectors() needs { std.sys.Stdio } fails { std.sys.IoError, std.Overflow } {
+    let initial = std.perf.rss_bytes()
+    let .Some(index) = incantation.hnsw.Index.new(16, 12, 64, 123) else { fail std.Overflow {} }
+    let start = std.perf.now_ns()
+    for i: u64 in 0..5000 {
+        let added = index.insert(vector(i))
+        assert added is .Some(_)
+    }
+    let build = std.perf.now_ns() - start
+    if initial is .Some(before) && std.perf.rss_bytes() is .Some(after) && after > before {
+        report("HNSW process RSS delta per vector=${(after - before) / 5000} bytes")?
+    }
+    let widths: Vec<u64> = [16, 64, 128]
+    for width in widths {
+        let times: Vec<u64> = []
+        let flat: Vec<u64> = []
+        let hits: u64 = 0
+        for i: u64 in 5000..5100 {
+            let query = vector(i)
+            let before = std.perf.now_ns()
+            let .Some(nearest) = index.search(query, 10, width) else { fail std.Overflow {} }
+            times.push(std.perf.now_ns() - before)
+            let scan = std.perf.now_ns()
+            let .Some(exact) = index.exact(query, 10) else { fail std.Overflow {} }
+            flat.push(std.perf.now_ns() - scan)
+            for a in nearest {
+                for b in exact {
+                    if a.id == b.id { hits += 1; break }
+                }
+            }
+        }
+        times.sort()
+        flat.sort()
+        report("HNSW n=5000 build_ns=$build width=$width recall@10=${hits.to_f64() / 1000.0} p95_ns=${times[94]} flat_p95_ns=${flat[94]}")?
+    }
+}

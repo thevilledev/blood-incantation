@@ -1,0 +1,33 @@
+namespace bench
+
+/// Each document shares 0..100 tokens with the query. All other tokens are unique.
+/// Count exact Jaccard >= 0.7 as positive, before any candidate verification.
+priv fn sketches() needs { std.sys.Stdio } fails { std.sys.IoError, std.Overflow } {
+    let .Some(query) = incantation.minhash.Signature.new(128, 31) else { fail std.Overflow {} }
+    let .Some(index) = incantation.minhash.Lsh.new(128, 8, 31) else { fail std.Overflow {} }
+    for i: u64 in 0..100 { query.add(i) }
+    let positives: u64 = 0
+    let error: f64 = 0.0
+    let start = std.perf.now_ns()
+    for id: u64 in 0..1010 {
+        let .Some(s) = incantation.minhash.Signature.new(128, 31) else { fail std.Overflow {} }
+        let common = id % 101
+        for i: u64 in 0..100 {
+            s.add(if i < common { i } else { 100 + id * 100 + i })
+        }
+        let exact = common.to_f64() / (200 - common).to_f64()
+        if exact >= 0.7 { positives += 1 }
+        let .Some(estimate) = s.similarity(query) else { fail std.Overflow {} }
+        error += (exact - estimate).abs()
+        let inserted = index.insert(id, s)
+        assert inserted
+    }
+    let build = std.perf.now_ns() - start
+    let .Some(ids) = index.candidates(query) else { fail std.Overflow {} }
+    let hits: u64 = 0
+    for id in ids {
+        let common = id % 101
+        if common.to_f64() / (200 - common).to_f64() >= 0.7 { hits += 1 }
+    }
+    report("MinHash n=1010 build_ns=$build MAE=${error / 1010.0} recall=$hits/$positives false_positives=${ids.len() - hits}/${1010 - positives}")?
+}
