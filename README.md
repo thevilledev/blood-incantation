@@ -29,7 +29,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [subword](pkg/subword) | Encode preprocessed text with WordPiece or Unigram and decode Unigram IDs |
 | [suffixarray](pkg/suffixarray) | Search a fixed byte corpus and compare suffix prefixes |
 | [disjoint_set](pkg/disjoint_set) | Union–find and Kruskal minimum spanning forests |
-| [graph](pkg/graph) | PageRank, betweenness, all-pairs distances, minimum spanning forests, max flow and Leiden communities |
+| [graph](pkg/graph) | Uniform and personalized PageRank, betweenness, all-pairs distances, minimum spanning forests, max flow and Leiden communities |
 | [hash](pkg/hash) | Heap-free one-shot XXH3, streaming XXH3 and MurmurHash3. All variants are unsafe against chosen keys. |
 | [minhash](pkg/minhash) | Estimate Jaccard similarity and retrieve near-duplicate candidates |
 | [hnsw](pkg/hnsw) | Exact and approximate nearest neighbours for dense vectors |
