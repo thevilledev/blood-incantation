@@ -1,0 +1,92 @@
+namespace incantation.graph
+
+/// Sorted unique arcs of the minimal DAG with the same reachability.
+/// Reachability takes V²/8 bytes (1.25 GB at 100,000 vertices), rounded
+/// up to whole words per row. Edge weights are ignored.
+pub fn transitive_reduction<N, E>(g: graph.CsrDiGraph<N, E>) -> Vec<(u64, u64)> fails { graph.Error } {
+    let order = g.toposort()?
+    let n = order.len()
+    let reach = std.BitMatrix.new(n, n)
+    if reach.rows() != n { fail graph.Error.CapacityExceeded {} }
+    let rank: Vec<u64> = Vec.filled(n, 0)
+    for i: u64 in 0..n { rank[order[i].index()] = i }
+
+    let kept: Vec<(u64, u64)> = []
+    let targets: Vec<u64> = []
+    let i = n
+    while i > 0 {
+        i -= 1
+        let u = order[i].index()
+        targets.clear()
+        for v in g.neighbor_ids_raw(order[i])? { targets.push(rank[v.to_u64()]) }
+        targets.sort()
+        // Every alternate route to v starts with an earlier target.
+        // Its completed row already covers v, as does a parallel arc.
+        for j in targets {
+            let v = order[j].index()
+            if reach.get(u, v) { continue }
+            kept.push((u, v))
+            let _ = reach.set(u, v)
+            let _ = reach.row_union_changed(u, v)
+        }
+    }
+    kept.sort_by { a, b =>
+        if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) }
+    }
+    kept
+}
+
+/// Start times indexed by vertex ID. Slack is latest minus earliest.
+pub struct Schedule {
+    pub earliest: Vec<u64>
+    pub latest: Vec<u64>
+    pub length: u64
+    pub path: Vec<u64>
+}
+
+/// Unlimited parallelism, one duration per vertex. Among critical paths
+/// choose the lowest source ID, then the lowest successor ID at each step.
+pub fn critical_path<N, E>(g: graph.CsrDiGraph<N, E>, durations: [u64]) -> Schedule fails { graph.Error, Error, std.Overflow } {
+    let order = g.toposort()?
+    let n = order.len()
+    if durations.len() != n { fail Error.InvalidParameters {} }
+    let earliest: Vec<u64> = Vec.filled(n, 0)
+    let source = Vec.filled(n, true)
+    let length: u64 = 0
+    for vertex in order {
+        let u = vertex.index()
+        let finish = earliest[u].checked_add(durations[u])?
+        length = std.num.max(length, finish)
+        for target in g.neighbor_ids_raw(vertex)? {
+            let v = target.to_u64()
+            source[v] = false
+            earliest[v] = std.num.max(earliest[v], finish)
+        }
+    }
+
+    // A task must finish by the smallest latest start of its successors.
+    let latest = Vec.filled(n, length)
+    let next = Vec.filled(n, n)
+    let start = n
+    let i = n
+    while i > 0 {
+        i -= 1
+        let u = order[i].index()
+        let deadline = length
+        for target in g.neighbor_ids_raw(order[i])? {
+            let v = target.to_u64()
+            if latest[v] < deadline || (latest[v] == deadline && v < next[u]) {
+                deadline = latest[v]
+                next[u] = v
+            }
+        }
+        latest[u] = deadline - durations[u]
+        if source[u] && latest[u] == 0 { start = std.num.min(start, u) }
+    }
+    let path: Vec<u64> = []
+    while start < n {
+        path.push(start)
+        start = next[start]
+    }
+    Schedule { earliest: move earliest, latest: move latest, length, path: move path }
+}

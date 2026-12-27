@@ -1,0 +1,29 @@
+namespace bench
+
+priv fn run_dag() needs { std.sys.Stdio } fails { std.sys.IoError, graph.Error, incantation.graph.Error, std.Overflow } {
+    let edges: Vec<(graph.NodeId, graph.NodeId)> = Vec.with_capacity(100_000)
+    for u: u64 in 0..4_000 {
+        let offset = std.hash.mix64(u) % 1_000
+        for j: u64 in 0..25 {
+            edges.push((id(u), id(u + 1 + (offset + j * 37) % 1_000)))
+        }
+    }
+    let g = graph.CsrDiGraph.from_edges(5_000, edges.view_of())?
+    let start = std.perf.now_ns()
+    let kept = incantation.graph.transitive_reduction(g)?
+    let elapsed = std.perf.now_ns() - start
+    report("transitive_reduction n=5000 edges=${edges.len()} ns=$elapsed kept=${kept.len()}")?
+
+    edges.clear()
+    let durations: Vec<u64> = Vec.with_capacity(100_000)
+    for u: u64 in 0..100_000 {
+        durations.push(1 + std.hash.mix64(u) % 10)
+        if u > 0 { edges.push((id(u - 1), id(u))) }
+        if u >= 100 { edges.push((id(u - 100), id(u))) }
+    }
+    let chain = graph.CsrDiGraph.from_edges(durations.len(), edges.view_of())?
+    let begin = std.perf.now_ns()
+    let plan = incantation.graph.critical_path(chain, durations)?
+    let ns = std.perf.now_ns() - begin
+    report("critical_path n=${durations.len()} edges=${edges.len()} ns=$ns length=${plan.length} vertices=${plan.path.len()}")?
+}

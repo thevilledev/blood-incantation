@@ -1,0 +1,103 @@
+namespace incantation.graph
+
+priv fn dependency_graph(n: u64, pairs: Vec<(u64, u64)>) -> graph.CsrDiGraph<(), ()> fails { graph.Error } {
+    let edges: Vec<(graph.NodeId, graph.NodeId)> = []
+    for (a, b) in pairs { edges.push((node(a), node(b))) }
+    graph.CsrDiGraph.from_edges(n, edges.view_of())?
+}
+
+// NetworkX 3.7 transitive_reduction and a hand-computed diamond schedule.
+test "dependency shortcuts and slack" {
+    let g = dependency_graph(5, [(0,1), (0,2), (1,3), (2,3), (0,3), (3,4), (0,4)])?
+    assert transitive_reduction(g)? == [(0,1), (0,2), (1,3), (2,3), (3,4)]
+    let diamond = dependency_graph(4, [(0,1), (0,2), (1,3), (2,3)])?
+    let s = critical_path(diamond, [2, 3, 1, 4])?
+    assert s.earliest == [0, 2, 2, 5]
+    assert s.latest == [0, 2, 4, 5]
+    assert s.length == 9 && s.path == [0, 1, 3]
+}
+
+test "dependencies with parallel edges, reverse IDs, ties and zero durations" {
+    let g = dependency_graph(6, [(4,0), (4,3), (3,0), (4,2), (4,2), (2,1)])?
+    assert transitive_reduction(g)? == [(2,1), (3,0), (4,2), (4,3)]
+    let s = critical_path(g, [1, 1, 2, 2, 0, 3])?
+    assert s.path == [4, 2, 1] && s.length == 3
+    assert critical_path(g, [0, 0, 0, 0, 0, 0])?.path == [4, 0]
+    let empty = dependency_graph(0, [])?
+    assert transitive_reduction(empty)?.is_empty()
+    let plan = critical_path(empty, [])?
+    assert plan.path.is_empty() && plan.length == 0
+    assert plan.earliest.is_empty() && plan.latest.is_empty()
+}
+
+test "dependencies propagate cycles, reject duration mismatch and check finish overflow" {
+    let cycle = dependency_graph(1, [(0,0)])?
+    let cyclic = try {
+        let _ = transitive_reduction(cycle)?
+        false
+    } catch { graph.Error.Cycle { node: v } => v.index() == 0, _ => ? }
+    assert cyclic
+    let blocked = try {
+        let _ = critical_path(cycle, [])?
+        false
+    } catch { graph.Error.Cycle { node: v } => v.index() == 0, _ => ? }
+    assert blocked
+    let chain = dependency_graph(2, [(0,1)])?
+    let mismatch = try {
+        let _ = critical_path(chain, [1])?
+        false
+    } catch { Error.InvalidParameters {} => true, _ => ? }
+    assert mismatch
+    assert critical_path(chain, [std.u64.MAX, 0])?.length == std.u64.MAX
+    let overflow = try {
+        let _ = critical_path(chain, [std.u64.MAX, 1])?
+        false
+    } catch { std.Overflow {} => true, _ => ? }
+    assert overflow
+}
+
+// Enumerate every path from each vertex, with an optional omitted edge.
+priv fn enumerate_dependencies(edges: Vec<(u64, u64)>, durations: Vec<u64>, skip: u64) -> (Vec<bool>, u64) fails { std.Overflow, std.NotFound } {
+    let n = durations.len()
+    let reach = Vec.filled(n.checked_mul(n)?, false)
+    let longest: u64 = 0
+    for start: u64 in 0..n {
+        let stack: Vec<(u64, u64)> = [(start, 0)]
+        while !stack.is_empty() {
+            let (u, cost) = stack.pop()?
+            reach[start * n + u] = true
+            let finish = cost.checked_add(durations[u])?
+            longest = std.num.max(longest, finish)
+            for i: u64 in 0..edges.len() {
+                if i != skip && edges[i].0 == u { stack.push((edges[i].1, finish)) }
+            }
+        }
+    }
+    (move reach, longest)
+}
+
+test "seeded DAGs preserve all paths' reachability, need every kept edge and match brute force length" {
+    for seed: u64 in 0..100 {
+        let state = seed
+        let order = shuffled(8, mut state)
+        let edges: Vec<(u64, u64)> = []
+        let durations: Vec<u64> = []
+        for i: u64 in 0..8 {
+            durations.push(std.hash.mix64(seed * 8 + i) % 6)
+            for j: u64 in 0..i {
+                if std.hash.mix64(seed * 64 + i * 8 + j) % 2 == 0 {
+                    edges.push((order[j], order[i]))
+                }
+            }
+        }
+        let g = dependency_graph(8, edges)?
+        let kept = transitive_reduction(g)?
+        let (reach, longest) = enumerate_dependencies(edges, durations, edges.len())?
+        assert enumerate_dependencies(kept, durations, kept.len())?.0 == reach
+        for i: u64 in 0..kept.len() {
+            assert edges.contains(kept[i])
+            assert enumerate_dependencies(kept, durations, i)?.0 != reach
+        }
+        assert critical_path(g, durations)?.length == longest
+    }
+}

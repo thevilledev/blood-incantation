@@ -30,6 +30,8 @@ Here V counts vertices and E counts edges.
 | --- | --- | --- | --- |
 | `pagerank(g, damping, tolerance, limit)` | Directed, unweighted. Uniform teleport and dangling mass. Check `converged` when the iteration limit matters. | O(V + E) per iteration | O(V) |
 | `personalized_pagerank(g, seeds, damping, tolerance, limit)` | Directed, finite nonnegative f64 weights. Supply (vertex ID, weight) pairs with positive total weight. Duplicate seeds add together. Zero-weight rows restart at the seeds. Stops on total L1 change from a uniform start. | O(V + E) per iteration | O(V) |
+| `transitive_reduction(g)` | DAG. Returns sorted unique pairs preserving reachability. With K retained edges and W = ⌈V/64⌉ words per row. | O((V + K)W + E log(E + 1)) | O(VW + E) |
+| `critical_path(g, durations)` | DAG. One u64 duration per vertex. Returns earliest and latest starts, project length and a critical path. | O(V + E) | O(V) |
 | `betweenness(g)` | Directed, unweighted Brandes scores, unnormalized and excluding endpoints. Parallel arcs count separately. | O(V(V + E)) | O(V) |
 | `floyd_warshall(g)` | Directed i64 costs. Query `get(a, b)` for the cost or `.None` for unreachable or invalid vertices. | O(V³) | O(V²) |
 | `minimum_spanning_forest(g)` | Undirected i64 weights. Returns selected edges across every component. | O(V + E log E) | O(V + E) |
@@ -50,3 +52,13 @@ standard modularity. Higher values favor smaller groups. The search shuffles
 vertices, chooses the highest gain during refinement and ignores gains up to
 1e-14 in normalized edge units. It keeps the best of 32 seeded starts up to
 128 vertices and uses one start for larger graphs. It is a heuristic.
+
+Both DAG routines ignore edge weights and propagate `graph.Error.Cycle`.
+Reduction needs about V²/8 bytes for reachability (1.25 GB at 100,000 vertices),
+rounded up to whole 64-bit words per row. Parallel edges collapse to one pair.
+
+Scheduling assumes unlimited parallelism. Subtract earliest from latest to get
+slack. The path starts at the lowest-ID critical source and follows the lowest-ID
+successor that keeps it critical through to a sink. An empty graph has length
+zero and an empty path. A duration count mismatch returns `InvalidParameters`
+and a finish time above u64 returns `std.Overflow`.
