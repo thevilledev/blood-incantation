@@ -82,6 +82,7 @@ priv fn script_of(c: u64) -> u64 {
     if c >= 0x2D80 && c <= 0x2DDF { return ETHIOPIC }
     if c >= 0xAB00 && c <= 0xAB2F { return ETHIOPIC }
     if c >= 0x10A0 && c <= 0x10FF { return GEORGIAN }
+    if c >= 0x1C90 && c <= 0x1CBF { return GEORGIAN }
     if c >= 0x0980 && c <= 0x09FF { return BENGALI }
     if c >= 0xAC00 && c <= 0xD7AF { return HANGUL }
     if c >= 0x1100 && c <= 0x11FF { return HANGUL }

@@ -27,6 +27,7 @@ test "script decisions and bounded prefix" {
     assert expect_code("Ελληνικά", "ell") == 1.0
     assert expect_code("ภาษาไทย", "tha") == 1.0
     assert expect_code("한국어", "kor") == 1.0
+    assert expect_code("ᲥᲐᲠᲗᲣᲚᲘ", "kat") == 1.0
     assert expect_code("你好世界", "cmn") == 1.0
     let han = "漢".repeat(18)
     assert expect_code("${han}の", "jpn") == 0.5
