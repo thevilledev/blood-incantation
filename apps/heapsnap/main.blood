@@ -1,6 +1,6 @@
 namespace heapsnap
 
-priv const USAGE: str = "usage: heapsnap summary FILE | top FILE [--limit N] | path FILE @ID | diff BEFORE AFTER [--limit N] [--fail-over BYTES|KB|MB|GB]\nAll commands accept --json and --show-strings."
+priv const USAGE: str = "usage: heapsnap summary FILE | top FILE [--limit N] | path FILE @ID | diff BEFORE AFTER [--limit N] [--fail-over BYTES|KB|MB|GB]\nThese commands accept --json and --show-strings.\n       heapsnap mcp DIR [DIR ...]"
 
 priv struct Options {
     priv command: str
@@ -88,7 +88,9 @@ priv fn run(opt: Options) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let .Some(opt) = options(std.os.args()) else {
+    let args = std.os.args()
+    if !args.is_empty() && args[0] == "mcp" { return serve(args.view_of()[1..]) }
+    let .Some(opt) = options(args) else {
         std.sys.Stdio.eprintln(USAGE)
         return 2
     }

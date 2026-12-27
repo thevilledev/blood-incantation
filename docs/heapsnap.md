@@ -28,6 +28,60 @@ blood build heapsnap.main -o heapsnap
   trusted output destinations. Plain strings still form one group in
   diffs. Treat paths and names as sensitive even with redaction enabled.
 
+## MCP over stdio
+
+On Linux, configure your MCP client to launch the binary with one or more
+trusted snapshot directories, for example
+
+```json
+{
+  "mcpServers": {
+    "heapsnap": {
+      "command": "/opt/bin/heapsnap",
+      "args": ["mcp", "/data/snapshots"]
+    }
+  }
+}
+```
+
+Give the agent canonical absolute paths under those directories.
+The server checks the opened regular file through `/proc/self/fd` before
+mapping it. Symlinks and parent traversal are rejected. Keep snapshots
+stable while in use. The two most recently used parsed snapshots stay in
+memory until eviction or shutdown. Each call checks the path, byte size,
+modification time and file identity. Retention is recomputed on demand.
+
+| Tool | Arguments |
+| --- | --- |
+| `summary` | `file` |
+| `top` | `file`, optional positive integer `limit` |
+| `path` | `file`, numeric V8 object `id` without the CLI's `@` |
+| `diff` | `before`, `after`, optional positive integer `limit` |
+
+Each tool returns the CLI's redacted JSON as structured content and text.
+Rankings default to 20 rows with the full total. Retaining paths include
+every step. String nodes always stay hidden. Property names and other
+labels reach the client, so use a trusted client and model.
+
+### Express diagnosis transcript
+
+With the generator below on Node 24.22.3 and Express 4.22.3, a local
+Qwen2.5-3B-Instruct Q4_K_M agent chose a call given the two file paths
+and tool catalog. A Python client sent that call over stdio, rendered
+each path step as an arrow and passed the report to a fresh context
+of the same model. The model had no application source. Earlier attempts
+with raw JSON repeated the call or misidentified the owner. This run
+used a prompt directing attention to the edge leaving the context.
+
+```text
+Diagnose a memory leak. Before: /tmp/m5/leak-200.heapsnapshot. After: /tmp/m5/leak-2200.heapsnapshot. Choose one MCP tool. Respond only with JSON of the form {"name":..., "arguments":{...}}, setting limit to 3. [tools/list schemas omitted]
+{"name": "diff", "arguments": {"before": "/tmp/m5/leak-200.heapsnapshot", "after": "/tmp/m5/leak-2200.heapsnapshot", "limit": 3}}
+MCP diff: 146 groups. Top rows: [{"kind": "array", "name": "", "added": 8, "removed": 7, "self_growth": 131048, "retained": 9338680}, {"kind": "object", "name": "SessionRecord", "added": 2000, "removed": 0, "self_growth": 80000, "retained": 8368000}, {"kind": "object", "name": "Array", "added": 2014, "removed": 16, "self_growth": 63936, "retained": 8288960}]
+Retaining path for the largest group: GC root --[1]--> (GC roots) --[19]--> (Stack roots) --28--> system / Context --sessions--> Map --table--> array
+What variable is responsible for the leak? Identify the variable name (edge label leaving the context) and the collection type. Answer in one sentence.
+The variable name responsible for the leak is "sessions", and the collection type is Map.
+```
+
 ## Exercise the CI check
 
 Use a private scratch directory for the [generator](../apps/heapsnap/generate.cjs)
