@@ -1,0 +1,148 @@
+namespace incantation.erasure
+
+// Default Encode in github.com/klauspost/reedsolomon v1.12.4.
+test "parity bytes and systematic generator rows" {
+    let data: Vec<Vec<u8>> = [[0, 1], [4, 5], [2, 3], [6, 7], [8, 9]]
+    let parity: Vec<Vec<u8>> = [[12, 13], [10, 11], [14, 15], [90, 91], [94, 95]]
+    assert Codec.new(5, 5)?.encode(data)? == parity
+    let identity: Vec<Vec<u8>> = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+    let rows: Vec<Vec<u8>> = [[27, 28, 18, 20], [28, 27, 20, 18]]
+    assert Codec.new(4, 2)?.encode(identity)? == rows
+}
+
+priv fn multiply(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    let product: u64 = 0
+    while y != 0 {
+        if y & 1 != 0 { product ^= x }
+        y >>= 1
+        x <<= 1
+        if x >= 256 { x ^= 0x11D }
+    }
+    product
+}
+
+// Each byte column samples a polynomial of degree below k. Evaluate it
+// independently by Horner's rule at both data and parity positions.
+priv fn samples(k: u64, start: u64, end: u64) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for r: u64 in start..end {
+        let shard: Vec<u8> = []
+        for j: u64 in 0..17 {
+            let value: u64 = 0
+            for i: u64 in 0..k {
+                value = multiply(value, r) ^ (std.hash.mix64(i * 17 + j) & 255)
+            }
+            shard.push(value.to_u8())
+        }
+        out.push(move shard)
+    }
+    out
+}
+
+test "encoding matches direct polynomial evaluation across the field" {
+    let sizes: Vec<u64> = [1, 2, 7, 19, 255]
+    for k in sizes {
+        let c = Codec.new(k, 256 - k)?
+        assert c.encode(samples(k, 0, k))? == samples(k, k, 256)
+    }
+}
+
+priv fn complete(c: Codec) -> Vec<Option<Vec<u8>>> fails { Error } {
+    let data = samples(c.data, 0, c.data)
+    let parity = c.encode(data)?
+    data.append_move(move parity)
+    assert c.verify(data)?
+    let slots: Vec<Option<Vec<u8>>> = []
+    for shard in data { slots.push(.Some(shard.clone())) }
+    slots
+}
+
+priv fn check_losses(k: u64, m: u64) fails { Error } {
+    let c = Codec.new(k, m)?
+    let full = complete(c)?
+    for mask: u64 in 0..(1u64 << (k + m)) {
+        let slots = full.clone()
+        let losses: u64 = 0
+        for i: u64 in 0..slots.len() {
+            if mask & (1u64 << i) != 0 {
+                slots[i] = .None
+                losses += 1
+            }
+        }
+        if losses <= m {
+            c.reconstruct(mut slots)?
+            assert slots == full
+        } else {
+            let before = slots.clone()
+            assert (try c.reconstruct(mut slots)) is .Err(.TooFewShards)
+            assert slots == before
+        }
+    }
+}
+
+test "all small loss patterns including too many erasures" {
+    check_losses(4, 2)?
+    check_losses(5, 5)?
+}
+
+priv fn check_large(k: u64, m: u64) fails { Error } {
+    let c = Codec.new(k, m)?
+    let full = complete(c)?
+    for start: u64 in 0..3 {
+        let slots = full.clone()
+        for i: u64 in 0..m { slots[(start + i * 13) % (k + m)] = .None }
+        c.reconstruct(mut slots)?
+        assert slots == full
+    }
+    let slots = full.clone()
+    for i: u64 in 0..=m { slots[i] = .None }
+    let before = slots.clone()
+    assert (try c.reconstruct(mut slots)) is .Err(.TooFewShards)
+    assert slots == before
+}
+
+test "rebuild mixed losses up to the 256 shard limit" {
+    check_large(10, 4)?
+    check_large(200, 56)?
+}
+
+test "invalid counts and lengths leave slots unchanged" {
+    assert (try Codec.new(0, 1)) is .Err(.InvalidShape)
+    assert (try Codec.new(1, 0)) is .Err(.InvalidShape)
+    assert (try Codec.new(200, 57)) is .Err(.InvalidShape)
+    assert (try Codec.new(std.u64.MAX, std.u64.MAX)) is .Err(.InvalidShape)
+    let c = Codec.new(2, 1)?
+    let data: Vec<Vec<u8>> = [[1]]
+    assert (try c.encode(data)) is .Err(.InvalidShape)
+    assert (try c.verify(data)) is .Err(.InvalidShape)
+    data.push([])
+    assert (try c.encode(data)) is .Err(.ShardSize)
+    data[1] = [2, 3]
+    assert (try c.encode(data)) is .Err(.ShardSize)
+    data.push([4])
+    assert (try c.verify(data)) is .Err(.ShardSize)
+    let slots: Vec<Option<Vec<u8>>> = [.None, .Some([1])]
+    assert (try c.reconstruct(mut slots)) is .Err(.InvalidShape)
+    slots.push(.Some([]))
+    let empty = slots.clone()
+    assert (try c.reconstruct(mut slots)) is .Err(.ShardSize)
+    assert slots == empty
+    slots[2] = .Some([2, 3])
+    let unequal = slots.clone()
+    assert (try c.reconstruct(mut slots)) is .Err(.ShardSize)
+    assert slots == unequal
+    slots[0] = .Some([1])
+    assert (try c.reconstruct(mut slots)) is .Err(.ShardSize)
+}
+
+test "verification detects mismatches and repair trusts present shards" {
+    let c = Codec.new(1, 1)?
+    let data: Vec<Vec<u8>> = [[1], [2]]
+    assert !c.verify(data)?
+    let slots: Vec<Option<Vec<u8>>> = [.Some([1]), .Some([2])]
+    let before = slots.clone()
+    c.reconstruct(mut slots)?
+    assert slots == before
+}
