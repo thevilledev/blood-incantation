@@ -10,7 +10,7 @@ priv struct UsageError {}
 pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { UsageError, std.Malformed, std.sys.IoError, graph.Error, sketch.Error, incantation.bpe.Error, incantation.subword.Error, incantation.erasure.Error, incantation.graph.Error, incantation.linalg.Error, std.Overflow, std.NotFound } {
     let args = std.os.args()
     let suite = if args.len() == 0 { "all" } else { args[0] }
-    let suites: Vec<str> = ["all", "biconnected", "ddsketch", "distance", "erasure", "faiss", "fft", "geometry", "graph", "min_cost_flow", "personalized", "aho", "bm25", "bpe", "subword", "chunk", "consistent", "cores", "dag", "stem", "suffix", "minhash", "natural", "normalize", "phonetic", "qr", "rtree", "sample", "language", "segment", "spell", "textscore", "textsplit", "translit", "stats", "hash", "hnsw", "iradix", "kdtree", "leiden", "lexicon", "linalg", "linebreak", "hyphen", "matching", "svd"]
+    let suites: Vec<str> = ["all", "biconnected", "ddsketch", "distance", "dominators", "erasure", "faiss", "fft", "geometry", "graph", "min_cost_flow", "personalized", "aho", "bm25", "bpe", "subword", "chunk", "consistent", "cores", "dag", "stem", "suffix", "minhash", "natural", "normalize", "phonetic", "qr", "rtree", "sample", "language", "segment", "spell", "textscore", "textsplit", "translit", "stats", "hash", "hnsw", "iradix", "kdtree", "leiden", "lexicon", "linalg", "linebreak", "hyphen", "matching", "svd"]
     if args.len() > 1 || !suites.contains(suite) {
         let usage = "usage: bench [${suites[0]}"
         for i: u64 in 1..suites.len() {
@@ -22,6 +22,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { UsageError, std.Malfo
     }
     if suite == "all" || suite == "ddsketch" { run_ddsketch()? }
     if suite == "all" || suite == "distance" { run_distance()? }
+    if suite == "all" || suite == "dominators" { run_dominators()? }
     if suite == "all" || suite == "erasure" { run_erasure()? }
     if suite == "all" || suite == "faiss" { run_faiss()? }
     if suite == "all" || suite == "fft" { run_fft()? }
