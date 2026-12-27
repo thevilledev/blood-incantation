@@ -1,64 +1,123 @@
 namespace incantation.graph
 
-// Parent links always lead to a larger postorder number, except at the root.
-priv fn intersect_dominators(parent: Vec<u64>, post: Vec<u64>, a: u64, b: u64) -> u64 {
-    let left = a
-    let right = b
-    while left != right {
-        if post[left] < post[right] {
-            left = parent[left]
-        } else {
-            right = parent[right]
-        }
+// Indexed by DFS preorder. The vertex count marks a missing link.
+priv struct Forest {
+    priv ancestor: Vec<u32>
+    priv label: Vec<u32>
+    priv semi: Vec<u32>
+    priv path: Vec<u32>
+}
+
+// Find the label with the smallest semidominator on the linked path
+// from v, excluding the forest root. Compress on the way back down.
+priv fn lowest(mut f: Forest, v: u64, none: u32) -> u64 {
+    if f.ancestor[v] == none { return v }
+    let x = v
+    loop {
+        let up = f.ancestor[x].to_u64()
+        if f.ancestor[up] == none { break }
+        f.path.push(x.to_u32())
+        x = up
     }
-    left
+    while f.path.try_pop() is .Some(y) {
+        let at = y.to_u64()
+        let up = f.ancestor[at].to_u64()
+        if f.semi[f.label[up].to_u64()] < f.semi[f.label[at].to_u64()] {
+            f.label[at] = f.label[up]
+        }
+        f.ancestor[at] = f.ancestor[up]
+    }
+    f.label[v].to_u64()
 }
 
 /// Immediate dominators indexed by vertex. None at any index other than
-/// root means unreachable. Cooper–Harvey–Kennedy can take quadratic time.
+/// root means unreachable. Lengauer–Tarjan with iterative path compression.
 pub fn dominators<N, E>(g: graph.CsrDiGraph<N, E>, root: u64) -> Vec<Option<u64>> fails { graph.Error, Error } {
     let n = g.node_count()
-    if root >= n { fail Error.InvalidParameters {} }
-    let order = g.dfs_postorder(node(root))?
-    let post: Vec<u64> = Vec.filled(n, 0)
-    let predecessors: Vec<Vec<u64>> = Vec.filled(n, [])
-    // Only reachable sources contribute. Store IDs without cloning weights.
-    for i: u64 in 0..order.len() {
-        let u = order[i].index()
-        post[u] = i
-        for target in g.neighbor_ids_raw(order[i])? {
-            predecessors[target.to_u64()].push(u)
+    if root >= n || n > std.u32.MAX.to_u64() { fail Error.InvalidParameters {} }
+    let none = n.to_u32()
+
+    // Number reachable vertices and record their DFS tree parents.
+    // Parallel edges can make a row longer than the vertex count.
+    let number: Vec<u32> = Vec.filled(n, none)
+    let vertex: Vec<u32> = [root.to_u32()]
+    let parent: Vec<u32> = [none]
+    let next: Vec<u64> = Vec.filled(n, 0)
+    let stack: Vec<u32> = [root.to_u32()]
+    number[root] = 0
+    while !stack.is_empty() {
+        let u = stack[stack.len() - 1].to_u64()
+        let out = g.neighbor_ids_raw(node(u))?
+        let i = next[u]
+        if i == out.len() {
+            stack.truncate(stack.len() - 1)
+            continue
+        }
+        next[u] += 1
+        let v = out[i].to_u64()
+        if number[v] == none {
+            number[v] = vertex.len().to_u32()
+            vertex.push(v.to_u32())
+            parent.push(number[u])
+            stack.push(v.to_u32())
         }
     }
 
-    // n marks unknown parents. The DFS tree parent is already known on
-    // the first visit in reverse postorder, even with incoming back edges.
-    let parent: Vec<u64> = Vec.filled(n, n)
-    parent[root] = root
-    loop {
-        let changed = false
-        for step: u64 in 1..order.len() {
-            let v = order[order.len() - 1 - step].index()
-            let candidate = n
-            for p in predecessors[v] {
-                if parent[p] == n { continue }
-                if candidate == n {
-                    candidate = p
-                } else {
-                    candidate = intersect_dominators(parent, post, candidate, p)
-                }
-                if candidate == root { break }
-            }
-            if candidate != parent[v] {
-                parent[v] = candidate
-                changed = true
-            }
+    // Prefix sums are bounded by the CSR edge count. Fill backwards
+    // so each end offset becomes the start of its predecessor row.
+    let count = vertex.len()
+    let first: Vec<u64> = Vec.filled(count + 1, 0)
+    for u in vertex {
+        for v in g.neighbor_ids_raw(node(u.to_u64()))? {
+            first[number[v.to_u64()].to_u64()] += 1
         }
-        if !changed { break }
     }
+    for i: u64 in 1..count + 1 { first[i] += first[i - 1] }
+    let sources: Vec<u32> = Vec.filled(first[count], 0)
+    for i: u64 in 0..count {
+        for v in g.neighbor_ids_raw(node(vertex[i].to_u64()))? {
+            let to = number[v.to_u64()].to_u64()
+            first[to] -= 1
+            sources[first[to]] = i.to_u32()
+        }
+    }
+
+    let same: Vec<u32> = Vec.with_capacity(count)
+    for i: u64 in 0..count { same.push(i.to_u32()) }
+    let f = Forest { ancestor: Vec.filled(count, none), label: same.clone(), semi: move same, path: [] }
+    let dom: Vec<u32> = Vec.filled(count, 0)
+    let head: Vec<u32> = Vec.filled(count, none)
+    let link: Vec<u32> = Vec.filled(count, none)
+    for back: u64 in 1..count {
+        let w = count - back
+        let best = f.semi[w]
+        for i: u64 in first[w]..first[w + 1] {
+            let u = lowest(mut f, sources[i].to_u64(), none)
+            if f.semi[u] < best { best = f.semi[u] }
+        }
+        f.semi[w] = best
+        // Queue w under its semidominator, then link it to its parent.
+        link[w] = head[best.to_u64()]
+        head[best.to_u64()] = w.to_u32()
+        let p = parent[w].to_u64()
+        f.ancestor[w] = parent[w]
+
+        // Every queued vertex under p now has a linked path to p.
+        let v = head[p]
+        head[p] = none
+        while v != none {
+            let at = v.to_u64()
+            let u = lowest(mut f, at, none)
+            dom[at] = if f.semi[u] < f.semi[at] { u.to_u32() } else { parent[w] }
+            v = link[at]
+        }
+    }
+
+    // Resolve provisional dominators in preorder before mapping back to IDs.
     let result: Vec<Option<u64>> = Vec.filled(n, .None)
-    for v: u64 in 0..n {
-        if v != root && parent[v] != n { result[v] = .Some(parent[v]) }
+    for w: u64 in 1..count {
+        if dom[w] != f.semi[w] { dom[w] = dom[dom[w].to_u64()] }
+        result[vertex[w].to_u64()] = .Some(vertex[dom[w].to_u64()].to_u64())
     }
     result
 }
