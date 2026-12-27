@@ -1,0 +1,95 @@
+namespace incantation.cochange
+
+/// Evidence summed over distinct seed-item pairs.
+@derive(Copy)
+pub struct Related {
+    pub item: u64
+    pub score: f64
+    pub together: u64
+}
+
+pub struct Model {
+    priv items: u64
+    priv groups: u64
+    priv index: Map<u64, u64>
+    priv rows: Vec<Map<u64, Related>>
+}
+
+/// IDs are in 0..items. Allocate rows only for observed items.
+pub fn Model.new(items: u64) -> Model {
+    Model { items, groups: 0, index: Map.new(), rows: [] }
+}
+
+/// Validate before updating. Only groups of 2 through 30 distinct IDs count.
+pub fn Model.add(mut m: Model, group: [u64]) -> bool {
+    let ids: Vec<u64> = []
+    for id in group {
+        if id >= m.items { return false }
+        if ids.contains(id) { continue }
+        if ids.len() == 30 { return false }
+        ids.push(id)
+    }
+    if ids.len() < 2 || m.groups == std.u64.MAX { return false }
+    m.groups += 1
+    let weight = 1.0 / (ids.len() - 1).to_f64()
+    for a in ids {
+        let row = m.index.lookup(a) ?? m.rows.len()
+        if row == m.rows.len() {
+            m.index.insert(a, row)
+            m.rows.push(Map.new())
+        }
+        for b in ids {
+            if a == b { continue }
+            let pair = m.rows[row].lookup(b) ?? Related { item: b, score: 0.0, together: 0 }
+            pair.score += weight
+            // At most one increment per accepted group.
+            pair.together += 1
+            m.rows[row].insert(b, pair)
+        }
+    }
+    true
+}
+
+/// Exclude seeds, rank by descending score then ascending ID. None signals
+/// an invalid seed or an aggregate count that does not fit in u64.
+pub fn Model.related(m: Model, seeds: [u64], limit: u64) -> Option<Vec<Related>> {
+    let seen: Set<u64> = Set.new()
+    let ids: Vec<u64> = []
+    for seed in seeds {
+        if seed >= m.items { return .None }
+        if seen.insert(seed) { ids.push(seed) }
+    }
+    if limit == 0 { return .Some([]) }
+    // Fix the order of floating-point additions across seed permutations.
+    ids.sort()
+    let totals: Map<u64, Related> = Map.new()
+    for seed in ids {
+        let .Some(row) = m.index.lookup(seed) else { continue }
+        for item in m.rows[row].keys_view() {
+            if seen.contains(item) { continue }
+            let pair = m.rows[row].lookup(item)?
+            let total = totals.lookup(item) ?? Related { item, score: 0.0, together: 0 }
+            total.score += pair.score
+            total.together = total.together.checked_add(pair.together) catch { std.Overflow {} => { return .None } }
+            totals.insert(item, total)
+        }
+    }
+    let ranked = totals.values()
+    ranked.sort_by { a, b =>
+        if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { a.item.cmp(b.item) }
+    }
+    ranked.truncate(limit)
+    .Some(move ranked)
+}
+
+/// Each observed undirected pair at or above minimum, ordered by endpoint IDs.
+pub fn Model.edges(m: Model, minimum: f64) -> Vec<(u64, u64, f64)> {
+    let edges: Vec<(u64, u64, f64)> = []
+    m.index.for_each { a, row =>
+        m.rows[row].for_each { b, pair =>
+            if a < b && pair.score >= minimum { edges.push((a, b, pair.score)) }
+        }
+    }
+    edges.sort_by { x, y => if x.0 == y.0 { x.1.cmp(y.1) } else { x.0.cmp(y.0) } }
+    edges
+}
