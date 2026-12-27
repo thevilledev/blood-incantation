@@ -1,0 +1,5 @@
+Package {
+    name: "incantation.lexicon"
+    src: "."
+    caps: []
+}

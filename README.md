@@ -19,6 +19,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [interval](pkg/interval) | Insert, delete and query half-open intervals |
 | [iradix](docs/iradix.md) | Branch immutable radix snapshots and scan byte prefixes in order |
 | [kdtree](pkg/kdtree) | Find exact nearest and radius neighbors and cluster points with DBSCAN |
+| [lexicon](pkg/lexicon) | Split unspaced text with caller-supplied word frequencies and use the spans for [BM25 search](apps/bench/lexicon.blood) |
 | [linalg](pkg/linalg) | Solve dense systems with LU or Cholesky and fit least squares with pivoted QR. Jacobi symmetric eigenvalues, thin SVD and PCA for up to a few hundred columns |
 | [linebreak](pkg/linebreak) | Find Unicode 18 line breaks and wrap text greedily or by minimizing squared slack |
 | [hyphen](docs/hyphen.md) | Find discretionary breaks inside words with Liang patterns and explicit exceptions |
