@@ -1,0 +1,208 @@
+namespace incantation.matching
+
+pub struct Matching {
+    pub right_of: Vec<Option<u64>>
+    pub size: u64
+    pub cover_left: Vec<bool>
+    pub cover_right: Vec<bool>
+}
+
+priv struct Search {
+    priv neighbors: Vec<Vec<u64>>
+    priv mate: Vec<u64>
+    priv owner: Vec<u64>
+    priv depth: Vec<u64>
+    priv cursor: Vec<u64>
+    priv queue: Vec<u64>
+    priv stack: Vec<u64>
+}
+
+// Free right vertices share a terminal at index left. Depths count
+// alternating pairs, starting at every unmatched left vertex.
+priv fn layers(mut s: Search) -> u64 {
+    let terminal = s.mate.len()
+    s.queue.clear()
+    s.depth[terminal] = std.u64.MAX
+    for u: u64 in 0..terminal {
+        s.cursor[u] = 0
+        s.depth[u] = std.u64.MAX
+        if s.mate[u] == s.owner.len() {
+            s.depth[u] = 0
+            s.queue.push(u)
+        }
+    }
+    let head: u64 = 0
+    while head < s.queue.len() {
+        let u = s.queue[head]
+        if s.depth[u] >= s.depth[terminal] { break }
+        head += 1
+        for v in s.neighbors[u] {
+            let next = s.owner[v]
+            if s.depth[next] == std.u64.MAX {
+                s.depth[next] = s.depth[u] + 1
+                if next != terminal { s.queue.push(next) }
+            }
+        }
+    }
+    s.depth[terminal]
+}
+
+priv fn augment(mut s: Search, root: u64, shortest: u64) -> bool {
+    s.stack.push(root)
+    while !s.stack.is_empty() {
+        let top = s.stack.len() - 1
+        let u = s.stack[top]
+        let i = s.cursor[u]
+        if i == s.neighbors[u].len() {
+            s.depth[u] = std.u64.MAX
+            s.stack.truncate(top)
+            continue
+        }
+        s.cursor[u] += 1
+        let v = s.neighbors[u][i]
+        let next = s.owner[v]
+        if s.depth[next] != s.depth[u] + 1 { continue }
+        if next != s.mate.len() {
+            if s.depth[next] < shortest { s.stack.push(next) }
+            continue
+        }
+        // Each previous edge is the current mate of the next stack entry.
+        let free = v
+        while !s.stack.is_empty() {
+            let row = s.stack.pop() ?? root
+            let old = s.mate[row]
+            s.mate[row] = free
+            s.owner[free] = row
+            free = old
+        }
+        return true
+    }
+    false
+}
+
+/// Hopcroft–Karp maximum matching and minimum vertex cover. IDs start
+/// at zero. Duplicate edges are allowed. Out-of-range endpoints fail.
+pub fn bipartite(left: u64, right: u64, edges: [(u64, u64)]) -> Option<Matching> {
+    for (u, v) in edges {
+        if u >= left || v >= right { return .None }
+    }
+    let levels = left.checked_add(1) catch { std.Overflow {} => { return .None } }
+    if left > std.u64.MAX / std.mem.size_of<Vec<u64>>() || right > std.u64.MAX / std.mem.size_of<u64>() {
+        return .None
+    }
+    let s = Search {
+        neighbors: Vec.filled(left, []), mate: Vec.filled(left, right),
+        owner: Vec.filled(right, left), depth: Vec.filled(levels, std.u64.MAX),
+        cursor: Vec.filled(left, 0), queue: [], stack: []
+    }
+    for (u, v) in edges { s.neighbors[u].push(v) }
+    for u: u64 in 0..left { s.neighbors[u].sort() }
+    let size: u64 = 0
+    loop {
+        let shortest = layers(mut s)
+        if shortest == std.u64.MAX { break }
+        for u: u64 in 0..left {
+            if s.mate[u] == right && augment(mut s, u, shortest) { size += 1 }
+        }
+    }
+
+    // Final BFS reaches Z. The cover is (L minus Z) union (R intersect Z).
+    // Every reached right vertex is matched to a reached left vertex.
+    let right_of: Vec<Option<u64>> = Vec.filled(left, .None)
+    let cover_left: Vec<bool> = Vec.filled(left, false)
+    let cover_right: Vec<bool> = Vec.filled(right, false)
+    for u: u64 in 0..left {
+        let v = s.mate[u]
+        if v == right { continue }
+        right_of[u] = .Some(v)
+        if s.depth[u] == std.u64.MAX { cover_left[u] = true }
+        else { cover_right[v] = true }
+    }
+    .Some(Matching { right_of: move right_of, size, cover_left: move cover_left, cover_right: move cover_right })
+}
+
+pub struct Assignment {
+    pub column_of: Vec<Option<u64>>
+    pub cost: f64
+}
+
+/// Minimum-cost matching of the smaller side of a row-major matrix.
+/// Use large finite penalties for forbidden pairs and check the result:
+/// penalties can still be selected, and extreme ranges lose f64 precision.
+/// Returns None for invalid shapes, nonfinite inputs or a nonfinite sum.
+pub fn assign(costs: [f64], rows: u64, cols: u64) -> Option<Assignment> {
+    let cells = rows.checked_mul(cols) catch { std.Overflow {} => { return .None } }
+    if cells != costs.len() || rows > std.u64.MAX / std.mem.size_of<Option<u64>>() { return .None }
+    let scale: f64 = 1.0
+    for x in costs {
+        if !x.is_finite() { return .None }
+        // Leave room for reduced costs even near the ends of the f64 range.
+        if x.abs() > 1e307 { scale = 0.0625 }
+    }
+    let column_of: Vec<Option<u64>> = Vec.filled(rows, .None)
+    if cells == 0 { return .Some(Assignment { column_of: move column_of, cost: 0.0 }) }
+    let n = std.num.min(rows, cols)
+    let m = std.num.max(rows, cols)
+    // Run on the logical transpose for tall matrices. Column m is the
+    // root of each shortest augmenting path, row n denotes a free column.
+    let owner: Vec<u64> = Vec.filled(m + 1, n)
+    let prev: Vec<u64> = Vec.filled(m, m)
+    let row_price: Vec<f64> = Vec.filled(n, 0.0)
+    let price: Vec<f64> = Vec.filled(m, 0.0)
+    let slack: Vec<f64> = Vec.filled(m, 0.0)
+    let seen: Vec<bool> = Vec.filled(m, false)
+    for root: u64 in 0..n {
+        owner[m] = root
+        let j = m
+        for k: u64 in 0..m {
+            seen[k] = false
+            slack[k] = std.f64.INFINITY
+        }
+        while owner[j] != n {
+            if j != m { seen[j] = true }
+            let i = owner[j]
+            let delta = std.f64.INFINITY
+            let next = m
+            for k: u64 in 0..m {
+                if seen[k] { continue }
+                let index = if rows <= cols { i * cols + k } else { k * cols + i }
+                let reduced = costs[index] * scale - row_price[i] - price[k]
+                if reduced < slack[k] {
+                    slack[k] = reduced
+                    prev[k] = j
+                }
+                if slack[k] < delta {
+                    delta = slack[k]
+                    next = k
+                }
+            }
+            if !delta.is_finite() { return .None }
+            // Shift the duals until the cheapest frontier edge is tight.
+            row_price[root] += delta
+            for k: u64 in 0..m {
+                if seen[k] {
+                    row_price[owner[k]] += delta
+                    price[k] -= delta
+                } else {
+                    slack[k] -= delta
+                }
+            }
+            j = next
+        }
+        while j != m {
+            owner[j] = owner[prev[j]]
+            j = prev[j]
+        }
+    }
+    for j: u64 in 0..m {
+        if owner[j] == n { continue }
+        if rows <= cols { column_of[owner[j]] = .Some(j) }
+        else { column_of[j] = .Some(owner[j]) }
+    }
+    let cost: f64 = 0.0
+    for i: u64 in 0..rows {
+        if column_of[i] is .Some(j) { cost += costs[i * cols + j] }
+    }
+    if !cost.is_finite() { return .None }
+    .Some(Assignment { column_of: move column_of, cost })
+}
