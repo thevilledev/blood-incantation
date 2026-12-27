@@ -101,3 +101,8 @@ test "seeded DAGs preserve all paths' reachability, need every kept edge and mat
         assert critical_path(g, durations)?.length == longest
     }
 }
+
+test "reduction across the single BitMatrix limit" {
+    let g = dependency_graph(32_769, [(0, 32_768), (0, 1), (1, 32_768)])?
+    assert transitive_reduction(g)? == [(0, 1), (1, 32_768)]
+}

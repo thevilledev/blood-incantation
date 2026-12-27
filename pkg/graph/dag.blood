@@ -6,8 +6,18 @@ namespace incantation.graph
 pub fn transitive_reduction<N, E>(g: graph.CsrDiGraph<N, E>) -> Vec<(u64, u64)> fails { graph.Error } {
     let order = g.toposort()?
     let n = order.len()
-    let reach = std.BitMatrix.new(n, n)
-    if reach.rows() != n { fail graph.Error.CapacityExceeded {} }
+    if n == 0 { return [] }
+    // Each BitMatrix is limited to 128 MiB. Split on word boundaries so
+    // every stripe retains all rows and supports direct row unions.
+    let width = (std.BitMatrix.MAX_WORDS / n).checked_mul(64) ?? 0
+    if width == 0 { fail graph.Error.CapacityExceeded {} }
+    let reach: Vec<std.BitMatrix> = []
+    let remaining = n
+    while remaining > 0 {
+        let cols = std.num.min(remaining, width)
+        reach.push(std.BitMatrix.new(n, cols))
+        remaining -= cols
+    }
     let rank: Vec<u64> = Vec.filled(n, 0)
     for i: u64 in 0..n { rank[order[i].index()] = i }
 
@@ -24,10 +34,12 @@ pub fn transitive_reduction<N, E>(g: graph.CsrDiGraph<N, E>) -> Vec<(u64, u64)> 
         // Its completed row already covers v, as does a parallel arc.
         for j in targets {
             let v = order[j].index()
-            if reach.get(u, v) { continue }
+            if reach[v / width].get(u, v % width) { continue }
             kept.push((u, v))
-            let _ = reach.set(u, v)
-            let _ = reach.row_union_changed(u, v)
+            let _ = reach[v / width].set(u, v % width)
+            for stripe in mut reach {
+                let _ = stripe.row_union_changed(u, v)
+            }
         }
     }
     kept.sort_by { a, b =>

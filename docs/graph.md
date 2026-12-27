@@ -55,7 +55,9 @@ vertices, chooses the highest gain during refinement and ignores gains up to
 
 Both DAG routines ignore edge weights and propagate `graph.Error.Cycle`.
 Reduction needs about V²/8 bytes for reachability (1.25 GB at 100,000 vertices),
-rounded up to whole 64-bit words per row. Parallel edges collapse to one pair.
+rounded up to whole 64-bit words per row. The matrix spans 128 MiB column
+stripes and returns `CapacityExceeded` above 16,777,216 rows. Parallel edges
+collapse to one pair.
 
 Scheduling assumes unlimited parallelism. Subtract earliest from latest to get
 slack. The path starts at the lowest-ID critical source and follows the lowest-ID
