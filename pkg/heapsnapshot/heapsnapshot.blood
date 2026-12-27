@@ -286,3 +286,54 @@ pub fn Snapshot.parse(data: [u8]) -> Snapshot fails { std.Malformed } {
     read_edges(data, edges, m, mut s)?
     move s
 }
+
+/// Indexed by snapshot position. Root and unreachable nodes have no dominator.
+pub struct Retention {
+    pub dominator: Vec<Option<u64>>
+    pub retained: Vec<u64>
+}
+
+priv fn retaining(from: u64, r: Reference) -> bool {
+    from != r.target.to_u64() && r.relation != .Weak && (from == 0 || r.relation != .Shortcut)
+}
+
+// Keep only two 32-bit endpoints per reference and release them before DFS.
+priv fn retaining_graph(s: Snapshot) -> graph.CsrDiGraph<(), ()> fails { graph.Error } {
+    if s.len() > std.u32.MAX.to_u64() { fail graph.Error.CapacityExceeded {} }
+    let pairs: Vec<(graph.NodeId, graph.NodeId)> = Vec.with_capacity(s.refs.len())
+    for i in 0..s.len() {
+        let from = graph.NodeId.from_u32(i.to_u32())
+        for r in s.refs.view_of()[s.first[i]..s.first[i + 1]] {
+            if retaining(i, r) { pairs.push((from, graph.NodeId.from_u32(r.target))) }
+        }
+    }
+    graph.CsrDiGraph.from_edges(s.len(), pairs.view_of())?
+}
+
+/// Retained bytes from root 0. Unreachable nodes retain only their own size.
+/// An absent root or an overflowing byte total raises InvalidParameters.
+pub fn retention(s: Snapshot) -> Retention fails { graph.Error, incantation.graph.Error } {
+    let parent = incantation.graph.dominators(retaining_graph(s)?, 0)?
+    let sizes: Vec<u64> = Vec.with_capacity(s.len())
+    let children: Vec<u32> = Vec.filled(s.len(), 0)
+    for p in parent {
+        if p is .Some(up) { children[up] += 1 }
+    }
+
+    // Peel leaves until each parent has received all its children's totals.
+    let leaves: Vec<u32> = []
+    for i in 0..s.len() {
+        sizes.push(s.nodes[i].self_size)
+        if children[i] == 0 && parent[i].is_some() { leaves.push(i.to_u32()) }
+    }
+    while leaves.try_pop() is .Some(leaf) {
+        let i = leaf.to_u64()
+        let .Some(up) = parent[i] else { continue }
+        sizes[up] = sizes[up].checked_add(sizes[i]) catch {
+            std.Overflow {} => { fail incantation.graph.Error.InvalidParameters {} }
+        }
+        children[up] -= 1
+        if children[up] == 0 && up != 0 { leaves.push(up.to_u32()) }
+    }
+    Retention { dominator: move parent, retained: move sizes }
+}

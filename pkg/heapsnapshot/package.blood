@@ -2,4 +2,8 @@ Package {
     name: "incantation.heapsnapshot"
     src: "."
     caps: []
+    deps: [
+        Dep { name: "graph", source: .Blood, caps: [] },
+        Dep { name: "incantation.graph" },
+    ]
 }
