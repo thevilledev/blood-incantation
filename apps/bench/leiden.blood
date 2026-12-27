@@ -1,0 +1,19 @@
+namespace bench
+
+priv fn run_leiden() needs { std.sys.Stdio } fails { std.sys.IoError, graph.Error, incantation.graph.Error } {
+    let n: u64 = 100000
+    let edges: Vec<(graph.NodeId, graph.NodeId, f64)> = Vec.with_capacity(800000)
+    for i: u64 in 0..n {
+        let group = i / 100 * 100
+        for j: u64 in 0..7 {
+            let offset = 1 + std.hash.mix64(7 * i + j) % 99
+            edges.push((id(i), id(group + (i + offset) % 100), 1.0))
+        }
+        edges.push((id(i), id(std.hash.mix64(i) % n), 1.0))
+    }
+    let g = graph.CsrUnGraph.from_weighted_edges(n, edges.view_of())?
+    let start = std.perf.now_ns()
+    let result = incantation.graph.leiden(g, 1.0, 42)?
+    let elapsed = std.perf.now_ns() - start
+    report("Leiden n=$n edges=${edges.len()} ns=$elapsed communities=${result.count} modularity=${result.modularity}")?
+}

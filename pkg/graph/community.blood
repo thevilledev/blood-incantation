@@ -1,0 +1,308 @@
+namespace incantation.graph
+
+pub struct Communities {
+    /// Dense IDs in order of first appearance by vertex.
+    pub labels: Vec<u64>
+    pub count: u64
+    pub modularity: f64
+}
+
+@derive(Copy)
+priv struct Link { priv target: u64, priv weight: f64 }
+
+// Degrees and arcs are divided by twice the total weight. Loops only
+// contribute to degree, since moving a vertex cannot cut its own loop.
+priv struct Level {
+    priv arcs: Vec<Vec<Link>>
+    priv degree: Vec<f64>
+}
+
+priv fn network<N>(g: graph.CsrUnGraph<N, f64>) -> Level fails { graph.Error, Error } {
+    let n = g.node_count()
+    let arcs: Vec<Vec<Link>> = Vec.with_capacity(n)
+    let degree: Vec<f64> = Vec.filled(n, 0.0)
+    let total = 0.0
+    for u: u64 in 0..n {
+        let neighbors = g.neighbor_ids_raw(node(u))?
+        let weights = g.edge_weights_of(node(u))?
+        let row: Vec<Link> = Vec.with_capacity(neighbors.len())
+        for i: u64 in 0..neighbors.len() {
+            let w = weights[i]
+            if !w.is_finite() || w < 0.0 { fail Error.InvalidParameters {} }
+            if w == 0.0 { continue }
+            let v = neighbors[i].to_u64()
+            degree[u] += w
+            if u == v {
+                // CsrUnGraph stores a loop once.
+                degree[u] += w
+            } else {
+                row.push(Link { target: v, weight: w })
+            }
+        }
+        total += degree[u]
+        arcs.push(move row)
+    }
+    if !total.is_finite() { fail Error.InvalidParameters {} }
+    if total > 0.0 {
+        for d in mut degree { d /= total }
+        for row in mut arcs {
+            for edge in mut row { edge.weight /= total }
+        }
+    }
+    Level { arcs: move arcs, degree: move degree }
+}
+
+priv fn identity(n: u64) -> Vec<u64> {
+    let ids: Vec<u64> = Vec.with_capacity(n)
+    for i: u64 in 0..n { ids.push(i) }
+    ids
+}
+
+priv fn shuffled(n: u64, mut seed: u64) -> Vec<u64> {
+    let order = identity(n)
+    for i: u64 in 1..n {
+        seed = seed.wrapping_add(0x9e3779b97f4a7c15)
+        let j = std.hash.mix64(seed) % (i + 1)
+        let tmp = order[j]
+        order[j] = order[i]
+        order[i] = tmp
+    }
+    order
+}
+
+priv fn volumes(level: Level, labels: Vec<u64>) -> Vec<f64> {
+    let totals: Vec<f64> = Vec.filled(labels.len(), 0.0)
+    for i: u64 in 0..labels.len() { totals[labels[i]] += level.degree[i] }
+    totals
+}
+
+priv struct Scratch {
+    priv weights: Vec<f64>
+    priv touched: Vec<u64>
+}
+
+priv fn Scratch.collect(mut s: Scratch, row: Vec<Link>, labels: Vec<u64>) {
+    for c in s.touched { s.weights[c] = 0.0 }
+    s.touched.clear()
+    for edge in row {
+        let c = labels[edge.target]
+        if s.weights[c] == 0.0 { s.touched.push(c) }
+        s.weights[c] += edge.weight
+    }
+}
+
+priv const MIN_GAIN: f64 = 1e-14
+
+priv fn local_move(level: Level, resolution: f64, mut labels: Vec<u64>, mut seed: u64) {
+    let n = labels.len()
+    let totals = volumes(level, labels)
+    let scratch = Scratch { weights: Vec.filled(n, 0.0), touched: [] }
+    let sizes: Vec<u64> = Vec.filled(n, 0)
+    let empty: Vec<u64> = []
+    for c in labels { sizes[c] += 1 }
+    for c: u64 in 0..n {
+        if sizes[c] == 0 { empty.push(c) }
+    }
+    let queued: Vec<bool> = Vec.filled(n, true)
+    let queue = shuffled(n, mut seed)
+    let head: u64 = 0
+    let remaining = n
+    while remaining > 0 {
+        let u = queue[head]
+        head = (head + 1) % n
+        remaining -= 1
+        queued[u] = false
+        scratch.collect(level.arcs[u], labels)
+        let old = labels[u]
+        let d = level.degree[u]
+        totals[old] -= d
+        let penalty = resolution * d
+        let before = scratch.weights[old] - penalty * totals[old]
+        let best = old
+        let score = before
+        for c in scratch.touched {
+            let candidate = scratch.weights[c] - penalty * totals[c]
+            if candidate > score || (candidate == score && c < best) {
+                score = candidate
+                best = c
+            }
+        }
+        // A refined piece can improve by leaving its parent entirely.
+        if score < 0.0 && before < -MIN_GAIN && sizes[old] > 1 {
+            if empty.try_pop() is .Some(c) { best = c }
+        } else if score - before <= MIN_GAIN {
+            best = old
+        }
+        totals[best] += d
+        if old == best { continue }
+        sizes[old] -= 1
+        sizes[best] += 1
+        if sizes[old] == 0 {
+            empty.push(old)
+            totals[old] = 0.0
+        }
+        labels[u] = best
+        for edge in level.arcs[u] {
+            let v = edge.target
+            if !queued[v] && labels[v] != best {
+                queue[(head + remaining) % n] = v
+                remaining += 1
+                queued[v] = true
+            }
+        }
+    }
+}
+
+// A local move can remove a bridge. Splitting disconnected pieces never
+// lowers modularity, even if refinement cannot contract this level.
+priv fn connected(level: Level, labels: Vec<u64>) -> Vec<u64> {
+    let n = labels.len()
+    let result: Vec<u64> = Vec.filled(n, n)
+    let stack: Vec<u64> = []
+    let count: u64 = 0
+    for i: u64 in 0..n {
+        if result[i] != n { continue }
+        result[i] = count
+        stack.push(i)
+        while stack.try_pop() is .Some(u) {
+            for edge in level.arcs[u] {
+                let v = edge.target
+                if labels[v] == labels[u] && result[v] == n {
+                    result[v] = count
+                    stack.push(v)
+                }
+            }
+        }
+        count += 1
+    }
+    result
+}
+
+// Leiden refinement (Traag et al., Algorithm 4). Both pieces must have
+// enough weight crossing to the rest of their parent before a merge.
+priv fn refine(level: Level, parent: Vec<u64>, resolution: f64, mut seed: u64) -> Vec<u64> {
+    let n = parent.len()
+    let totals = volumes(level, parent)
+    let part = identity(n)
+    let mass = level.degree.clone()
+    let cut: Vec<f64> = Vec.filled(n, 0.0)
+    let singleton: Vec<bool> = Vec.filled(n, true)
+    let scratch = Scratch { weights: Vec.filled(n, 0.0), touched: [] }
+    for u: u64 in 0..n {
+        for edge in level.arcs[u] {
+            if parent[u] == parent[edge.target] { cut[u] += edge.weight }
+        }
+    }
+    for u in shuffled(n, mut seed) {
+        let volume = totals[parent[u]]
+        if !singleton[u] || cut[u] < resolution * mass[u] * (volume - mass[u]) { continue }
+        scratch.collect(level.arcs[u], part)
+        let best = u
+        let gain = 0.0
+        for c in scratch.touched {
+            if parent[c] != parent[u] || cut[c] < resolution * mass[c] * (volume - mass[c]) { continue }
+            let candidate = scratch.weights[c] - resolution * mass[u] * mass[c]
+            if candidate > gain || (candidate == gain && c < best) {
+                gain = candidate
+                best = c
+            }
+        }
+        if gain <= MIN_GAIN { continue }
+        part[u] = best
+        singleton[best] = false
+        mass[best] += mass[u]
+        cut[best] += cut[u] - 2.0 * scratch.weights[best]
+    }
+    part
+}
+
+priv fn aggregate(level: Level, part: Vec<u64>, count: u64) -> Level {
+    let arcs: Vec<Vec<Link>> = Vec.filled(count, [])
+    let degree: Vec<f64> = Vec.filled(count, 0.0)
+    for i: u64 in 0..part.len() {
+        let u = part[i]
+        degree[u] += level.degree[i]
+        for edge in level.arcs[i] {
+            let v = part[edge.target]
+            if u != v { arcs[u].push(Link { target: v, weight: edge.weight }) }
+        }
+    }
+    Level { arcs: move arcs, degree: move degree }
+}
+
+priv fn compact(mut labels: Vec<u64>) -> u64 {
+    let n = labels.len()
+    let ids: Vec<u64> = Vec.filled(n, n)
+    let count: u64 = 0
+    for c in mut labels {
+        if ids[c] == n {
+            ids[c] = count
+            count += 1
+        }
+        c = ids[c]
+    }
+    count
+}
+
+priv fn iteration(base: Level, resolution: f64, move labels: Vec<u64>, mut seed: u64) -> Vec<u64> {
+    let owner = identity(labels.len())
+    let level = base.clone()
+    loop {
+        local_move(level, resolution, mut labels, mut seed)
+        labels = connected(level, labels)
+        let part = refine(level, labels, resolution, mut seed)
+        let count = compact(mut part)
+        if count == labels.len() { break }
+        // Contract the refined pieces, but carry their unrefined assignment.
+        let next: Vec<u64> = Vec.filled(count, 0)
+        for i: u64 in 0..labels.len() { next[part[i]] = labels[i] }
+        for u in mut owner { u = part[u] }
+        level = aggregate(level, part, count)
+        labels = next
+    }
+    for u in mut owner { u = labels[u] }
+    owner
+}
+
+priv fn quality(base: Level, labels: Vec<u64>, resolution: f64) -> f64 {
+    let totals = volumes(base, labels)
+    let score = 0.0
+    for u: u64 in 0..labels.len() {
+        score += base.degree[u] - resolution * totals[u] * totals[u]
+        for edge in base.arcs[u] {
+            if labels[u] != labels[edge.target] { score -= edge.weight }
+        }
+    }
+    score
+}
+
+/// Seeded Leiden for nonnegative finite weights and resolution.
+/// With zero total weight each vertex stands alone and modularity is zero.
+pub fn leiden<N>(g: graph.CsrUnGraph<N, f64>, resolution: f64, seed: u64) -> Communities fails { graph.Error, Error } {
+    if !resolution.is_finite() || resolution < 0.0 { fail Error.InvalidParameters {} }
+    let base = network(g)?
+    let n = g.node_count()
+    let best = Communities { labels: identity(n), count: n, modularity: 0.0 }
+    best.modularity = quality(base, best.labels, resolution)
+    let initial = best.modularity
+    if !initial.is_finite() { fail Error.InvalidParameters {} }
+    let state = seed
+    // Multiple starts reduce sensitivity to early moves on small graphs.
+    let starts: u64 = if n <= 128 { 32 } else { 1 }
+    for _ in 0..starts {
+        let labels = identity(n)
+        let score = initial
+        loop {
+            let next = iteration(base, resolution, move labels, mut state)
+            let updated = quality(base, next, resolution)
+            if updated - score <= MIN_GAIN { break }
+            if updated > best.modularity {
+                let count = compact(mut next)
+                best = Communities { labels: next.clone(), count, modularity: updated }
+            }
+            score = updated
+            labels = next
+        }
+    }
+    best
+}

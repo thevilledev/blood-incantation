@@ -18,6 +18,7 @@ Run each suite in a separate process for memory measurements. The default
 | `./bench normalize` | Convert 1 MiB each of ASCII, accented NFC and NFD to NFC. Five isolated runs on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17) gave medians of 0.60 ms, 4.19 ms and 41.09 ms respectively. |
 | `./bench hnsw` | 5,000 vectors with 16 dimensions. Compare recall@10 and p95 latency against exhaustive search over 100 held-out queries. RSS growth per vector includes allocator overhead and appears when measurable. |
 | `./bench iradix` | Retain 100,000 snapshots of service routes and query each newly inserted key in its own version. Five isolated runs on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17) gave median build and lookup totals of 104.6 ms and 46.6 ms. Peak process RSS including input strings was 140 MB. |
+| `./bench leiden` | 100,000 vertices and 800,000 unit-weight edges, seven within each vertex’s planted group of 100 and one random per vertex. Median 957.9 ms over five runs, modularity 0.874818 at resolution 1 and seed 42 on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17). |
 | `./bench linalg` | Dense symmetric diagonally dominant systems, factorization and one RHS solve. At n = 64 and 256, LU took 0.110 and 5.20 ms, Cholesky 0.047 and 2.20 ms. Pivoted QR on 1,000 × 20 took 0.724 ms. Medians of seven runs on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17). |
 
 ## Graph measurements
