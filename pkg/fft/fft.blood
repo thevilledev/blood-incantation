@@ -1,0 +1,224 @@
+namespace incantation.fft
+
+@derive(Copy)
+priv struct Complex { priv re: f64, priv im: f64 }
+
+priv fn product(a: Complex, b: Complex) -> Complex {
+    Complex { re: a.re * b.re - a.im * b.im, im: a.im * b.re + a.re * b.im }
+}
+
+priv fn conjugate(a: Complex) -> Complex { Complex { re: a.re, im: -a.im } }
+
+priv fn root(k: u64, n: u64) -> Complex {
+    let (s, c) = (-2.0 * std.f64.PI * k.to_f64() / n.to_f64()).sin_cos()
+    Complex { re: c, im: s }
+}
+
+priv fn zeros(n: u64) -> Vec<Complex> {
+    Vec.filled(n, Complex { re: 0.0, im: 0.0 })
+}
+
+/// Immutable tables. Each transform allocates O(n) scratch of its own.
+pub struct Plan {
+    priv n: u64
+    priv roots: Vec<Complex>
+    priv chirp: Vec<Complex>
+    priv kernel: Vec<Complex>
+}
+
+priv fn radix(n: u64) -> u64 {
+    if n % 4 == 0 { return 4 }
+    if n % 2 == 0 { return 2 }
+    if n % 3 == 0 { return 3 }
+    if n % 5 == 0 { return 5 }
+    1
+}
+
+priv fn smooth(n: u64) -> bool {
+    let left = n
+    while left > 1 {
+        let r = radix(left)
+        if r == 1 { return false }
+        left /= r
+    }
+    true
+}
+
+priv fn padded(n: u64) -> u64 {
+    let size: u64 = 1
+    while size < n { size *= 2 }
+    size
+}
+
+// Stockham autosort combines r subtransforms of width m in each block.
+// The transpose into the other buffer puts the next stage in stride order.
+priv fn transform(roots: [Complex], move data: Vec<Complex>) -> Vec<Complex> {
+    let n = roots.len()
+    let scratch = zeros(n)
+    let m: u64 = 1
+    while m < n {
+        let r = radix(n / m)
+        let width = m * r
+        let groups = n / width
+        for g: u64 in 0..groups {
+            for k: u64 in 0..width {
+                let index = g * m + k % m
+                let sum = data[index]
+                for t: u64 in 1..r {
+                    let term = product(data[index + t * (n / r)], roots[(t * k % width) * groups])
+                    sum.re += term.re
+                    sum.im += term.im
+                }
+                scratch[g * width + k] = sum
+            }
+        }
+        let old = move data
+        data = move scratch
+        scratch = move old
+        m = width
+    }
+    move data
+}
+
+pub fn Plan.new(n: u64) -> Option<Plan> {
+    // Bound the padded table in bytes, including room for signed offsets.
+    if n == 0 || n > std.u64.MAX / 128 { return .None }
+    let size = if smooth(n) { n } else { padded(2 * n - 1) }
+    let roots: Vec<Complex> = Vec.with_capacity(size)
+    for k: u64 in 0..size { roots.push(root(k, size)) }
+    let chirp: Vec<Complex> = []
+    let kernel: Vec<Complex> = []
+    if size != n {
+        kernel = zeros(size)
+        let square: u64 = 0
+        for k: u64 in 0..n {
+            let w = root(square, 2 * n)
+            chirp.push(w)
+            kernel[k] = conjugate(w)
+            if k > 0 { kernel[size - k] = conjugate(w) }
+            // Successive squares differ by 2k+1, even when k*k would overflow.
+            square = (square + 2 * k + 1) % (2 * n)
+        }
+        kernel = transform(roots, move kernel)
+    }
+    .Some(Plan { n, roots: move roots, chirp: move chirp, kernel: move kernel })
+}
+
+pub fn Plan.len(p: Plan) -> u64 { p.n }
+
+priv fn execute(p: Plan, move data: Vec<Complex>, inverse: bool) -> Option<Vec<Complex>> {
+    for k: u64 in 0..p.n {
+        if inverse { data[k] = conjugate(data[k]) }
+        if !p.chirp.is_empty() { data[k] = product(data[k], p.chirp[k]) }
+    }
+    data = transform(p.roots, move data)
+    if !p.chirp.is_empty() {
+        // Bluestein convolution via a conjugated forward transform.
+        for k: u64 in 0..data.len() {
+            data[k] = conjugate(product(data[k], p.kernel[k]))
+        }
+        data = transform(p.roots, move data)
+        let scale = data.len().to_f64()
+        for k: u64 in 0..p.n {
+            let value = product(conjugate(data[k]), p.chirp[k])
+            data[k] = Complex { re: value.re / scale, im: value.im / scale }
+        }
+    }
+    let n = p.n.to_f64()
+    for k: u64 in 0..p.n {
+        let z = data[k]
+        if !z.re.is_finite() || !z.im.is_finite() { return .None }
+        if inverse { data[k] = Complex { re: z.re / n, im: -z.im / n } }
+    }
+    .Some(move data)
+}
+
+priv fn valid(a: [f64], n: u64) -> bool {
+    if a.len() != n { return false }
+    for x in a { if !x.is_finite() { return false } }
+    true
+}
+
+priv fn apply(p: Plan, mut re: [f64], mut im: [f64], inverse: bool) -> bool {
+    if !valid(re, p.n) || !valid(im, p.n) { return false }
+    let data = zeros(p.roots.len())
+    for k: u64 in 0..p.n { data[k] = Complex { re: re[k], im: im[k] } }
+    let .Some(out) = execute(p, move data, inverse) else { return false }
+    for k: u64 in 0..p.n {
+        re[k] = out[k].re
+        im[k] = out[k].im
+    }
+    true
+}
+
+/// Unscaled DFT. Both slices stay intact on length or finite-value errors.
+pub fn Plan.forward(p: Plan, mut re: [f64], mut im: [f64]) -> bool {
+    apply(p, mut re, mut im, false)
+}
+
+/// Inverse DFT scaled by 1/n.
+pub fn Plan.inverse(p: Plan, mut re: [f64], mut im: [f64]) -> bool {
+    apply(p, mut re, mut im, true)
+}
+
+/// Returns the n/2 + 1 nonnegative frequencies.
+pub fn Plan.real_forward(p: Plan, input: [f64]) -> Option<(Vec<f64>, Vec<f64>)> {
+    if !valid(input, p.n) { return .None }
+    let data = zeros(p.roots.len())
+    for k: u64 in 0..p.n { data[k].re = input[k] }
+    let .Some(out) = execute(p, move data, false) else { return .None }
+    let re: Vec<f64> = []
+    let im: Vec<f64> = []
+    for k: u64 in 0..=p.n / 2 {
+        re.push(out[k].re)
+        im.push(if k == 0 || 2 * k == p.n { 0.0 } else { out[k].im })
+    }
+    .Some((move re, move im))
+}
+
+/// DC and (for even lengths) Nyquist bins are interpreted as real.
+pub fn Plan.real_inverse(p: Plan, re: [f64], im: [f64]) -> Option<Vec<f64>> {
+    let bins = p.n / 2 + 1
+    if !valid(re, bins) || !valid(im, bins) { return .None }
+    let data = zeros(p.roots.len())
+    for k: u64 in 0..bins {
+        let z = Complex { re: re[k], im: im[k] }
+        if k == 0 || 2 * k == p.n { z.im = 0.0 }
+        data[k] = z
+        if k > 0 { data[p.n - k] = conjugate(z) }
+    }
+    let .Some(out) = execute(p, move data, true) else { return .None }
+    let result: Vec<f64> = Vec.with_capacity(p.n)
+    for k: u64 in 0..p.n { result.push(out[k].re) }
+    .Some(move result)
+}
+
+/// Full linear convolution. Empty, nonfinite or oversized inputs and overflow return [].
+pub fn convolve(a: [f64], b: [f64]) -> Vec<f64> {
+    if a.len() == 0 || b.len() == 0 || !valid(a, a.len()) || !valid(b, b.len()) { return [] }
+    let total = a.len().checked_add(b.len()) catch { std.Overflow {} => { return [] } }
+    let n = total - 1
+    if n > std.u64.MAX / 128 { return [] }
+    // Equal-length benchmarks cross over around 3K samples on x86-64.
+    if std.num.min(a.len(), b.len()) <= 2560 {
+        let result: Vec<f64> = Vec.filled(n, 0.0)
+        for i: u64 in 0..a.len() {
+            for j: u64 in 0..b.len() { result[i + j] += a[i] * b[j] }
+        }
+        if !valid(result, n) { return [] }
+        return move result
+    }
+    let size = padded(n)
+    let .Some(p) = Plan.new(size) else { return [] }
+    let x = zeros(size)
+    let y = zeros(size)
+    for i: u64 in 0..a.len() { x[i].re = a[i] }
+    for i: u64 in 0..b.len() { y[i].re = b[i] }
+    x = transform(p.roots, move x)
+    y = transform(p.roots, move y)
+    for i: u64 in 0..size { x[i] = product(x[i], y[i]) }
+    let .Some(out) = execute(p, move x, true) else { return [] }
+    let result: Vec<f64> = Vec.with_capacity(n)
+    for i: u64 in 0..n { result.push(out[i].re) }
+    move result
+}

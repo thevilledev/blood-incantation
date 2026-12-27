@@ -11,6 +11,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [chunk](pkg/chunk) | Split byte streams into content-defined chunks for deduplication with FastCDC 2020 level 2 |
 | [distance](pkg/distance) | Unicode Levenshtein with a cutoff, Jaro–Winkler, indel distance and ranked fuzzy ratios preserving case and punctuation |
 | [erasure](pkg/erasure) | Encode and repair missing Reed–Solomon shards (up to 256 total). Store a checksum per shard to identify corruption. |
+| [fft](pkg/fft) | Transform real or complex signals of any positive length with reusable double-precision plans and compute linear convolution. |
 | [interval](pkg/interval) | Insert, delete and query half-open intervals |
 | [iradix](docs/iradix.md) | Branch immutable radix snapshots and scan byte prefixes in order |
 | [linalg](pkg/linalg) | Solve dense systems with LU or Cholesky and fit least squares with pivoted QR. Jacobi symmetric eigenvalues, thin SVD and PCA for up to a few hundred columns |
