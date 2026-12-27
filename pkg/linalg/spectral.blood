@@ -1,0 +1,286 @@
+namespace incantation.linalg
+
+/// Ascending eigenvalues with corresponding eigenvectors in columns.
+pub struct Eigen { pub values: Vec<f64>, pub vectors: Matrix }
+
+/// Thin factors A = U diag(values) Vᵀ in descending singular value order.
+pub struct Svd { pub u: Matrix, pub values: Vec<f64>, pub vt: Matrix }
+
+/// Each row of components is a principal axis. Variance uses the sample divisor.
+pub struct Pca { pub mean: Vec<f64>, pub components: Matrix, pub variance: Vec<f64> }
+
+priv const EPSILON: f64 = 2.220446049250313e-16
+priv const SWEEPS: u64 = 100
+priv const NORM_FLOOR: f64 = 1e-150
+
+priv fn transpose(a: Matrix) -> Matrix {
+    let data: Vec<f64> = Vec.filled(a.data.len(), 0.0)
+    if !data.is_empty() {
+        for i: u64 in 0..a.rows {
+            for j: u64 in 0..a.cols { data[j * a.rows + i] = a.data[i * a.cols + j] }
+        }
+    }
+    Matrix { rows: a.cols, cols: a.rows, data: move data }
+}
+
+// Keep products in range even when the input is uniformly huge or tiny.
+priv fn rescale(mut a: Matrix) -> f64 {
+    let scale: f64 = 0.0
+    for x in a.data { if x.abs() > scale { scale = x.abs() } }
+    if scale > 0.0 {
+        for x in mut a.data { x /= scale }
+    }
+    scale
+}
+
+@derive(Copy)
+priv struct Rotation { priv c: f64, priv s: f64, priv t: f64 }
+
+// Choose the smaller root without subtracting nearly equal quantities.
+priv fn rotation(delta: f64, cross: f64) -> Rotation {
+    let half = delta * 0.5
+    let scale = std.num.max(half.abs(), cross.abs())
+    let x = half / scale
+    let y = cross / scale
+    let radius = (x * x + y * y).sqrt()
+    let t = y / (if x < 0.0 { x - radius } else { x + radius })
+    let c = 1.0 / (1.0 + t * t).sqrt()
+    Rotation { c, s: t * c, t }
+}
+
+// Store evolving vectors as rows so both rotation operands are contiguous.
+priv fn rotate(mut a: Matrix, p: u64, q: u64, r: Rotation) {
+    let left = p * a.cols
+    let right = q * a.cols
+    for k: u64 in 0..a.cols {
+        let x = a.data[left + k]
+        let y = a.data[right + k]
+        a.data[left + k] = r.c * x - r.s * y
+        a.data[right + k] = r.s * x + r.c * y
+    }
+}
+
+priv fn negative_peak(a: Matrix, i: u64) -> bool {
+    let peak: f64 = 0.0
+    for k: u64 in 0..a.cols {
+        let x = a.data[i * a.cols + k]
+        if x.abs() > peak.abs() { peak = x }
+    }
+    peak < 0.0
+}
+
+priv fn ordered(values: [f64], descending: bool) -> Vec<u64> {
+    let ids = indices(values.len())
+    ids.sort_by { i, j =>
+        if values[i] == values[j] { i.cmp(j) }
+        else if (values[i] > values[j]) == descending { .Less }
+        else { .Greater }
+    }
+    move ids
+}
+
+priv fn eigen_sweep(mut a: Matrix, mut vectors: Matrix) -> bool {
+    let n = a.cols
+    let changed = false
+    for p: u64 in 0..n {
+        for q: u64 in p + 1..n {
+            let cross = a.data[p * n + q]
+            if cross.abs() <= EPSILON { continue }
+            changed = true
+            let x = a.data[p * n + p]
+            let y = a.data[q * n + q]
+            let r = rotation(y - x, cross)
+            rotate(mut vectors, p, q, r)
+            rotate(mut a, p, q, r)
+            // Mirror the updated rows except for the pivot block, which
+            // needs both sides of the similarity transformation.
+            for k: u64 in 0..n {
+                if k == p || k == q { continue }
+                a.data[k * n + p] = a.data[p * n + k]
+                a.data[k * n + q] = a.data[q * n + k]
+            }
+            a.data[p * n + p] = x - r.t * cross
+            a.data[q * n + q] = y + r.t * cross
+            a.data[p * n + q] = 0.0
+            a.data[q * n + p] = 0.0
+        }
+    }
+    changed
+}
+
+/// Cyclic Jacobi for exactly symmetric matrices up to a few hundred columns.
+/// Returns Shape for asymmetry and NoConvergence after 100 sweeps.
+pub fn Matrix.symmetric_eigen(a: Matrix) -> Eigen fails { Error } {
+    let n = a.cols
+    check_rows(a, n)?
+    for i: u64 in 0..n {
+        for j: u64 in 0..i {
+            if a.data[i * n + j] != a.data[j * n + i] { fail .Shape }
+        }
+    }
+    let work = a.clone()
+    let scale = rescale(mut work)
+    let basis = Matrix.identity(n)
+    for sweep: u64 in 0..SWEEPS {
+        if !eigen_sweep(mut work, mut basis) { break }
+        if sweep + 1 == SWEEPS { fail .NoConvergence }
+    }
+    let diagonal: Vec<f64> = []
+    for i: u64 in 0..n { diagonal.push(work.data[i * n + i] * scale) }
+    finite(diagonal)?
+    let values: Vec<f64> = []
+    for i in ordered(diagonal, false) {
+        let j = values.len()
+        values.push(diagonal[i])
+        let sign = if negative_peak(basis, i) { -1.0 } else { 1.0 }
+        for k: u64 in 0..n { work.data[k * n + j] = sign * basis.data[i * n + k] }
+    }
+    Eigen { values: move values, vectors: move work }
+}
+
+priv fn dot_rows(a: Matrix, p: u64, q: u64) -> f64 {
+    let sum: f64 = 0.0
+    let left = p * a.cols
+    let right = q * a.cols
+    for k: u64 in 0..a.cols { sum += a.data[left + k] * a.data[right + k] }
+    sum
+}
+
+priv fn svd_sweep(mut columns: Matrix, mut vt: Matrix) -> bool {
+    let changed = false
+    for p: u64 in 0..columns.rows {
+        for q: u64 in p + 1..columns.rows {
+            let x = dot_rows(columns, p, p)
+            let y = dot_rows(columns, q, q)
+            // Below this floor the squared norm loses precision to underflow.
+            if x < NORM_FLOOR * NORM_FLOOR || y < NORM_FLOOR * NORM_FLOOR { continue }
+            let cross = dot_rows(columns, p, q)
+            if cross.abs() <= 8.0 * EPSILON * x.sqrt() * y.sqrt() { continue }
+            let r = rotation(y - x, cross)
+            rotate(mut columns, p, q, r)
+            rotate(mut vt, p, q, r)
+            changed = true
+        }
+    }
+    changed
+}
+
+// Project the least represented coordinate twice to complete a null direction.
+priv fn complete_row(mut a: Matrix, i: u64) {
+    let best: u64 = 0
+    let minimum: f64 = 2.0
+    for j: u64 in 0..a.cols {
+        let used: f64 = 0.0
+        for k: u64 in 0..i {
+            let x = a.data[k * a.cols + j]
+            used += x * x
+        }
+        if used < minimum {
+            best = j
+            minimum = used
+        }
+    }
+    a.data[i * a.cols + best] = 1.0
+    for pass: u64 in 0..2 {
+        for k: u64 in 0..i {
+            let dot = dot_rows(a, i, k)
+            subtract_row(mut a, i, k, dot)
+        }
+    }
+    let length = dot_rows(a, i, i).sqrt()
+    divide_row(mut a, i, length)
+}
+
+/// One-sided Jacobi for up to a few hundred columns, transposing wide inputs.
+/// Norms below 1e-150 times the largest absolute input entry count as zero.
+/// The largest magnitude entry in each row of Vᵀ is positive (first wins ties).
+/// Returns NoConvergence after 100 sweeps.
+pub fn Matrix.svd(a: Matrix) -> Svd fails { Error } {
+    validate(a)?
+    let wide = a.rows < a.cols
+    let columns = if wide { a.clone() } else { transpose(a) }
+    let n = columns.rows
+    let m = columns.cols
+    let scale = rescale(mut columns)
+    let basis = Matrix.identity(n)
+    for sweep: u64 in 0..SWEEPS {
+        if !svd_sweep(mut columns, mut basis) { break }
+        if sweep + 1 == SWEEPS { fail .NoConvergence }
+    }
+    let lengths: Vec<f64> = []
+    for i: u64 in 0..n { lengths.push(dot_rows(columns, i, i).sqrt()) }
+    let left = Matrix { rows: n, cols: m, data: Vec.filled(a.data.len(), 0.0) }
+    let right = Matrix.identity(n)
+    let values: Vec<f64> = []
+    for i in ordered(lengths, true) {
+        let j = values.len()
+        for k: u64 in 0..n { right.data[j * n + k] = basis.data[i * n + k] }
+        if lengths[i] < NORM_FLOOR {
+            values.push(0.0)
+            complete_row(mut left, j)
+        } else {
+            values.push(lengths[i] * scale)
+            for k: u64 in 0..m { left.data[j * m + k] = columns.data[i * m + k] / lengths[i] }
+        }
+        let flip = if wide { negative_peak(left, j) } else { negative_peak(right, j) }
+        if flip {
+            divide_row(mut left, j, -1.0)
+            divide_row(mut right, j, -1.0)
+        }
+    }
+    finite(values)?
+    if wide { return Svd { u: transpose(right), values: move values, vt: move left } }
+    Svd { u: transpose(left), values: move values, vt: move right }
+}
+
+/// Fit centered samples (one per row). Requires at least two samples and
+/// at most min(rows, cols) components.
+pub fn Pca.fit(samples: Matrix, components: u64) -> Pca fails { Error } {
+    validate(samples)?
+    let n = samples.cols
+    if samples.rows < 2 || components > samples.rows || components > n { fail .Shape }
+    let mean: Vec<f64> = Vec.filled(n, 0.0)
+    let centered = samples.clone()
+    for j: u64 in 0..n {
+        for i: u64 in 0..samples.rows {
+            let x = samples.data[i * n + j]
+            mean[j] += (x - mean[j]) / (i + 1).to_f64()
+        }
+        for i: u64 in 0..samples.rows { centered.data[i * n + j] -= mean[j] }
+    }
+    let f = centered.svd()?
+    let variance: Vec<f64> = []
+    let axes: Vec<f64> = []
+    for i: u64 in 0..components {
+        let s = f.values[i]
+        variance.push(s / (samples.rows - 1).to_f64() * s)
+        for j: u64 in 0..n { axes.push(f.vt.data[i * n + j]) }
+    }
+    finite(variance)?
+    let matrix = Matrix { rows: components, cols: n, data: move axes }
+    Pca { mean: move mean, components: move matrix, variance: move variance }
+}
+
+pub fn Pca.transform(p: Pca, samples: Matrix) -> Matrix fails { Error } {
+    validate(samples)?
+    validate(p.components)?
+    finite(p.mean)?
+    finite(p.variance)?
+    let n = samples.cols
+    let count = p.components.rows
+    if n != p.mean.len() || n != p.components.cols || count > n || count != p.variance.len() { fail .Shape }
+    let scores: Vec<f64> = []
+    if count > 0 {
+        for i: u64 in 0..samples.rows {
+            for k: u64 in 0..count {
+                let dot: f64 = 0.0
+                for j: u64 in 0..n {
+                    dot += (samples.data[i * n + j] - p.mean[j]) * p.components.data[k * n + j]
+                }
+                scores.push(dot)
+            }
+        }
+    }
+    finite(scores)?
+    Matrix { rows: samples.rows, cols: count, data: move scores }
+}
