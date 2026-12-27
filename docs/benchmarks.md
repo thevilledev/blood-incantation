@@ -7,6 +7,7 @@ Run each suite in a separate process for memory measurements. The default
 | Command | Workload |
 | --- | --- |
 | `./bench graph` | Directed ring plus seven deterministic outgoing arcs per vertex. Also a complete directed weighted graph for Floyd–Warshall and the same edge list interpreted as undirected for Kruskal. |
+| `./bench hash` | Vary seed on 16 B, 256 B and 1 MiB (100,000 / 20,000 / 8 calls). Seven-run median ns/call on Linux x86-64 Intel Xeon, Blood 0.0.25, Clang 17. XXH3-64 3.5 / 215 / 144627, XXH3-128 4.8 / 220 / 135947, Murmur3-32 5.5 / 85 / 399021, Murmur3-128 6.6 / 45 / 192489, std XXH64 3.8 / 26 / 79668, std wyhash 3.3 / 28 / 191910. |
 | `./bench aho` | 10, 1,000 and 10,000 keys. Each scan reads 1 MiB. The miss case compares two full scans with Blood regex. The dense case counts all 131,072 hits. Peak RSS includes both engines and inputs. |
 | `./bench suffix` | Build a suffix array over 128 KiB, then count all overlapping hits for 1,000 eight-byte queries using the index and a direct byte search. |
 | `./bench minhash` | 1,010 sets with known intersection sizes. Report mean absolute Jaccard error, recall and false positives for 16 bands of 8 rows at a 0.7 threshold. |
