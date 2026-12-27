@@ -35,6 +35,7 @@
 - Add Unicode 18.0.0 normalization and conformance checks for all four UAX #15 forms.
 - Add a packed Hilbert R-tree for closed rectangle intersections and nearest boxes.
 - Add weighted choice, sampling without replacement, reservoirs and four probability distributions.
+- Add dictionary-based word segmentation with UTF-8 byte spans in `lexicon`.
 - Add bounded language detection for 70 languages using whatlang 0.18.0 script, alphabet and trigram scoring.
 - Add default Unicode 18 word and sentence segmentation with UAX #29 conformance checks.
 - Add corpus BLEU-4 and chrF2, ROUGE-N/L and token error rates in `textscore`.

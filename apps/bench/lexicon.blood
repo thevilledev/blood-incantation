@@ -1,0 +1,48 @@
+namespace bench
+
+// Example: use the same dictionary for BM25 documents and queries.
+// Only index known words here so whitespace and punctuation drop out.
+priv fn lexicon_terms(l: incantation.lexicon.Lexicon, text: str) -> Vec<str> {
+    let terms: Vec<str> = []
+    for span in l.segment(text) {
+        if span.known { terms.push(text[span.start..span.end].clone()) }
+    }
+    terms
+}
+
+priv fn lexicon_search() fails { std.NotFound } {
+    let l = incantation.lexicon.Lexicon.new()
+    assert l.insert("北京", 100)
+    assert l.insert("大学生", 70)
+    assert l.insert("应聘", 10)
+    let .Some(index) = incantation.bm25.Index.new(1.2, 0.75) else { fail std.NotFound {} }
+    assert index.insert(1, lexicon_terms(l, "北京大学生应聘"))
+    assert index.insert(2, lexicon_terms(l, "北京"))
+    let hits = index.search(lexicon_terms(l, "大学生 应聘"), 10)
+    assert hits.len() == 1 && hits[0].id == 1
+}
+
+priv fn run_lexicon() needs { std.sys.Stdio } fails { std.sys.IoError, std.NotFound } {
+    lexicon_search()?
+    let digits = "零一二三四五六七八九"
+    let l = incantation.lexicon.Lexicon.new()
+    let text = ""
+    for i: u64 in 0..100000 {
+        let word = ""
+        let value = i
+        for _ in 0..5 {
+            let at = (value % 10) * 3
+            word.push(digits[at..at + 3])
+            value /= 10
+        }
+        assert l.insert(word, 1)
+        text.push(word)
+    }
+    let start = std.perf.now_ns()
+    let spans = l.segment(text)
+    let elapsed = std.perf.now_ns() - start
+    assert spans.len() == 100000
+    for span in spans { assert span.known }
+    let rate = text.len().to_f64() * 1000.0 / elapsed.to_f64()
+    report("lexicon words=100000 bytes=${text.len()} spans=${spans.len()} ns=$elapsed MB/s=$rate")?
+}
