@@ -8,6 +8,7 @@
 - Add planar geometry with exact turn signs, convex hulls, signed area, point location and line simplification.
 - Add immediate dominators for rooted directed graphs in `graph`.
 - Fix slow dominator computation on doubly linked lists held at both ends.
+- Add a metadata-driven V8 heap snapshot reader with lazy name decoding in `heapsnapshot`.
 - Add Yen’s k shortest simple routes with lexicographic ties in `graph`.
 - Add American Soundex, Metaphone and NYSIIS keys for English names in `phonetic`.
 - Add AnyAscii 0.3.3 transliteration and word-aware ASCII slugs in `translit`.

@@ -1,0 +1,88 @@
+namespace incantation.heapsnapshot
+
+priv fn tiny(nodes: str, edges: str) -> str {
+    let text = r#"{"snapshot":{"meta":{"node_fields":["type","name","id","self_size","edge_count"],"node_types":[["object","future"]],"edge_fields":["type","name_or_index","to_node"],"edge_types":[["weak","element","hidden","property","shortcut"]]}},"strings":["root","x"],"nodes":["#
+    text.push(nodes)
+    text.push(r#"],"edges":["#)
+    text.push(edges)
+    text.push("]}")
+    move text
+}
+
+test "reordered fields, wide integers, escaped names and detachedness" {
+    let data = r#"{"edges":[7,0,0],"extra":{"nodes":[42]},"nodes":[99,2,0,1,18446744073709551615,4294967296,0, 1,1,1,0,8,0,1],"strings":["a\"\\\n\uD800!\uDC00","\uD83D\uDE00"],"snapshot":{"meta":{"node_fields":["unused","detachedness","type","edge_count","id","self_size","name"],"node_types":["number","number",["object shape","future"]],"edge_fields":["to_node","name_or_index","type"],"edge_types":["node","string_or_number",["weak"]]},"node_count":2,"edge_count":1}}"#
+    let s = Snapshot.parse(data)?
+    assert s.len() == 2
+    let .Some(a) = s.node(0) else { assert false; return }
+    assert a.kind == .Shape && a.detached && a.id == std.u64.MAX && a.self_size == 4294967296
+    let .Some(b) = s.node(1) else { assert false; return }
+    assert b.kind == .Other && !b.detached
+    assert s.name(0) == .Some("a\"\\\n�!�")
+    assert s.name(1) == .Some("😀")
+    assert s.edges(0)[0].weak && s.edges(0)[0].to == 1
+    assert s.name(2).is_none() && s.node(2).is_none() && s.edges(2).is_empty()
+}
+
+test "malformed offsets, counts, labels and numeric rows" {
+    let valid = "0,0,1,0,1"
+    let invalid_edges: Vec<str> = ["", "0,0", "0,0,1", "0,0,5", "0,2,0", "3,2,0", "5,0,0", "0,0,0,0,0,0"]
+    for edges in invalid_edges {
+        assert (try Snapshot.parse(tiny(valid, edges))).is_err()
+    }
+    let invalid_nodes: Vec<str> = ["0,0", "0,2,1,0,1", "2,0,1,0,1", "0,0,1,-1,1", "0,0,1,1.5,1",
+        "0,0,1,18446744073709551616,1", "0,0,1,999999999999999999999,1", "0,0,1,0,18446744073709551615,0,0,2,0,1"]
+    for nodes in invalid_nodes {
+        assert (try Snapshot.parse(tiny(nodes, "0,0,0"))).is_err()
+    }
+    assert (try Snapshot.parse(tiny(valid, "0,0,0").replace("root", r"\q"))).is_err()
+    assert (try Snapshot.parse(tiny(valid, "0,0,0").replace("meta", "omitted"))).is_err()
+}
+
+test "every truncated prefix reports a byte offset within the input" {
+    let bytes = std.bytes.of_str(tiny("0,0,1,0,1", "1,99,0").replace("root", r"\uD800"))
+    for cut in 0..bytes.len() {
+        let result = try Snapshot.parse(bytes.view_of()[0..cut])
+        let .Err(error) = result else { assert false; return }
+        assert error.at <= cut
+    }
+}
+
+test "random snapshots agree with naive adjacency lists" {
+    for seed: u64 in 1..65 {
+        let n = 1 + std.hash.mix64(seed) % 24
+        let nodes = ""
+        let edges = ""
+        let expected: Vec<Vec<Edge>> = []
+        for i in 0..n {
+            let count = std.hash.mix64(seed * 100 + i) % 6
+            if i > 0 { nodes.push(",") }
+            nodes.push("0,${i % 2},$i,${i * 7},$count")
+            let outgoing: Vec<Edge> = []
+            for j in 0..count {
+                let x = std.hash.mix64(seed * 1000 + i * 10 + j)
+                let t = x % 5
+                let target = (x / 5) % n
+                let indexed = t == 1 || t == 2
+                let label = if indexed { x } else { x % 2 }
+                if !edges.is_empty() { edges.push(",\n") }
+                edges.push("$t,$label,${target * 5}")
+                outgoing.push(Edge { from: i, to: target, label, indexed, weak: t == 0 })
+            }
+            expected.push(move outgoing)
+        }
+        let s = Snapshot.parse(tiny(nodes, edges))?
+        assert s.len() == n
+        for i in 0..n {
+            let .Some(node) = s.node(i) else { assert false; return }
+            assert node.kind == .Object && !node.detached && node.id == i && node.self_size == i * 7
+            let actual = s.edges(i)
+            assert actual.len() == expected[i].len()
+            for j in 0..actual.len() {
+                let a = actual[j]
+                let b = expected[i][j]
+                assert a.from == b.from && a.to == b.to && a.label == b.label
+                assert a.indexed == b.indexed && a.weak == b.weak
+            }
+        }
+    }
+}
