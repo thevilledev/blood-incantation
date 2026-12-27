@@ -1,0 +1,119 @@
+namespace incantation.consistent
+
+// Python port of Lamping & Veach, arXiv:1406.2294v1, Figure 4.
+test "jump reference vectors" {
+    assert jump(0, 0) is .None
+    assert jump(0, 1) == .Some(0)
+    assert jump(1, 10) == .Some(6)
+    assert jump(42, 57) == .Some(43)
+    assert jump(3735883980, 666) == .Some(361)
+    assert jump(256, 1024) == .Some(520)
+    assert jump(std.u64.MAX, 1000) == .Some(313)
+}
+
+test "jump growth and weighted rendezvous removal over 100000 keys" {
+    let a = Node { id: 0, weight: 1.0 }
+    let b = Node { id: 1, weight: 2.0 }
+    let c = Node { id: 2, weight: 3.0 }
+    let nodes: Vec<Node> = [b, c, a]
+    let remaining: Vec<Node> = [a, c]
+    let loads: Vec<u64> = [0, 0, 0]
+    let moved: u64 = 0
+    for key: u64 in 0..100000 {
+        let old = jump(key, 10) ?? 99
+        let next = jump(key, 11) ?? 99
+        assert old < 10
+        if next != old {
+            assert next == 10
+            moved += 1
+        }
+        let owner = rendezvous(key, nodes, 1)[0]
+        let after = rendezvous(key, remaining, 1)[0]
+        assert after != b.id && (owner == b.id || owner == after)
+        loads[owner] += 1
+    }
+    assert moved > 8000 && moved < 10500
+    assert loads[0] > 14500 && loads[0] < 19000
+    assert loads[1] > 30000 && loads[1] < 36000
+    assert loads[2] > 46000 && loads[2] < 54000
+}
+
+test "invalid nodes and table sizes" {
+    let empty: Vec<Node> = []
+    assert rendezvous(1, empty, 1).len() == 0
+    assert Maglev.new(empty, 7) is .None
+    let a = Node { id: 9, weight: 1.0 }
+    let b = Node { id: 3, weight: 1.0 }
+    let duplicate: Vec<Node> = [a, b, Node { id: 9, weight: 2.0 }]
+    assert rendezvous(1, duplicate, 1).len() == 0
+    assert Maglev.new(duplicate, 7) is .None
+    let bad: Vec<f64> = [0.0, -1.0, std.f64.NAN, std.f64.INFINITY, -std.f64.INFINITY]
+    for weight in bad {
+        let invalid: Vec<Node> = [a, Node { id: 2, weight }]
+        assert rendezvous(1, invalid, 2).len() == 0
+        assert Maglev.new(invalid, 3) is .None
+    }
+    let valid: Vec<Node> = [a, b, Node { id: 4, weight: 1.0 }]
+    let sizes: Vec<u64> = [0, 1, 2, 4, 49, 4294967297, std.u64.MAX]
+    for size in sizes { assert Maglev.new(valid, size) is .None }
+}
+
+test "replica prefixes are independent of input order" {
+    let a = Node { id: std.u64.MAX, weight: 1.0 }
+    let b = Node { id: 0, weight: 2.0 }
+    let c = Node { id: 32, weight: 1.5 }
+    let nodes: Vec<Node> = [a, b, c]
+    let reversed: Vec<Node> = [c, b, a]
+    assert rendezvous(42, nodes, 0).len() == 0
+    for key: u64 in 0..256 {
+        let all = rendezvous(key, nodes, std.u64.MAX)
+        assert all.len() == 3 && all[0] != all[1] && all[1] != all[2] && all[0] != all[2]
+        for count: u64 in 1..4 {
+            let ids = rendezvous(key, reversed, count)
+            assert ids.len() == count
+            for i: u64 in 0..count { assert ids[i] == all[i] }
+        }
+    }
+}
+
+// Eisenbud et al., Maglev (NSDI 2016), §3.4. Materialize each full
+// permutation and scan from its beginning on every turn.
+priv fn naive(nodes: [Node], size: u64) -> Vec<u64> {
+    let rows: Vec<Vec<u64>> = []
+    for node in nodes {
+        let row: Vec<u64> = []
+        let offset = std.hash.mix64(node.id) % size
+        let skip = std.hash.mix64(node.id.wrapping_add(11400714819323198485)) % (size - 1) + 1
+        for j: u64 in 0..size { row.push((offset + skip * j) % size) }
+        rows.push(move row)
+    }
+    let used = Vec.filled(size, false)
+    let table: Vec<u64> = Vec.filled(size, 0)
+    for turn: u64 in 0..size {
+        let i = turn % nodes.len()
+        for slot in rows[i] {
+            if !used[slot] {
+                used[slot] = true
+                table[slot] = nodes[i].id
+                break
+            }
+        }
+    }
+    table
+}
+
+test "Maglev agrees with explicit permutations including maximum node ID" {
+    let a = Node { id: 0, weight: 1.0 }
+    let b = Node { id: 5, weight: 2.0 }
+    let c = Node { id: std.u64.MAX, weight: 3.0 }
+    let sorted: Vec<Node> = [a, b, c]
+    let shuffled: Vec<Node> = [b, c, a]
+    let sizes: Vec<u64> = [3, 7, 17, 101]
+    for size in sizes {
+        let expected = naive(sorted, size)
+        let .Some(m) = Maglev.new(shuffled, size) else { assert false; return }
+        for key: u64 in 0..1000 {
+            assert m.get(key) == expected[std.hash.mix64(key) % size]
+        }
+    }
+}

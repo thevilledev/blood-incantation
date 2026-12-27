@@ -1,0 +1,36 @@
+namespace bench
+
+priv fn lookup_rate(count: u64, start: u64) -> u64 {
+    let elapsed = std.perf.now_ns() - start
+    count * 1000000000 / std.num.max(elapsed, 1)
+}
+
+priv fn run_consistent() needs { std.sys.Stdio } fails { std.sys.IoError, std.Overflow } {
+    let counts: Vec<u32> = [10, 1000]
+    for count in counts {
+        let nodes: Vec<incantation.consistent.Node> = []
+        for id: u64 in 0..count.to_u64() {
+            nodes.push(incantation.consistent.Node { id, weight: 1.0 })
+        }
+        let checksum: u64 = 0
+        let start = std.perf.now_ns()
+        for key: u64 in 0..1000000 {
+            let bucket = incantation.consistent.jump(key, count) ?? count
+            checksum += bucket.to_u64()
+        }
+        let jump_rate = lookup_rate(1000000, start)
+        let probes = 1000000 / count.to_u64()
+        start = std.perf.now_ns()
+        for key: u64 in 0..probes {
+            checksum += incantation.consistent.rendezvous(key, nodes, 1)[0]
+        }
+        let rendezvous_rate = lookup_rate(probes, start)
+        start = std.perf.now_ns()
+        let .Some(table) = incantation.consistent.Maglev.new(nodes, 65537) else { fail std.Overflow {} }
+        let build = std.perf.now_ns() - start
+        start = std.perf.now_ns()
+        for key: u64 in 0..1000000 { checksum += table.get(key) }
+        let maglev_rate = lookup_rate(1000000, start)
+        report("consistent nodes=$count jump/s=$jump_rate rendezvous/s=$rendezvous_rate maglev/s=$maglev_rate maglev_build_ns=$build checksum=$checksum")?
+    }
+}
