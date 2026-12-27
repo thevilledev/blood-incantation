@@ -1,0 +1,75 @@
+namespace incantation.translit
+
+// Python anyascii 0.3.3
+test "multilingual readings and expansions" {
+    assert ascii("άνθρωποι") == "anthropoi"
+    assert ascii("Борис") == "Boris"
+    assert ascii("Łódź") == "Lodz"
+    assert ascii("Straße") == "Strasse"
+    assert ascii("深圳") == "ShenZhen"
+    assert ascii("Ærøskøbing") == "Aeroskobing"
+    assert ascii("Þór") == "Thor"
+    assert ascii("½") == "1/2"
+    assert ascii("ö東京🦄") == "oDongJing:unicorn:"
+}
+
+test "empty, unmapped, decomposed, ASCII controls and explicit mark readings" {
+    assert ascii("") == ""
+    assert ascii("A\t\n!") == "A\t\n!"
+    assert ascii("é") == "e"
+    assert ascii(std.text.from_scalar(0x363)) == "a"
+    assert ascii(std.text.from_scalar(0x10ffff)) == ""
+    assert slug("́!!!", 10) == ""
+    assert slug("", 10) == ""
+}
+
+// python-slugify 10.0.1
+test "slug golden examples" {
+    assert slug("Hello,  World!", 100) == "hello-world"
+    assert slug("Łódź & Kraków", 100) == "lodz-krakow"
+    assert slug("C'est déjà l'été", 100) == "c-est-deja-l-ete"
+    assert slug("--a--b--", 100) == "a-b"
+    assert slug("Ünïcödé 2.0", 100) == "unicode-2-0"
+}
+
+test "byte limits prefer complete words" {
+    assert slug("one two", 0) == ""
+    assert slug("one two", 3) == "one"
+    assert slug("one two", 4) == "one"
+    assert slug("one two", 6) == "one"
+    assert slug("one two", 7) == "one-two"
+    assert slug("深圳", 5) == "shenz"
+    assert slug("½", std.u64.MAX) == "1-2"
+}
+
+// Collapse separators over a pre-transliterated sample, then backtrack.
+priv fn naive(text: str, limit: u64) -> str {
+    let words: Vec<str> = []
+    for part in text.replace("!", " ").replace("/", " ").split(" ") {
+        if !part.is_empty() { words.push(std.text.ascii_lower_str(part)) }
+    }
+    let full = std.text.join(words, "-")
+    if full.len() <= limit { return full }
+    let i = limit
+    while i > 0 && full.byte(i) != 45 { i -= 1 }
+    if i == 0 { i = limit }
+    let prefix: view str = full[0..i]
+    prefix.to_owned()
+}
+
+test "mixed readings match naive slug truncation at every budget" {
+    let tokens: Vec<str> = ["ß", "深", "!", "½", " ", "B", "́"]
+    let readings: Vec<str> = ["ss", "Shen", "!", "1/2", " ", "B", ""]
+    for i in 0..tokens.len() {
+        for j in 0..tokens.len() {
+            for k in 0..tokens.len() {
+                let input = "${tokens[i]}${tokens[j]}${tokens[k]}"
+                let expected = "${readings[i]}${readings[j]}${readings[k]}"
+                assert ascii(input) == expected
+                for limit: u64 in 0..=(expected.len() + 1) {
+                    assert slug(input, limit) == naive(expected, limit)
+                }
+            }
+        }
+    }
+}
