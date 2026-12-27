@@ -29,6 +29,7 @@ Here V counts vertices and E counts edges.
 | Function | Input and output | Time | Extra space |
 | --- | --- | --- | --- |
 | `pagerank(g, damping, tolerance, limit)` | Directed, unweighted. Uniform teleport and dangling mass. Check `converged` when the iteration limit matters. | O(V + E) per iteration | O(V) |
+| `personalized_pagerank(g, seeds, damping, tolerance, limit)` | Directed, finite nonnegative f64 weights. Supply (vertex ID, weight) pairs with positive total weight. Duplicate seeds add together. Zero-weight rows restart at the seeds. Stops on total L1 change from a uniform start. | O(V + E) per iteration | O(V) |
 | `betweenness(g)` | Directed, unweighted Brandes scores, unnormalized and excluding endpoints. Parallel arcs count separately. | O(V(V + E)) | O(V) |
 | `floyd_warshall(g)` | Directed i64 costs. Query `get(a, b)` for the cost or `.None` for unreachable or invalid vertices. | O(V³) | O(V²) |
 | `minimum_spanning_forest(g)` | Undirected i64 weights. Returns selected edges across every component. | O(V + E log E) | O(V + E) |

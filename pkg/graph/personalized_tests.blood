@@ -1,0 +1,113 @@
+namespace incantation.graph
+
+priv fn assert_distribution(actual: [f64], expected: [f64]) {
+    assert actual.len() == expected.len()
+    let total = 0.0
+    for i: u64 in 0..actual.len() {
+        assert (actual[i] - expected[i]).abs() < 1e-12
+        total += actual[i]
+    }
+    assert (total - 1.0).abs() < 1e-12
+}
+
+test "personalized PageRank agrees with NetworkX" {
+    // NetworkX 3.7 nx.pagerank(alpha=0.85, tol=1e-14) uses n * tol.
+    let edges: Vec<(graph.NodeId, graph.NodeId, f64)> = [
+        (node(0), node(1), 1.0), (node(0), node(2), 3.0), (node(1), node(2), 1.0),
+        (node(2), node(0), 1.0), (node(2), node(3), 2.0), (node(4), node(3), 1.0),
+    ]
+    let g = graph.CsrDiGraph.from_weighted_edges(5, edges.view_of())?
+    let one = personalized_pagerank(g, [(0, 1.0)], 0.85, 5e-14, 500)?
+    let two = personalized_pagerank(g, [(0, 1.0), (4, 3.0)], 0.85, 5e-14, 500)?
+    assert one.converged && two.converged
+    assert_distribution(one.scores, [0.40092546962571635, 0.08519666229546353, 0.3280071498375399, 0.18587071824128013, 0.0])
+    assert_distribution(two.scores, [0.14797873761342603, 0.03144548174285417, 0.12106510470998713, 0.3584798020969411, 0.34103087383679154])
+}
+
+test "equal seeds and unit edges reproduce uniform PageRank" {
+    let edges: Vec<(graph.NodeId, graph.NodeId, f64)> = [
+        (node(0), node(1), 1.0), (node(0), node(2), 1.0), (node(1), node(0), 1.0),
+    ]
+    let g = graph.CsrDiGraph.from_weighted_edges(3, edges.view_of())?
+    let ordinary = pagerank(g, 0.85, 1e-14, 500)?
+    let equal = personalized_pagerank(g, [(0, 1.0), (1, 1.0), (2, 1.0)], 0.85, 1e-14, 500)?
+    assert equal.converged && ordinary.converged
+    assert_distribution(equal.scores, ordinary.scores)
+}
+
+test "zero weight rows return to combined seeds and tolerance is total L1" {
+    let edges: Vec<(graph.NodeId, graph.NodeId, f64)> = [(node(0), node(1), 0.0)]
+    let g = graph.CsrDiGraph.from_weighted_edges(2, edges.view_of())?
+    let seeds: Vec<(u64, f64)> = [(0, 1e308), (0, 1e308), (1, 0.0), (1, 1e308)]
+    let initial = personalized_pagerank(g, seeds, 0.85, 0.2, 0)?
+    assert !initial.converged && initial.iterations == 0
+    assert_distribution(initial.scores, [0.5, 0.5])
+    let first = personalized_pagerank(g, seeds, 0.85, 0.2, 1)?
+    assert !first.converged && first.iterations == 1
+    assert_distribution(first.scores, [2.0 / 3.0, 1.0 / 3.0])
+    let done = personalized_pagerank(g, seeds, 0.85, 0.2, 2)?
+    assert done.converged && done.iterations == 2
+}
+
+priv fn invalid_rank<N>(g: graph.CsrDiGraph<N, f64>, seeds: [(u64, f64)], damping: f64, tolerance: f64) -> bool fails { graph.Error, Error } {
+    try {
+        let _ = personalized_pagerank(g, seeds, damping, tolerance, 0)?
+        false
+    } catch { Error.InvalidParameters {} => true, _ => ? }
+}
+
+test "personalized PageRank rejects invalid seeds, edges and controls even at zero steps" {
+    let edges: Vec<(graph.NodeId, graph.NodeId, f64)> = []
+    let g = graph.CsrDiGraph.from_weighted_edges(2, edges.view_of())?
+    assert invalid_rank(g, [], 0.85, 0.0)?
+    assert invalid_rank(g, [(2, 1.0)], 0.85, 0.0)?
+    assert invalid_rank(g, [(0, 0.0)], 0.85, 0.0)?
+    assert invalid_rank(g, [(0, 1.0)], 1.0, 0.0)?
+    let bad: Vec<f64> = [-1.0, std.f64.INFINITY, std.f64.from_bits(0x7ff8000000000000)]
+    for x in bad {
+        assert invalid_rank(g, [(0, 2.0), (0, x)], 0.85, 0.0)?
+        assert invalid_rank(g, [(0, 1.0)], x, 0.0)?
+        assert invalid_rank(g, [(0, 1.0)], 0.85, x)?
+        let invalid: Vec<(graph.NodeId, graph.NodeId, f64)> = [(node(1), node(0), x)]
+        let other = graph.CsrDiGraph.from_weighted_edges(2, invalid.view_of())?
+        assert invalid_rank(other, [(0, 1.0)], 0.85, 0.0)?
+    }
+}
+
+// Form the full transition matrix, including teleportation, for six vertices.
+priv fn dense_personalized(edges: [(graph.NodeId, graph.NodeId, f64)]) -> Vec<f64> {
+    let restart: Vec<f64> = [0.25, 0.0, 0.0, 0.75, 0.0, 0.0]
+    let matrix: Vec<f64> = Vec.filled(36, 0.0)
+    for (a, b, w) in edges { matrix[a.index() * 6 + b.index()] += w }
+    for u: u64 in 0..6 {
+        let total = 0.0
+        for v: u64 in 0..6 { total += matrix[u * 6 + v] }
+        for v: u64 in 0..6 {
+            let i = u * 6 + v
+            let walk = if total == 0.0 { restart[v] } else { matrix[i] / total }
+            matrix[i] = 0.85 * walk + 0.15 * restart[v]
+        }
+    }
+    let scores: Vec<f64> = Vec.filled(6, 1.0 / 6.0)
+    for _ in 0..20 {
+        let next: Vec<f64> = Vec.filled(6, 0.0)
+        for v: u64 in 0..6 {
+            for u: u64 in 0..6 { next[v] += scores[u] * matrix[u * 6 + v] }
+        }
+        scores = next
+    }
+    scores
+}
+
+test "personalized PageRank matches dense walks on directed multigraphs" {
+    for seed: u64 in 0..50 {
+        let edges: Vec<(graph.NodeId, graph.NodeId, f64)> = []
+        for i: u64 in 0..18 {
+            let bits = std.hash.mix64(seed * 18 + i)
+            edges.push((node(bits % 6), node((bits / 6) % 6), ((bits / 36) % 5).to_f64()))
+        }
+        let g = graph.CsrDiGraph.from_weighted_edges(6, edges.view_of())?
+        let rank = personalized_pagerank(g, [(3, 2.0), (0, 1.0), (3, 1.0)], 0.85, 0.0, 20)?
+        assert_distribution(rank.scores, dense_personalized(edges))
+    }
+}

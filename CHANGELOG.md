@@ -12,6 +12,7 @@
 - Add systematic Reed–Solomon encoding, parity verification and missing shard recovery to erasure.
 - Speed up erasure encoding, verification and repair with 32-byte SIMD lookups.
 - Add mixed-radix and Bluestein FFTs, real transforms and linear convolution.
+- Add weighted personalized PageRank with seed-based restarts and dangling mass redistribution.
 - Add seeded Leiden community detection and modularity for weighted undirected graphs.
 - Add scalar XXH3-64/128 with heap-free one-shot hashing and streaming and MurmurHash3 x86-32 and x64-128.
 - Add immutable radix tree snapshots with ordered scans and prefix deletion.
