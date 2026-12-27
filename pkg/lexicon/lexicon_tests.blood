@@ -112,3 +112,13 @@ test "all binary strings through six scalars match exhaustive segmentation" {
         }
     }
 }
+
+test "equal probability survives rounding of individual logarithms" {
+    let l = Lexicon.new()
+    assert l.insert("甲", 2)
+    assert l.insert("乙", 28)
+    assert l.insert("甲乙", 1)
+    assert l.insert("丙", 25)
+    // (2/56) * (28/56) == 1/56.
+    check_spans(l, "甲乙", ["甲乙"], [true])
+}

@@ -103,7 +103,9 @@ pub fn Lexicon.segment(l: Lexicon, text: str) -> Vec<Span> {
             if count == 0 || inside_run(text, end) { continue }
             let candidate = prepend((count.to_f64() / total).ln(), routes[end], end, true)
             // Increasing end prefers longer ties and known count-one matches.
-            if candidate.score >= best.score { best = candidate }
+            // Allow four machine epsilons for rounding in division and ln.
+            let tolerance = best.score.abs() * 8.881784197001252e-16
+            if candidate.score >= best.score - tolerance { best = candidate }
         }
         routes[start] = best
     }
