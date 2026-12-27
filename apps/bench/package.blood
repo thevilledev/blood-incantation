@@ -9,6 +9,8 @@ Package {
         Dep { name: "incantation.graph" },
         Dep { name: "incantation.aho_corasick" },
         Dep { name: "incantation.bpe" },
+        Dep { name: "incantation.distance" },
+        Dep { name: "incantation.hash" },
         Dep { name: "incantation.hnsw" },
         Dep { name: "incantation.iradix" },
         Dep { name: "incantation.linalg" },

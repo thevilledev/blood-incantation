@@ -1,0 +1,33 @@
+namespace bench
+
+priv fn time_hash(name: str, size: u64, runs: u64, digest: u64 -> u64)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let checksum: u64 = 0
+    let start = std.perf.now_ns()
+    for seed: u64 in 0..runs { checksum ^= digest(seed) }
+    let elapsed = std.perf.now_ns() - start
+    report("$name bytes=$size runs=$runs total_ns=$elapsed checksum=$checksum")?
+}
+
+priv fn hash_size(size: u64, runs: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let data: Vec<u8> = Vec.with_capacity(size)
+    for i: u64 in 0..size { data.push((i % 251).to_u8()) }
+    time_hash("xxh64", size, runs) { seed => std.hash.xxh64(data, seed) }?
+    time_hash("wyhash", size, runs) { seed => std.hash.wyhash(data, seed) }?
+    time_hash("xxh3_64", size, runs) { seed => incantation.hash.xxh3_64(data, seed) }?
+    time_hash("xxh3_128", size, runs) { seed =>
+        let (hi, lo) = incantation.hash.xxh3_128(data, seed)
+        hi ^ lo
+    }?
+    time_hash("murmur3_32", size, runs) { seed => incantation.hash.murmur3_32(data, seed.to_u32()).to_u64() }?
+    time_hash("murmur3_128", size, runs) { seed =>
+        let (a, b) = incantation.hash.murmur3_128(data, seed.to_u32())
+        a ^ b
+    }?
+}
+
+priv fn run_hash() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    hash_size(16, 100000)?
+    hash_size(256, 20000)?
+    hash_size(1048576, 8)?
+}

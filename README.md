@@ -7,13 +7,14 @@ Each library is a separate pure Blood package with `caps: []`.
 | --- | --- |
 | [aho_corasick](pkg/aho_corasick) | Find every matching pattern ID across byte chunks |
 | [bpe](pkg/bpe) | Encode, count and decode ordinary text with caller-supplied byte-pair vocabularies and Cl100k or O200k splitting |
-| [distance](pkg/distance) | Unicode Levenshtein with a cutoff and Jaro–Winkler similarity |
+| [distance](pkg/distance) | Unicode Levenshtein with a cutoff, Jaro–Winkler, indel distance and ranked fuzzy ratios preserving case and punctuation |
 | [interval](pkg/interval) | Insert, delete and query half-open intervals |
 | [iradix](docs/iradix.md) | Branch immutable radix snapshots and scan byte prefixes in order |
 | [linalg](pkg/linalg) | Solve dense systems with LU or Cholesky and fit least squares with pivoted QR |
 | [suffixarray](pkg/suffixarray) | Search a fixed byte corpus and compare suffix prefixes |
 | [disjoint_set](pkg/disjoint_set) | Union–find and Kruskal minimum spanning forests |
 | [graph](pkg/graph) | PageRank, betweenness, all-pairs distances, minimum spanning forests and max flow |
+| [hash](pkg/hash) | Match XXH3 and MurmurHash3 outputs, including streaming XXH3. All variants are unsafe against chosen keys. |
 | [minhash](pkg/minhash) | Estimate Jaccard similarity and retrieve near-duplicate candidates |
 | [hnsw](pkg/hnsw) | Exact and approximate nearest neighbours for dense vectors |
 
