@@ -1,0 +1,166 @@
+namespace incantation.chunk
+
+priv fn seeded(size: u64) -> Vec<u8> {
+    let data: Vec<u8> = Vec.with_capacity(size)
+    let x: u64 = 42
+    for _ in 0..size {
+        x ^= x << 13
+        x ^= x >> 7
+        x ^= x << 17
+        data.push((x >> 56).to_u8())
+    }
+    data
+}
+
+priv fn verify(data: [u8], average: u64, ends: [u64]) {
+    let .Some(c) = Chunker.new(average / 4, average, average * 4) else { assert false; return }
+    let pos: u64 = 0
+    for end in ends {
+        pos += c.cut(data[pos..])
+        assert pos == end
+    }
+    assert pos == data.len()
+    let joined = std.bytes.Bytes.new()
+    let count: u64 = 0
+    pos = 0
+    while pos < data.len() {
+        let next = std.num.min(pos + 4093, data.len())
+        c.feed(data[pos..next]) { chunk, bytes =>
+            assert chunk.start == joined.len() && chunk.len == bytes.len()
+            joined.push_bytes(bytes)
+            assert joined.len() == ends[count]
+            count += 1
+        }
+        pos = next
+    }
+    c.finish { chunk, bytes =>
+        assert chunk.start == joined.len() && chunk.len == bytes.len()
+        joined.push_bytes(bytes)
+        assert joined.len() == ends[count]
+        count += 1
+    }
+    assert count == ends.len() && joined.view_of().eq(data)
+}
+
+// Exclusive ends from Rust fastcdc 5.0.0 v2020 FastCDC::with_level,
+// Level2, min = average / 4, max = average * 4, xorshift64 seed 42.
+test "three Rust offset vectors on the same MiB" {
+    let data = seeded(1_048_576)
+    verify(data, 8192, [
+        10133, 18993, 24267, 32754, 45443, 55691, 64125, 73908, 84116, 96178,
+        104782, 113175, 121583, 134965, 143647, 151925, 160614, 170741, 179230, 191716,
+        201001, 205955, 217464, 226253, 232493, 240843, 249792, 261408, 266996, 276852,
+        288792, 299634, 309613, 318292, 329327, 338145, 341942, 351006, 355903, 365182,
+        374116, 382440, 385191, 395368, 408489, 417548, 427683, 436862, 447971, 456286,
+        472356, 480812, 489485, 498818, 507378, 515951, 520027, 529286, 538269, 548982,
+        565468, 575109, 582346, 590645, 594529, 606724, 618286, 627586, 641534, 651858,
+        660742, 671845, 680065, 694676, 703006, 718666, 728572, 738539, 741683, 750587,
+        759744, 769286, 776252, 787350, 801418, 811486, 822439, 830903, 833302, 844791,
+        853905, 860743, 870446, 880148, 889669, 902690, 913756, 917600, 926608, 934813,
+        946916, 955356, 965512, 969767, 979865, 988935, 997879, 1007159, 1016361, 1029971,
+        1039796, 1048576,
+    ])
+    verify(data, 16384, [
+        18993, 36038, 40781, 53291, 75516, 96234, 112637, 134965, 143857, 160614,
+        182758, 199215, 205955, 223736, 231849, 249792, 266996, 288792, 293450, 310305,
+        329327, 354344, 358477, 376855, 393344, 410636, 427683, 449796, 472356, 489485,
+        507378, 520884, 538269, 555567, 572064, 582346, 599905, 618286, 634800, 652005,
+        663214, 679750, 707089, 730334, 749153, 769286, 787350, 805640, 828258, 844791,
+        861178, 867633, 887979, 907764, 924700, 946916, 965512, 969767, 988935, 993766,
+        1016361, 1029971, 1048576,
+    ])
+    verify(data, 32768, [
+        34732, 75516, 112637, 143857, 182758, 205955, 224237, 266996, 310305, 344681,
+        354344, 392942, 411246, 450468, 507378, 520884, 555567, 582346, 621010, 663214,
+        741683, 776252, 811486, 844791, 887979, 921024, 969767, 993766, 1029971, 1048576,
+    ])
+}
+
+// Scalar Gear recurrence, checking only bytes in complete pairs.
+priv fn naive(data: [u8]) -> u64 {
+    let end = std.num.min(1024u64, data.len())
+    let hash: u64 = 0
+    let pos: u64 = 64
+    while pos < end - end % 2 {
+        hash = (hash << 1).wrapping_add(GEAR[data[pos].to_u64()])
+        let mask = if pos < 256 { MASKS[10] } else { MASKS[6] }
+        if (hash & mask) == 0 { return pos }
+        pos += 1
+    }
+    end
+}
+
+test "byte feeds agree with scalar scan including split pairs and odd tails" {
+    let .Some(c) = Chunker.new(64, 256, 1024) else { assert false; return }
+    let data = seeded(32769)
+    let start: u64 = 0
+    for i: u64 in 0..data.len() {
+        c.feed(data.view_of()[i..i+1]) { chunk, bytes =>
+            let len = naive(data.view_of()[start..])
+            assert chunk == Chunk { start, len }
+            assert bytes.eq(data.view_of()[start..start+len])
+            start += len
+        }
+    }
+    c.finish { chunk, bytes =>
+        assert chunk.start == start && chunk.len == naive(data.view_of()[start..])
+        assert bytes.eq(data.view_of()[start..])
+        start += chunk.len
+    }
+    assert start == data.len()
+    for i: u64 in 0..1026 {
+        assert c.cut(data.view_of()[..i]) == naive(data.view_of()[..i])
+    }
+}
+
+test "size validation and empty, short and forced chunks" {
+    assert Chunker.new(62, 256, 1024) is .None
+    assert Chunker.new(65, 256, 1024) is .None
+    assert Chunker.new(64, 128, 1024) is .None
+    assert Chunker.new(64, 384, 1024) is .None
+    assert Chunker.new(512, 256, 1024) is .None
+    assert Chunker.new(64, 2048, 1024) is .None
+    assert Chunker.new(64, 256, 1025) is .None
+    assert Chunker.new(64, 256, 16_777_218) is .None
+    let .Some(c) = Chunker.new(4096, 16384, 65536) else { assert false; return }
+    assert c.cut("") == 0 && c.cut("short") == 5
+    c.feed("") { _, _ => assert false }
+    c.finish { _, _ => assert false }
+    let zeros: Vec<u8> = Vec.filled(131072, 0)
+    let count: u64 = 0
+    c.feed(zeros) { chunk, bytes =>
+        assert chunk.start == count * 65536 && chunk.len == 65536
+        assert bytes.len() == 65536
+        count += 1
+    }
+    assert count == 2
+    c.finish { _, _ => assert false }
+}
+
+test "visitor errors abort buffered and direct chunks and finish resets for reuse" {
+    let .Some(c) = Chunker.new(1024, 1024, 1024) else { assert false; return }
+    let data = seeded(2048)
+    let errors: u64 = 0
+    for split: u64 in 0..2 {
+        c.feed(data.view_of()[..1024]) { chunk, _ => assert chunk.start == 0 }
+        c.feed(data.view_of()[..split]) { _, _ => assert false }
+        c.feed(data.view_of()[split..]) { chunk, _ =>
+            assert chunk.start == 1024
+            fail std.NotFound {}
+        } catch { std.NotFound {} => { errors += 1 } }
+        c.finish { _, _ => assert false }
+    }
+    c.feed("tail") { _, _ => assert false }
+    c.finish { _, _ => fail std.NotFound {} } catch { std.NotFound {} => { errors += 1 } }
+    assert errors == 3
+    c.finish { _, _ => assert false }
+    let visits: u64 = 0
+    for _ in 0..2 {
+        c.feed("ok") { _, _ => assert false }
+        c.finish { chunk, bytes =>
+            assert chunk.start == 0 && bytes.eq("ok")
+            visits += 1
+        }
+    }
+    assert visits == 2
+}

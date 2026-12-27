@@ -1,0 +1,45 @@
+namespace bench
+
+priv fn chunk_rate(mut c: incantation.chunk.Chunker, data: [u8]) -> u64 {
+    let total: u64 = 0
+    let start = std.perf.now_ns()
+    for _ in 0..16 {
+        c.feed(data) { chunk, _ => total += chunk.len }
+        c.finish { chunk, _ => total += chunk.len }
+    }
+    let elapsed = std.perf.now_ns() - start
+    assert total == 16 * data.len()
+    total * 1000 / std.num.max(1u64, elapsed)
+}
+
+priv fn run_chunk() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(c) = incantation.chunk.Chunker.new(4096, 16384, 65536) else { assert false; return }
+    let size: u64 = 1_048_576
+    let data: Vec<u8> = Vec.with_capacity(size)
+    for i: u64 in 0..size { data.push((std.hash.mix64(i) & 255).to_u8()) }
+    let zeros: Vec<u8> = Vec.filled(size, 0)
+    let random_rate = chunk_rate(mut c, data)
+    let zero_rate = chunk_rate(mut c, zeros)
+
+    let edited = std.bytes.Bytes.with_capacity(size + 1)
+    edited.push_bytes(data.view_of()[..size/2])
+    edited.push_byte(42)
+    edited.push_bytes(data.view_of()[size/2..])
+    let original: Vec<incantation.chunk.Chunk> = []
+    c.feed(data) { chunk, _ => original.push(chunk) }
+    c.finish { chunk, _ => original.push(chunk) }
+    let reused: u64 = 0
+    let pos: u64 = 0
+    while pos < edited.len() {
+        let len = c.cut(edited.view_of()[pos..])
+        let bytes = edited.view_of()[pos..pos+len]
+        for old in original {
+            if old.len == len && bytes.eq(data.view_of()[old.start..old.start+len]) {
+                reused += 1
+                break
+            }
+        }
+        pos += len
+    }
+    report("chunk random_MB/s=$random_rate zero_MB/s=$zero_rate reused=$reused/${original.len()}")?
+}
