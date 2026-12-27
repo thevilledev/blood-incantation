@@ -1,0 +1,15 @@
+namespace bench
+
+priv fn run_biconnected() needs { std.sys.Stdio } fails { std.sys.IoError, graph.Error } {
+    let n: u64 = 100_000
+    let edges: Vec<(graph.NodeId, graph.NodeId, u64)> = Vec.with_capacity(400_000)
+    for i: u64 in 0..400_000 {
+        let bits = std.hash.mix64(i)
+        edges.push((id(bits % n), id((bits >> 32) % n), 1))
+    }
+    let g = graph.CsrUnGraph.from_weighted_edges(n, edges.view_of())?
+    let start = std.perf.now_ns()
+    let blocks = incantation.graph.biconnected(g)?
+    let elapsed = std.perf.now_ns() - start
+    report("biconnected n=$n edges=${edges.len()} ns=$elapsed bridges=${blocks.bridges.len()} cuts=${blocks.cut_vertices.len()} blocks=${blocks.components.len()}")?
+}
