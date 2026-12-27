@@ -1,0 +1,21 @@
+namespace bench
+
+priv fn run_language() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let phrase = "The quick brown fox jumps over the lazy dog and runs away from the hunters. "
+    let prose = phrase.repeat(30)
+    let lengths: Vec<u64> = [20, 200, 2000]
+    for length in lengths {
+        let input = prose[0..length]
+        let runs: u64 = 300
+        let hits: u64 = 0
+        let start = std.perf.now_ns()
+        for _ in 0..runs {
+            if incantation.language.detect(input) is .Some(guess) && guess.code == "eng" {
+                hits += 1
+            }
+        }
+        let elapsed = std.perf.now_ns() - start
+        let rate = runs * 1000000000 / std.num.max(elapsed, 1)
+        report("language chars=$length runs=$runs english=$hits detections_per_second=$rate")?
+    }
+}

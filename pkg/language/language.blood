@@ -1,0 +1,152 @@
+namespace incantation.language
+
+/// ISO 639-3 code and whatlang's heuristic confidence in [0, 1].
+pub struct Guess { pub code: str, pub confidence: f64 }
+
+priv struct Sample {
+    priv ranks: Map<u64, u64>
+    priv letters: Map<u64, u64>
+    priv count: u64
+}
+
+priv struct Leaders {
+    priv code: str = ""
+    priv first: f64 = 0.0
+    priv second: f64 = 0.0
+}
+
+// Three 21-bit scalars fit in one word and preserve lexicographic order.
+priv fn triple(a: u64, b: u64, c: u64) -> u64 {
+    (a << 42) | (b << 21) | c
+}
+
+priv fn stop(c: u64) -> bool {
+    c <= 64 || (c >= 91 && c <= 96) || (c >= 123 && c <= 126)
+}
+
+priv fn increment(mut counts: Map<u64, u64>, key: u64) {
+    let previous = counts.lookup(key) ?? 0
+    counts.insert(key, previous + 1)
+}
+
+priv fn sample_text(text: str) -> Sample {
+    let letters = Map.new<u64, u64>()
+    let counts = Map.new<u64, u64>()
+    let total: u64 = 0
+    let a: u64 = 32
+    let b: u64 = 32
+    // Full lowercase expands dotted I into two scalars.
+    for ch in text.replace("İ", "i̇").chars() {
+        let c = fold_width(std.text.lower_char(ch).to_u64())
+        if stop(c) {
+            c = 32
+        } else {
+            increment(mut letters, c)
+            total += 1
+        }
+        if b != 32 || (a != 32 && c != 32) {
+            increment(mut counts, triple(a, b, c))
+        }
+        a = b
+        b = c
+    }
+    if b != 32 { increment(mut counts, triple(a, b, 32)) }
+
+    let keys: Vec<u64> = []
+    for key in counts.keys_view() { keys.push(key) }
+    keys.sort_by { x, y =>
+        let left = counts.lookup(x) ?? 0
+        let right = counts.lookup(y) ?? 0
+        if left == right { y.cmp(x) } else { right.cmp(left) }
+    }
+    let ranks = Map.new<u64, u64>()
+    for i in 0..std.num.min(keys.len(), 600) {
+        ranks.insert(keys[i], i)
+    }
+    Sample { ranks, letters, count: total }
+}
+
+// whatlang 0.18.0 combined method. Each missing profile trigram costs
+// 300. Remove padding for samples shorter than 300 distinct trigrams.
+priv fn similarity(ranks: Map<u64, u64>, profile: str) -> f64 {
+    let distance: u64 = 0
+    let index: u64 = 0
+    let key: u64 = 0
+    for ch in profile.chars() {
+        key = (key << 21) | ch.to_u64()
+        index += 1
+        if index % 3 == 0 {
+            let rank = index / 3 - 1
+            if ranks.lookup(key) is .Some(pos) {
+                distance += std.num.max(pos, rank) - std.num.min(pos, rank)
+            } else {
+                distance += 300
+            }
+            key = 0
+        }
+    }
+    let maximum = ranks.len() * 300
+    if maximum < 90000 { distance -= 90000 - maximum }
+    (maximum - std.num.min(distance, 90000)).to_f64() / maximum.to_f64()
+}
+
+priv fn consider(mut best: Leaders, sample: Sample, code: str, alphabet: str, profile: str) {
+    // Arabic, Hebrew and Devanagari use a uniform alphabet score.
+    let score = 1.0
+    let count: u64 = 1
+    if !alphabet.is_empty() {
+        count = sample.count
+        let hits: u64 = 0
+        for ch in alphabet.chars() {
+            hits += sample.letters.lookup(ch.to_u64()) ?? 0
+        }
+        score = (std.num.max(2 * hits, count) - count).to_f64() / count.to_f64()
+    }
+    let weight = std.num.max(1.0 / 3.0, 2.0 / 3.0 - count.to_f64() / 300.0)
+    let combined = score * weight + similarity(sample.ranks, profile) * (1.0 - weight)
+    if best.code.is_empty() || combined > best.first {
+        best.second = best.first
+        best.first = combined
+        best.code = code.clone()
+    } else if combined > best.second {
+        best.second = combined
+    }
+}
+
+priv fn confidence(best: Leaders, count: u64) -> f64 {
+    if best.second == 0.0 { return best.first }
+    let rate = (best.first - best.second) / best.second
+    std.num.min(1.0, rate / (3.0 / count.to_f64() + 0.015))
+}
+
+/// Examine at most the first 8192 UTF-8 bytes, ending on a scalar boundary.
+/// Prefer at least 50 letters. Short snippets can produce unreliable guesses.
+/// Internal frequency maps are unseeded and not HashDoS-safe.
+pub fn detect(text: str) -> Option<Guess> {
+    let prefix = text[0..text.floor_char_boundary(std.num.min(text.len(), 8192))]
+    let votes = Vec.filled<u64>(UNKNOWN, 0)
+    let script: u64 = LATIN
+    for ch in prefix.chars() {
+        if std.text.is_alphabetic(ch) {
+            let id = script_of(fold_width(ch.to_u64()))
+            if id != UNKNOWN { votes[id] += 1 }
+        }
+    }
+    for id in 1..UNKNOWN {
+        if votes[id] > votes[script] { script = id }
+    }
+    if votes[script] == 0 { return .None }
+    if script == MANDARIN {
+        let kana = votes[HIRAGANA] + votes[KATAKANA]
+        let share = kana.to_f64() / (votes[MANDARIN] + kana).to_f64()
+        let code = if share > 0.05 { "jpn" } else { "cmn" }
+        let certainty = if share > 0.02 && share <= 0.2 { 0.5 } else { 1.0 }
+        return .Some(Guess { code, confidence: certainty })
+    }
+    let code = single_language(script)
+    if !code.is_empty() { return .Some(Guess { code, confidence: 1.0 }) }
+    let sample = sample_text(prefix)
+    let best = evaluate(script, sample)
+    let certainty = confidence(best, sample.ranks.len())
+    .Some(Guess { code: best.code, confidence: certainty })
+}
