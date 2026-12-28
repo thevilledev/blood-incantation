@@ -425,10 +425,22 @@ priv fn parse_jpeg(data: [u8], limits: Limits, header_only: bool, recover: bool)
     if !has_sof { fail .Malformed }
     if !header_only {
         if scans.is_empty() { fail .Malformed }
+        let any_dc = false
         for i: u64 in 0..comp_count.to_u64() {
-            if !comp_quant_set[i] || !comp_has_dc[i] {
+            if comp_has_dc[i] { any_dc = true }
+            if !recover && (!comp_quant_set[i] || !comp_has_dc[i]) {
                 fail .Malformed
             }
+            if recover && !comp_quant_set[i] {
+                let qid = comps[i].quant_id.to_u64()
+                if quant_defined[qid] {
+                    comp_quant[i] = quant_tables[qid]
+                    comp_quant_set[i] = true
+                }
+            }
+        }
+        if recover && !any_dc {
+            fail .Malformed
         }
         // Reject obviously truncated scans before callers allocate full image or coefficient buffers.
         // In recovery mode, allow truncated scans as long as at least one scan has entropy data.
