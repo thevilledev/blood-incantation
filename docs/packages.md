@@ -1,0 +1,77 @@
+# Package catalog
+
+All 44 libraries under `pkg/` are standalone pure Blood 0.0.25 packages with `caps: []`.
+
+## Search & indexing
+
+| Package | Use it for |
+| --- | --- |
+| [aho_corasick](../pkg/aho_corasick) | Find every matching pattern ID across byte chunks |
+| [bm25](bm25.md) | Rank tokenized documents with compact BM25 postings and combine rankings with reciprocal rank fusion |
+| [faiss](faiss.md) | Search dense vectors with exact L2 or inner product, IVF-Flat or compressed residual IVF-PQ |
+| [hnsw](../pkg/hnsw) | Exact and approximate nearest neighbours for dense vectors |
+| [interval](../pkg/interval) | Insert, delete and query half-open intervals |
+| [iradix](iradix.md) | Branch immutable radix snapshots and scan byte prefixes in order |
+| [minhash](../pkg/minhash) | Estimate Jaccard similarity and retrieve near-duplicate candidates |
+| [suffixarray](../pkg/suffixarray) | Search a fixed byte corpus and compare suffix prefixes |
+
+## Text, Unicode & NLP
+
+| Package | Use it for |
+| --- | --- |
+| [bpe](../pkg/bpe) | Encode, count and decode ordinary text with caller-supplied byte-pair vocabularies and Cl100k or O200k splitting |
+| [distance](../pkg/distance) | Unicode Levenshtein with a cutoff, Jaro–Winkler, indel distance and ranked fuzzy ratios preserving case and punctuation |
+| [hyphen](hyphen.md) | Find discretionary breaks inside words with Liang patterns and explicit exceptions |
+| [language](../pkg/language) | Detect 70 languages with ISO 639-3 codes and whatlang 0.18.0 confidence. Use at least 50 letters when possible. Only the first 8 KiB count. |
+| [lexicon](../pkg/lexicon) | Split unspaced text with caller-supplied word frequencies and use the spans for [BM25 search](../apps/bench/lexicon.blood) |
+| [linebreak](../pkg/linebreak) | Find Unicode 18 line breaks and wrap text greedily or by minimizing squared slack |
+| [natural](../pkg/natural) | Sort names by ASCII digit value and Unicode code point, breaking ties by fewer leading zeros |
+| [normalize](../pkg/normalize) | Normalize and check Unicode 18.0.0 text in NFC, NFD, NFKC and NFKD |
+| [phonetic](../pkg/phonetic) | Match English names with American Soundex, jellyfish 1.3.0 Metaphone (TH → 0) and full NYSIIS. Only A–Z survive uppercasing. Use [translit](../pkg/translit) first for accents. |
+| [segment](../pkg/segment) | Find Unicode 18 word and sentence boundaries and visit alphanumeric word spans |
+| [spell](../pkg/spell) | Suggest words by Unicode edit distance, frequency and spelling with a symmetric delete index |
+| [stem](../pkg/stem) | Stem lowercase English words with Snowball Porter2 3.2.1 |
+| [subword](../pkg/subword) | Encode preprocessed text with WordPiece or Unigram and decode Unigram IDs |
+| [textscore](../pkg/textscore) | Compare generated text with BLEU, chrF, ROUGE-N/L and word or character error rates. Use identical tokenization for comparable scores. |
+| [textsplit](../pkg/textsplit) | Split text into trimmed UTF-8 spans with a caller-supplied token budget and optional overlap |
+| [translit](../pkg/translit) | Convert Unicode to ASCII with AnyAscii 0.3.3 and build byte-limited slugs. Results can be empty or collide. Never use for security checks or unique keys. |
+
+## Graphs & geometry
+
+| Package | Use it for |
+| --- | --- |
+| [disjoint_set](../pkg/disjoint_set) | Union–find and Kruskal minimum spanning forests |
+| [geometry](../pkg/geometry) | Classify planar turns and ring containment, compute convex hulls and signed areas, and simplify polylines |
+| [graph](graph.md) | Uniform and personalized PageRank, betweenness, all-pairs distances, minimum spanning forests, max flow, minimum-cost flow, k shortest simple routes, Leiden communities, Lengauer–Tarjan dominator trees, core numbers, triangle counts, transitivity, bridges, cut vertices, biconnected blocks, transitive reduction and critical paths |
+| [kdtree](../pkg/kdtree) | Find exact nearest and radius neighbors and cluster points with DBSCAN |
+| [matching](../pkg/matching) | Find a maximum bipartite matching and minimum vertex cover or minimize rectangular assignment cost. Use large finite penalties for forbidden pairs. Check for selected penalties and loss of precision at extreme cost ranges. |
+| [rtree](../pkg/rtree) | Search static closed rectangles for intersections and nearest boxes with a packed Hilbert R-tree |
+
+## Math, signals & stats
+
+| Package | Use it for |
+| --- | --- |
+| [ddsketch](../pkg/ddsketch) | Merge weighted signed quantiles with relative error bounds and explicit low-magnitude collapse |
+| [fft](../pkg/fft) | Transform real or complex signals of any positive length with reusable double-precision plans and compute linear convolution |
+| [linalg](../pkg/linalg) | Solve dense systems with LU or Cholesky and fit least squares with pivoted QR. Jacobi symmetric eigenvalues, thin SVD and PCA for up to a few hundred columns |
+| [sample](../pkg/sample) | Draw weighted choices, uniform subsets, reservoirs and exponential, gamma, Poisson and binomial variates. Seeded streams differ from NumPy and are unsuitable for secrets. |
+| [stats](../pkg/stats) | Merge running summaries, evaluate distribution tails and normal quantiles, run Welch and KS tests and compute Pearson and Spearman correlations |
+
+## Compression, hashing & encoding
+
+| Package | Use it for |
+| --- | --- |
+| [chunk](../pkg/chunk) | Split byte streams into content-defined chunks for deduplication with FastCDC 2020 level 2 |
+| [consistent](consistent.md) | Assign keys to shards with jump, weighted rendezvous replicas or Maglev |
+| [deflate](../pkg/deflate) | Compress and decompress RFC 1951 raw DEFLATE and RFC 1950 zlib streams with SIMD match comparison, dynamic Huffman encoding and reusable scratch buffers |
+| [erasure](../pkg/erasure) | Encode and repair Reed–Solomon shards with SIMD (up to 256 shards). Store a checksum per shard to identify corruption. |
+| [hash](../pkg/hash) | Heap-free one-shot XXH3, streaming XXH3 and MurmurHash3. All variants are unsafe against chosen keys. |
+| [qr](../pkg/qr) | Encode Model 2 QR codes at all four correction levels. [Terminal example](qr.md) |
+
+## Analysis & codegen
+
+| Package | Use it for |
+| --- | --- |
+| [cochange](cochange.md) | Rank files that change together and export weighted pairs for clustering |
+| [heapsnapshot](heapsnapshot.md) | Read V8 heap snapshots, compute dominators and retained sizes, trace retaining paths and compare growth |
+| [ptx](ptx.md) | Generate packed f32 projection and single-token transformer PTX |
