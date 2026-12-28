@@ -125,6 +125,13 @@ pub struct Transform {
     priv dst_lut_idx: Option<u64>,
 }
 
+priv fn abs_white_scale(src_wp: Xyz, dst_wp: Xyz) -> Mat3 {
+    let sx = if src_wp.x > 1e-6 && dst_wp.x > 1e-6 { src_wp.x / dst_wp.x } else { 1.0 }
+    let sy = if src_wp.y > 1e-6 && dst_wp.y > 1e-6 { src_wp.y / dst_wp.y } else { 1.0 }
+    let sz = if src_wp.z > 1e-6 && dst_wp.z > 1e-6 { src_wp.z / dst_wp.z } else { 1.0 }
+    Mat3 { m: [sx, 0.0, 0.0, 0.0, sy, 0.0, 0.0, 0.0, sz] }
+}
+
 /// Compiles a color transform from `src` to `dst` using `intent`.
 pub fn Transform.new(src: Profile, dst: Profile, intent: Intent) -> Transform fails { Error } {
     let src_lut_idx = pick_lut(src.a2b, intent)
@@ -169,7 +176,11 @@ pub fn Transform.new(src: Profile, dst: Profile, intent: Intent) -> Transform fa
         && src_mat is .Some(sm)
         && dst_mat_inv is .Some(dmi)
     {
-        let comb = dmi.mul(sm)
+        let comb = if intent == .AbsoluteColorimetric {
+            dmi.mul(abs_white_scale(src.white_point, dst.white_point)).mul(sm)
+        } else {
+            dmi.mul(sm)
+        }
         let mf: [f32; 9] = [0.0; 9]
         for i in 0..9 { mf[i] = comb.m[i].to_f32() }
         let .Some(sr) = src.r_trc else { fail .Malformed }
@@ -328,7 +339,13 @@ pub fn Transform.convert_pixel(t: Transform, inp: [f64], mut out: [f64]) {
         return
     }
     let xyz = to_xyz_d50(t, inp)
-    from_xyz_d50(t, xyz.0, xyz.1, xyz.2, mut out)
+    if t.intent == .AbsoluteColorimetric {
+        let wp = abs_white_scale(t.src.white_point, t.dst.white_point)
+        let scaled = wp.mul_vec(xyz.0, xyz.1, xyz.2)
+        from_xyz_d50(t, scaled.0, scaled.1, scaled.2, mut out)
+    } else {
+        from_xyz_d50(t, xyz.0, xyz.1, xyz.2, mut out)
+    }
 }
 
 /// Applies an in-place transform to interleaved `f32` pixels scaled by `scale` (e.g. `1.0` or `65535.0`).
