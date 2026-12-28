@@ -243,3 +243,26 @@ test "dynamic block allows 31 or 32 distance codes with zero-length reserved slo
     let out = decompress(buf.view_of()[0..out_pos], Options.default())?
     assert out.len() == 0
 }
+
+test "failed decompression rolls back partial output" {
+    let opts = Options.default()
+    // 1. Zlib checksum mismatch must not leave decoded bytes in caller buffer.
+    let z = compress_zlib("secret payload")
+    let bad_z = z.clone()
+    let last = bad_z.len() - 1
+    bad_z[last] = bad_z[last] ^ 0xFF
+    let buf: Vec<u8> = [0xAA, 0xBB]
+    let r1 = try decompress_zlib_into(bad_z, opts, mut buf)
+    assert r1 == .Err(.ChecksumMismatch)
+    assert buf.len() == 2
+    assert buf[0] == 0xAA && buf[1] == 0xBB
+
+    // 2. Raw multi-block stream where block 1 succeeds (stored "hi") and block 2 is invalid (BTYPE=3).
+    // Block 1: BFINAL=0, BTYPE=0 -> 0x00, LEN=2 (0x02, 0x00), NLEN=0xFFFD (0xFD, 0xFF), 'h', 'i'
+    // Block 2: BFINAL=1, BTYPE=3 -> 0x07 (malformed)
+    let raw_bad: Vec<u8> = [0x00, 0x02, 0x00, 0xFD, 0xFF, 'h', 'i', 0x07]
+    let r2 = try decompress_into(raw_bad, opts, mut buf)
+    assert r2 == .Err(.Malformed)
+    assert buf.len() == 2
+    assert buf[0] == 0xAA && buf[1] == 0xBB
+}

@@ -593,16 +593,14 @@ priv fn decode_huffman_block(
     }
 }
 
-/// Decompress raw RFC 1951 DEFLATE bytes into `out` using reusable `scratch`.
-/// Returns bytes written and bytes consumed from `input`.
 @overflow(wrap)
-pub fn decompress_consumed_with_scratch_into(
+priv fn decompress_raw_inner(
     input: [u8],
     options: Options,
+    base_len: u64,
     mut scratch: InflateScratch,
     mut out: Vec<u8>,
 ) -> InflatedInto fails { Error } {
-    let base_len = out.len()
     if options.size_hint > 0 {
         let hint = std.num.min(options.size_hint, options.max_out)
         out.reserve_u8(hint)
@@ -661,6 +659,26 @@ pub fn decompress_consumed_with_scratch_into(
     InflatedInto {
         written: out.len() - base_len,
         consumed: br_consumed(br),
+    }
+}
+
+/// Decompress raw RFC 1951 DEFLATE bytes into `out` using reusable `scratch`.
+/// Returns bytes written and bytes consumed from `input`.
+/// On error, any bytes appended to `out` during this call are rolled back.
+@overflow(wrap)
+pub fn decompress_consumed_with_scratch_into(
+    input: [u8],
+    options: Options,
+    mut scratch: InflateScratch,
+    mut out: Vec<u8>,
+) -> InflatedInto fails { Error } {
+    let base_len = out.len()
+    match try decompress_raw_inner(input, options, base_len, mut scratch, mut out) {
+        .Ok(res) => res
+        .Err(e) => {
+            out.truncate(base_len)
+            fail e
+        }
     }
 }
 
@@ -731,11 +749,17 @@ pub fn decompress_zlib_with_scratch_into(
     let payload = input[2..input.len() - 4]
     let res = decompress_consumed_with_scratch_into(payload, options, mut scratch, mut out)?
     let trailer_at = 2 + res.consumed
-    if trailer_at + 4 > input.len() { fail .Truncated }
+    if trailer_at + 4 > input.len() {
+        out.truncate(base_len)
+        fail .Truncated
+    }
 
     let expected = std.bytes.load_u32_be(input, trailer_at)
     let actual = adler32(out.view_of()[base_len..])
-    if actual != expected { fail .ChecksumMismatch }
+    if actual != expected {
+        out.truncate(base_len)
+        fail .ChecksumMismatch
+    }
     res.written
 }
 
