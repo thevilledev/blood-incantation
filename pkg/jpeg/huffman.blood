@@ -1,0 +1,793 @@
+namespace incantation.jpeg
+
+priv const FAST_BITS: u32 = 10
+priv const FAST_SIZE: u64 = 1024
+priv const FAST_SHIFT: u64 = 54 // 64 - 10
+
+priv const DEFAULT_DC_LUMA_COUNTS: [u8; 16] = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]
+priv const DEFAULT_DC_CHROMA_COUNTS: [u8; 16] = [0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0]
+priv const DEFAULT_DC_SYMBOLS: [u8; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+
+priv const DEFAULT_AC_LUMA_COUNTS: [u8; 16] = [0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125]
+priv const DEFAULT_AC_CHROMA_COUNTS: [u8; 16] = [0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119]
+
+priv const DEFAULT_AC_LUMA_SYMBOLS: [u8; 162] = [
+    0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12,
+    0x21, 0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07,
+    0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xA1, 0x08,
+    0x23, 0x42, 0xB1, 0xC1, 0x15, 0x52, 0xD1, 0xF0,
+    0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0A, 0x16,
+    0x17, 0x18, 0x19, 0x1A, 0x25, 0x26, 0x27, 0x28,
+    0x29, 0x2A, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
+    0x3A, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
+    0x4A, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59,
+    0x5A, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
+    0x6A, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79,
+    0x7A, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89,
+    0x8A, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98,
+    0x99, 0x9A, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7,
+    0xA8, 0xA9, 0xAA, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6,
+    0xB7, 0xB8, 0xB9, 0xBA, 0xC2, 0xC3, 0xC4, 0xC5,
+    0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xD2, 0xD3, 0xD4,
+    0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xE1, 0xE2,
+    0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA,
+    0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8,
+    0xF9, 0xFA,
+]
+
+priv const DEFAULT_AC_CHROMA_SYMBOLS: [u8; 162] = [
+    0x00, 0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21,
+    0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71,
+    0x13, 0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91,
+    0xA1, 0xB1, 0xC1, 0x09, 0x23, 0x33, 0x52, 0xF0,
+    0x15, 0x62, 0x72, 0xD1, 0x0A, 0x16, 0x24, 0x34,
+    0xE1, 0x25, 0xF1, 0x17, 0x18, 0x19, 0x1A, 0x26,
+    0x27, 0x28, 0x29, 0x2A, 0x35, 0x36, 0x37, 0x38,
+    0x39, 0x3A, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48,
+    0x49, 0x4A, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58,
+    0x59, 0x5A, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68,
+    0x69, 0x6A, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78,
+    0x79, 0x7A, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87,
+    0x88, 0x89, 0x8A, 0x92, 0x93, 0x94, 0x95, 0x96,
+    0x97, 0x98, 0x99, 0x9A, 0xA2, 0xA3, 0xA4, 0xA5,
+    0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xB2, 0xB3, 0xB4,
+    0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xC2, 0xC3,
+    0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xD2,
+    0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA,
+    0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9,
+    0xEA, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8,
+    0xF9, 0xFA,
+]
+
+// Compact 4 KB unified Huffman LUT (fits 4 tables in 32 KB L1d cache):
+// Entry encoding in `fast[1024]`:
+//   - `0`: code length > 10 bits (fall back to `decode_sym_slow`)
+//   - `(entry & 0x80) == 0`: combined fast hit:
+//       - DC: `nbits = entry & 0x7F`, `dc_diff = entry >> 8`
+//       - AC: `nbits = entry & 0x7F`, `run = (entry >> 8) & 0xFF` (64 = EOB, 16 = ZRL), `val = entry >> 16`
+//   - `(entry & 0x80) != 0`: symbol-only hit (code len <= 10, but len + cat > 10):
+//       - `slen = entry & 0x7F`, `sym = (entry >> 8) & 0xFF`
+priv struct HuffTable {
+    fast: [i32; 1024],
+    maxcode_end: [u32; 17],
+    delta: [i32; 17],
+    symbols: [u8; 256],
+    valid: bool,
+}
+
+priv fn empty_huff_table() -> HuffTable {
+    HuffTable {
+        fast: [0; 1024],
+        maxcode_end: [0; 17],
+        delta: [0; 17],
+        symbols: [0; 256],
+        valid: false,
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn extend_sign(raw: i32, nbits: u32) -> i32 {
+    if nbits == 0 { return 0 }
+    let n = nbits.to_i32()
+    let thresh = 1i32 << (n - 1)
+    if raw < thresh {
+        raw + ((-1i32) << n) + 1
+    } else {
+        raw
+    }
+}
+
+priv fn build_huff_table(counts: [u8; 16], syms: [u8], is_ac: bool) -> HuffTable fails { Error } {
+    let fast: [i32; 1024] = [0; 1024]
+    let maxcode_end: [u32; 17] = [0; 17]
+    let delta: [i32; 17] = [0; 17]
+    let symbols: [u8; 256] = [0; 256]
+
+    let sym_idx: u64 = 0
+    let code: u32 = 0
+
+    for len_u64: u64 in 1..=16 {
+        let len = len_u64.to_u32()
+        let count = counts[len_u64 - 1].to_u32()
+        delta[len_u64] = sym_idx.to_i32() - code.to_i32()
+        for _ in 0..count {
+            if sym_idx >= syms.len() || sym_idx >= 256 { fail .Malformed }
+            if code >= (1u32 << len) { fail .Malformed }
+            let sym = syms[sym_idx]
+            symbols[sym_idx] = sym
+            sym_idx += 1
+
+            if len <= FAST_BITS {
+                let pad_bits = FAST_BITS - len
+                let base_idx = (code << pad_bits).to_u64()
+                let span = (1u32 << pad_bits).to_u64()
+                let sym_only = (sym.to_i32() << 8) | 0x80 | len.to_i32()
+                for j: u64 in 0..span {
+                    fast[base_idx + j] = sym_only
+                }
+
+                if !is_ac {
+                    let cat = sym.to_u32()
+                    if cat <= 11 && len + cat <= FAST_BITS {
+                        let total_bits = (len + cat).to_i32()
+                        if cat == 0 {
+                            for j: u64 in 0..span {
+                                fast[base_idx + j] = total_bits
+                            }
+                        } else {
+                            let rem_bits = FAST_BITS - len - cat
+                            let rem_span = (1u32 << rem_bits).to_u64()
+                            let cat_count = (1u32 << cat).to_u64()
+                            for extra: u64 in 0..cat_count {
+                                let sval = extend_sign(extra.to_i32(), cat)
+                                let entry = (sval << 8) | total_bits
+                                let sub_base = base_idx + (extra << rem_bits.to_u64())
+                                for j: u64 in 0..rem_span {
+                                    fast[sub_base + j] = entry
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if sym == 0x00 {
+                        let entry = (64i32 << 8) | len.to_i32()
+                        for j: u64 in 0..span {
+                            fast[base_idx + j] = entry
+                        }
+                    } else if sym == 0xF0 {
+                        let entry = (16i32 << 8) | len.to_i32()
+                        for j: u64 in 0..span {
+                            fast[base_idx + j] = entry
+                        }
+                    } else {
+                        let run = (sym >> 4).to_u32()
+                        let cat = (sym & 0x0F).to_u32()
+                        if cat > 0 && cat <= 10 && len + cat <= FAST_BITS {
+                            let total_bits = (len + cat).to_i32()
+                            let rem_bits = FAST_BITS - len - cat
+                            let rem_span = (1u32 << rem_bits).to_u64()
+                            let cat_count = (1u32 << cat).to_u64()
+                            for extra: u64 in 0..cat_count {
+                                let sval = extend_sign(extra.to_i32(), cat)
+                                let entry = (sval << 16) | (run.to_i32() << 8) | total_bits
+                                let sub_base = base_idx + (extra << rem_bits.to_u64())
+                                for j: u64 in 0..rem_span {
+                                    fast[sub_base + j] = entry
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            code += 1
+        }
+        maxcode_end[len_u64] = code << (16u32 - len)
+        code = code << 1
+    }
+
+    HuffTable {
+        fast: fast,
+        maxcode_end: maxcode_end,
+        delta: delta,
+        symbols: symbols,
+        valid: true,
+    }
+}
+
+priv fn build_scan_huff_tables(
+    dc_defs: [RawHuffDef; 4],
+    ac_defs: [RawHuffDef; 4],
+) -> ([HuffTable; 4], [HuffTable; 4]) fails { Error } {
+    let any_defined = dc_defs[0].defined || dc_defs[1].defined || dc_defs[2].defined || dc_defs[3].defined
+        || ac_defs[0].defined || ac_defs[1].defined || ac_defs[2].defined || ac_defs[3].defined
+
+    let dc: [HuffTable; 4] = [empty_huff_table(), empty_huff_table(), empty_huff_table(), empty_huff_table()]
+    let ac: [HuffTable; 4] = [empty_huff_table(), empty_huff_table(), empty_huff_table(), empty_huff_table()]
+
+    if !any_defined {
+        dc[0] = build_huff_table(DEFAULT_DC_LUMA_COUNTS, DEFAULT_DC_SYMBOLS, false)?
+        dc[1] = build_huff_table(DEFAULT_DC_CHROMA_COUNTS, DEFAULT_DC_SYMBOLS, false)?
+        ac[0] = build_huff_table(DEFAULT_AC_LUMA_COUNTS, DEFAULT_AC_LUMA_SYMBOLS, true)?
+        ac[1] = build_huff_table(DEFAULT_AC_CHROMA_COUNTS, DEFAULT_AC_CHROMA_SYMBOLS, true)?
+        return (dc, ac)
+    }
+
+    for i: u64 in 0..4 {
+        if dc_defs[i].defined {
+            dc[i] = build_huff_table(dc_defs[i].counts, dc_defs[i].symbols, false)?
+        }
+        if ac_defs[i].defined {
+            ac[i] = build_huff_table(ac_defs[i].counts, ac_defs[i].symbols, true)?
+        }
+    }
+    (dc, ac)
+}
+
+@derive(Copy)
+priv struct BitReader {
+    pos: u64,
+    end: u64,
+    buf: u64,
+    bits: u32,
+    pad_bits: u32,
+    hit_marker: bool,
+}
+
+priv fn bit_reader_new(start: u64, end: u64) -> BitReader {
+    BitReader {
+        pos: start,
+        end: end,
+        buf: 0,
+        bits: 0,
+        pad_bits: 0,
+        hit_marker: false,
+    }
+}
+
+@cold
+@overflow(wrap)
+priv fn refill_slow(data: [u8], mut br: BitReader) {
+    while br.bits <= 56 {
+        if br.hit_marker || br.pos >= br.end {
+            // Pad remaining bits with zero so buffered symbols finish cleanly,
+            // while tracking how many fabricated pad bits were appended.
+            br.pad_bits += 64u32 - br.bits
+            br.bits = 64
+            return
+        }
+        let b = data[br.pos]
+        br.pos += 1
+        if b == 0xFF {
+            // Skip fill 0xFF bytes.
+            while br.pos < br.end && data[br.pos] == 0xFF {
+                br.pos += 1
+            }
+            if br.pos >= br.end {
+                br.hit_marker = true
+                br.pad_bits += 64u32 - br.bits
+                br.bits = 64
+                return
+            }
+            let next = data[br.pos]
+            if next == 0x00 {
+                // Stuffed 0xFF byte.
+                br.pos += 1
+            } else {
+                // Hit a marker (RST or EOI or next scan); step back before marker.
+                br.hit_marker = true
+                br.pad_bits += 64u32 - br.bits
+                br.bits = 64
+                return
+            }
+        }
+        br.buf = br.buf | (b.to_u64() << (56u32 - br.bits).to_u64())
+        br.bits += 8
+    }
+}
+
+// Fast 4-byte SWAR refill: loads 32 bits big-endian with branchless 0xFF detection.
+// Guarantees br.bits >= 32 on return.
+@inline(always)
+@overflow(wrap)
+priv fn refill(data: [u8], mut br: BitReader) {
+    if br.bits <= 32 {
+        if !br.hit_marker && br.pos + 4 <= br.end {
+            let p = br.pos
+            let w32: u32 = (data[p].to_u32() << 24)
+                | (data[p + 1].to_u32() << 16)
+                | (data[p + 2].to_u32() << 8)
+                | data[p + 3].to_u32()
+            // SWAR check: does w32 contain any 0xFF byte?
+            // inv has 0x00 where w32 had 0xFF.
+            let inv = w32 ^ 0xFFFF_FFFFu32
+            if (((inv - 0x0101_0101u32) & w32) & 0x8080_8080u32) == 0 {
+                br.buf = br.buf | (w32.to_u64() << (32u32 - br.bits).to_u64())
+                br.pos = p + 4
+                br.bits += 32
+                return
+            }
+        }
+        refill_slow(data, mut br)
+    }
+}
+
+// Skip to the next restart marker after decoding a restart interval in serial mode.
+priv fn align_restart(data: [u8], mut br: BitReader) {
+    br.buf = 0
+    br.bits = 0
+    br.pad_bits = 0
+    if br.hit_marker {
+        // br.pos currently points at the marker byte (0xD0..0xD7).
+        if br.pos < br.end && data[br.pos] >= 0xD0 && data[br.pos] <= 0xD7 {
+            br.pos += 1
+        }
+        br.hit_marker = false
+        return
+    }
+    // Scan forward for 0xFF 0xD0..0xD7.
+    while br.pos + 1 < br.end {
+        if data[br.pos] == 0xFF {
+            let p = br.pos + 1
+            while p < br.end && data[p] == 0xFF {
+                p += 1
+            }
+            if p < br.end && data[p] >= 0xD0 && data[p] <= 0xD7 {
+                br.pos = p + 1
+                return
+            }
+            if p < br.end && data[p] == 0x00 {
+                br.pos = p + 1
+                continue
+            }
+            br.pos = p
+            return
+        }
+        br.pos += 1
+    }
+}
+
+@cold
+@overflow(wrap)
+priv fn decode_sym_slow(data: [u8], mut br: BitReader, tbl: view HuffTable) -> u8 fails { Error } {
+    if br.bits < 16 { refill(data, mut br) }
+    let peek16 = (br.buf >> 48).to_u32()
+    for len_u64: u64 in 11..=16 {
+        if peek16 < tbl.maxcode_end[len_u64] {
+            let len = len_u64.to_u32()
+            let code = (peek16 >> (16u32 - len)).to_i32()
+            let idx = (code + tbl.delta[len_u64]).to_u64()
+            br.buf = br.buf << len.to_u64()
+            br.bits -= len
+            if idx >= 256 { fail .Malformed }
+            return tbl.symbols[idx]
+        }
+    }
+    fail .Malformed
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn decode_sym(data: [u8], mut br: BitReader, tbl: view HuffTable) -> u8 fails { Error } {
+    if br.bits < 16 { refill(data, mut br) }
+    let peek = br.buf >> FAST_SHIFT
+    let entry = tbl.fast[peek]
+    let tag = entry & 0xFF
+    if (tag & 0x80) != 0 {
+        let len = (tag & 0x7F).to_u32()
+        br.buf = br.buf << len.to_u64()
+        br.bits -= len
+        return ((entry >> 8) & 0xFF).to_u8()
+    }
+    let peek16 = (br.buf >> 48).to_u32()
+    for len_u64: u64 in 1..=16 {
+        if peek16 < tbl.maxcode_end[len_u64] {
+            let len = len_u64.to_u32()
+            let code = (peek16 >> (16u32 - len)).to_i32()
+            let idx = (code + tbl.delta[len_u64]).to_u64()
+            br.buf = br.buf << len.to_u64()
+            br.bits -= len
+            if idx >= 256 { fail .Malformed }
+            return tbl.symbols[idx]
+        }
+    }
+    fail .Malformed
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn get_bits(data: [u8], mut br: BitReader, nbits: u32) -> i32 {
+    if nbits == 0 { return 0 }
+    if br.bits < nbits { refill(data, mut br) }
+    let val = (br.buf >> (64u32 - nbits).to_u64()).to_i32()
+    br.buf = br.buf << nbits.to_u64()
+    br.bits -= nbits
+    val
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn get_bit(data: [u8], mut br: BitReader) -> i32 {
+    if br.bits == 0 { refill(data, mut br) }
+    let b = (br.buf >> 63).to_i32()
+    br.buf = br.buf << 1
+    br.bits -= 1
+    b
+}
+
+// Decode one baseline 8x8 block directly into `dst[base..base+64]` (natural order, dequantized).
+// `q_zz` is the quantization table in zigzag order (`q_zz[k] = quant[k]`).
+// When `clear_first` is false, caller guarantees `dst[base..base+64]` is already zeroed.
+// Returns `k_max` (highest non-zero zigzag index in 0..63).
+@overflow(wrap)
+priv fn decode_baseline_block(
+    data: [u8],
+    mut br: BitReader,
+    dc_tbl: view HuffTable,
+    ac_tbl: view HuffTable,
+    q_zz: [u16],
+    mut dc_pred: i32,
+    mut dst: [i16],
+    base: u64,
+    clear_first: bool,
+) -> u8 fails { Error } {
+    if base + 64 > dst.len() || q_zz.len() < 64 { fail .Malformed }
+    if clear_first {
+        let zero16 = std.simd.i16x16.splat(0)
+        std.simd.i16x16.store_slice(zero16, mut dst, base)
+        std.simd.i16x16.store_slice(zero16, mut dst, base + 16)
+        std.simd.i16x16.store_slice(zero16, mut dst, base + 32)
+        std.simd.i16x16.store_slice(zero16, mut dst, base + 48)
+    }
+
+    // Keep bit buffer state in local registers for the entire block.
+    let buf = br.buf
+    let bits = br.bits
+    let pos = br.pos
+    let end = if br.end <= data.len() { br.end } else { data.len() }
+    let hit = br.hit_marker
+
+    // Decode DC with 11-bit combined fast-DC LUT, falling back to in-register fast_sym.
+    if bits < 25 {
+        if !hit && pos + 4 <= end {
+            let w32: u32 = (data[pos].to_u32() << 24)
+                | (data[pos + 1].to_u32() << 16)
+                | (data[pos + 2].to_u32() << 8)
+                | data[pos + 3].to_u32()
+            let inv = w32 ^ 0xFFFF_FFFFu32
+            if (((inv - 0x0101_0101u32) & w32) & 0x8080_8080u32) == 0 {
+                buf = buf | (w32.to_u64() << (32u32 - bits).to_u64())
+                pos += 4
+                bits += 32
+            } else {
+                br.buf = buf; br.bits = bits; br.pos = pos; br.hit_marker = hit
+                refill_slow(data, mut br)
+                buf = br.buf; bits = br.bits; pos = br.pos; hit = br.hit_marker
+            }
+        } else {
+            br.buf = buf; br.bits = bits; br.pos = pos; br.hit_marker = hit
+            refill_slow(data, mut br)
+            buf = br.buf; bits = br.bits; pos = br.pos; hit = br.hit_marker
+        }
+    }
+
+    let dc_peek = buf >> FAST_SHIFT
+    let dc_entry = dc_tbl.fast[dc_peek]
+    let dc_tag = dc_entry & 0xFF
+    let dc_diff: i32 = 0
+    if dc_tag != 0 && (dc_tag & 0x80) == 0 {
+        let nbits = dc_tag.to_u32()
+        buf = buf << nbits.to_u64()
+        bits -= nbits
+        dc_diff = dc_entry >> 8
+    } else {
+        let cat: u32 = 0
+        if dc_tag != 0 {
+            let slen = (dc_tag & 0x7F).to_u32()
+            buf = buf << slen.to_u64()
+            bits -= slen
+            cat = ((dc_entry >> 8) & 0xFF).to_u32()
+        } else {
+            br.buf = buf; br.bits = bits; br.pos = pos; br.hit_marker = hit
+            cat = decode_sym_slow(data, mut br, dc_tbl)?.to_u32()
+            buf = br.buf; bits = br.bits; pos = br.pos; hit = br.hit_marker
+        }
+        if cat > 11 { fail .Malformed }
+        if cat > 0 {
+            if bits < cat {
+                br.buf = buf; br.bits = bits; br.pos = pos; br.hit_marker = hit
+                refill(data, mut br)
+                buf = br.buf; bits = br.bits; pos = br.pos; hit = br.hit_marker
+            }
+            let raw = (buf >> (64u32 - cat).to_u64()).to_i32()
+            buf = buf << cat.to_u64()
+            bits -= cat
+            dc_diff = extend_sign(raw, cat)
+        }
+    }
+    dc_pred += dc_diff
+    dst[base] = (dc_pred * q_zz[0].to_i32()).to_i16()
+
+    // Decode AC with 10-bit unified LUT (single 4 KB L1-resident table).
+    let k: u32 = 1
+    let k_max: u32 = 0
+    while k < 64 {
+        if bits < 25 {
+            if !hit && pos + 4 <= end {
+                let w32: u32 = (data[pos].to_u32() << 24)
+                    | (data[pos + 1].to_u32() << 16)
+                    | (data[pos + 2].to_u32() << 8)
+                    | data[pos + 3].to_u32()
+                let inv = w32 ^ 0xFFFF_FFFFu32
+                if (((inv - 0x0101_0101u32) & w32) & 0x8080_8080u32) == 0 {
+                    buf = buf | (w32.to_u64() << (32u32 - bits).to_u64())
+                    pos += 4
+                    bits += 32
+                } else {
+                    br.buf = buf; br.bits = bits; br.pos = pos; br.hit_marker = hit
+                    refill_slow(data, mut br)
+                    buf = br.buf; bits = br.bits; pos = br.pos; hit = br.hit_marker
+                }
+            } else {
+                br.buf = buf; br.bits = bits; br.pos = pos; br.hit_marker = hit
+                refill_slow(data, mut br)
+                buf = br.buf; bits = br.bits; pos = br.pos; hit = br.hit_marker
+            }
+        }
+        let peek = buf >> FAST_SHIFT
+        let entry = ac_tbl.fast[peek]
+        let tag = entry & 0xFF
+        if tag != 0 && (tag & 0x80) == 0 {
+            let nbits = tag.to_u32()
+            buf = buf << nbits.to_u64()
+            bits -= nbits
+            let run = ((entry >> 8) & 0xFF).to_u32()
+            if run == 64 {
+                break
+            }
+            if run == 16 {
+                k += 16
+                continue
+            }
+            k += run
+            if k >= 64 { break }
+            let val = entry >> 16
+            let ku = k.to_u64()
+            dst[base + (UNZIGZAG[ku] & 63).to_u64()] = (val * q_zz[ku].to_i32()).to_i16()
+            k_max = k
+            k += 1
+        } else {
+            let sym: u8 = 0
+            if tag != 0 {
+                let slen = (tag & 0x7F).to_u32()
+                buf = buf << slen.to_u64()
+                bits -= slen
+                sym = ((entry >> 8) & 0xFF).to_u8()
+            } else {
+                br.buf = buf; br.bits = bits; br.pos = pos; br.hit_marker = hit
+                sym = decode_sym_slow(data, mut br, ac_tbl)?
+                buf = br.buf; bits = br.bits; pos = br.pos; hit = br.hit_marker
+            }
+            if sym == 0x00 {
+                break
+            }
+            if sym == 0xF0 {
+                k += 16
+                continue
+            }
+            let run = (sym >> 4).to_u32()
+            let cat = (sym & 0x0F).to_u32()
+            if cat == 0 || cat > 11 { fail .Malformed }
+            k += run
+            if k >= 64 {
+                break
+            }
+            if bits < cat {
+                br.buf = buf; br.bits = bits; br.pos = pos; br.hit_marker = hit
+                refill(data, mut br)
+                buf = br.buf; bits = br.bits; pos = br.pos; hit = br.hit_marker
+            }
+            let raw = (buf >> (64u32 - cat).to_u64()).to_i32()
+            buf = buf << cat.to_u64()
+            bits -= cat
+            let val = extend_sign(raw, cat)
+            let ku = k.to_u64()
+            dst[base + (UNZIGZAG[ku] & 63).to_u64()] = (val * q_zz[ku].to_i32()).to_i16()
+            k_max = k
+            k += 1
+        }
+    }
+    br.buf = buf
+    br.bits = bits
+    br.pos = pos
+    br.hit_marker = hit
+    if br.pad_bits > 0 && br.bits < br.pad_bits { fail .Malformed }
+    k_max.to_u8()
+}
+
+// Progressive DC first scan (ah == 0, ss == 0, se == 0).
+@overflow(wrap)
+priv fn decode_prog_dc_first(
+    data: [u8],
+    mut br: BitReader,
+    dc_tbl: view HuffTable,
+    al: u32,
+    mut dc_pred: i32,
+    mut dst: [i16],
+    base: u64,
+) fails { Error } {
+    if br.bits < 16 { refill(data, mut br) }
+    let dc_peek = br.buf >> FAST_SHIFT
+    let dc_entry = dc_tbl.fast[dc_peek]
+    let dc_tag = dc_entry & 0xFF
+    let dc_diff: i32 = 0
+    if dc_tag != 0 && (dc_tag & 0x80) == 0 {
+        let nbits = dc_tag.to_u32()
+        br.buf = br.buf << nbits.to_u64()
+        br.bits -= nbits
+        dc_diff = dc_entry >> 8
+    } else {
+        let cat = decode_sym(data, mut br, dc_tbl)?.to_u32()
+        if cat > 11 { fail .Malformed }
+        if cat > 0 {
+            let raw = get_bits(data, mut br, cat)
+            dc_diff = extend_sign(raw, cat)
+        }
+    }
+    dc_pred += dc_diff
+    dst[base] = (dc_pred << al.to_i32()).to_i16()
+    if br.pad_bits > 0 && br.bits < br.pad_bits { fail .Malformed }
+}
+
+// Progressive DC refinement scan (ah > 0, ss == 0, se == 0).
+@inline(always)
+@overflow(wrap)
+priv fn decode_prog_dc_refine(
+    data: [u8],
+    mut br: BitReader,
+    al: u32,
+    mut dst: [i16],
+    base: u64,
+) fails { Error } {
+    let b = get_bit(data, mut br)
+    if b != 0 {
+        dst[base] = (dst[base].to_i32() | (1i32 << al.to_i32())).to_i16()
+    }
+    if br.pad_bits > 0 && br.bits < br.pad_bits { fail .Malformed }
+}
+
+// Progressive AC first scan (ss > 0, ah == 0).
+@overflow(wrap)
+priv fn decode_prog_ac_first(
+    data: [u8],
+    mut br: BitReader,
+    ac_tbl: view HuffTable,
+    ss: u32,
+    se: u32,
+    al: u32,
+    mut eobrun: u32,
+    mut dst: [i16],
+    base: u64,
+) fails { Error } {
+    if eobrun > 0 {
+        eobrun -= 1
+        return
+    }
+    let k = ss
+    while k <= se {
+        let sym = decode_sym(data, mut br, ac_tbl)?
+        let run = (sym >> 4).to_u32()
+        let cat = (sym & 0x0F).to_u32()
+        if cat == 0 {
+            if run == 15 {
+                k += 16
+            } else {
+                eobrun = (1u32 << run) - 1
+                if run > 0 {
+                    eobrun += get_bits(data, mut br, run).to_u32()
+                }
+                break
+            }
+        } else {
+            if cat > 11 { fail .Malformed }
+            k += run
+            if k > se { break }
+            let raw = get_bits(data, mut br, cat)
+            let val = extend_sign(raw, cat) << al.to_i32()
+            dst[base + UNZIGZAG[k.to_u64()].to_u64()] = val.to_i16()
+            k += 1
+        }
+    }
+    if br.pad_bits > 0 && br.bits < br.pad_bits { fail .Malformed }
+}
+
+// Progressive AC refinement scan (ss > 0, ah > 0).
+@overflow(wrap)
+priv fn decode_prog_ac_refine(
+    data: [u8],
+    mut br: BitReader,
+    ac_tbl: view HuffTable,
+    ss: u32,
+    se: u32,
+    al: u32,
+    mut eobrun: u32,
+    mut dst: [i16],
+    base: u64,
+) fails { Error } {
+    let p1 = 1i32 << al.to_i32()
+    let m1 = -p1
+    let k = ss
+
+    if eobrun == 0 {
+        while k <= se {
+            let sym = decode_sym(data, mut br, ac_tbl)?
+            let run = (sym >> 4).to_u32()
+            let cat = (sym & 0x0F).to_u32()
+            let new_val: i32 = 0
+            if cat == 0 {
+                if run != 15 {
+                    eobrun = 1u32 << run
+                    if run > 0 {
+                        eobrun += get_bits(data, mut br, run).to_u32()
+                    }
+                    break
+                }
+            } else if cat == 1 {
+                new_val = if get_bit(data, mut br) != 0 { p1 } else { m1 }
+            } else {
+                fail .Malformed
+            }
+
+            // Skip `run` zero coefficients, refining any non-zero coefficients along the way.
+            let zeros_left = run
+            while k <= se {
+                let idx = base + UNZIGZAG[k.to_u64()].to_u64()
+                let cur = dst[idx].to_i32()
+                if cur != 0 {
+                    if get_bit(data, mut br) != 0 {
+                        if (cur & p1) == 0 {
+                            if cur > 0 {
+                                dst[idx] = (cur + p1).to_i16()
+                            } else {
+                                dst[idx] = (cur + m1).to_i16()
+                            }
+                        }
+                    }
+                } else {
+                    if zeros_left == 0 {
+                        break
+                    }
+                    zeros_left -= 1
+                }
+                k += 1
+            }
+
+            if new_val != 0 && k <= se {
+                let idx = base + UNZIGZAG[k.to_u64()].to_u64()
+                dst[idx] = new_val.to_i16()
+            }
+            k += 1
+        }
+    }
+
+    if eobrun > 0 {
+        while k <= se {
+            let idx = base + UNZIGZAG[k.to_u64()].to_u64()
+            let cur = dst[idx].to_i32()
+            if cur != 0 {
+                if get_bit(data, mut br) != 0 {
+                    if (cur & p1) == 0 {
+                        if cur > 0 {
+                            dst[idx] = (cur + p1).to_i16()
+                        } else {
+                            dst[idx] = (cur + m1).to_i16()
+                        }
+                    }
+                }
+            }
+            k += 1
+        }
+        eobrun -= 1
+    }
+    if br.pad_bits > 0 && br.bits < br.pad_bits { fail .Malformed }
+}

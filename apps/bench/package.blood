@@ -2,11 +2,13 @@ Package {
     name: "bench"
     src: "."
     entry: "bench.main"
-    caps: [.Stdio, .Env]
+    caps: [.Stdio, .Env, .Scheduler]
     deps: [
         Dep { name: "graph", source: .Blood, caps: [] },
+        Dep { name: "image", source: .Blood, caps: [] },
         Dep { name: "regex", source: .Blood, caps: [] },
         Dep { name: "sketch", source: .Blood, caps: [] },
+        Dep { name: "incantation.jpeg" },
         Dep { name: "incantation.graph" },
         Dep { name: "incantation.aho_corasick" },
         Dep { name: "incantation.bm25" },

@@ -1,0 +1,601 @@
+namespace incantation.jpeg
+
+@inline(always)
+@overflow(wrap)
+priv fn ycbcr_to_rgb_scalar(y: i32, cb: i32, cr: i32) -> (u8, u8, u8) {
+    let c = cb - 128
+    let d = cr - 128
+    let r = clamp_u8(y + ((91881 * d + 32768) >> 16))
+    let g = clamp_u8(y + ((-22554 * c - 46802 * d + 32768) >> 16))
+    let b = clamp_u8(y + ((116130 * c + 32768) >> 16))
+    (r, g, b)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn load_u8x8_to_i32x8(src: [u8], at: u64) -> simd<i32, 8> {
+    std.simd.i32x8.from_array([
+        src[at].to_i32(),
+        src[at + 1].to_i32(),
+        src[at + 2].to_i32(),
+        src[at + 3].to_i32(),
+        src[at + 4].to_i32(),
+        src[at + 5].to_i32(),
+        src[at + 6].to_i32(),
+        src[at + 7].to_i32(),
+    ])
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn ycbcr8_to_rgba_store(
+    y: simd<i32, 8>,
+    cb: simd<i32, 8>,
+    cr: simd<i32, 8>,
+    mut dst: [u8],
+    out_off: u64,
+) {
+    let c128 = std.simd.i32x8.splat(128)
+    let half = std.simd.i32x8.splat(32768)
+    let sh16 = std.simd.i32x8.splat(16)
+    let c = cb - c128
+    let d = cr - c128
+
+    let r = std.simd.i32x8.clamp(y + ((d * std.simd.i32x8.splat(91881) + half) >> sh16), 0, 255)
+    let g = std.simd.i32x8.clamp(
+        y + ((c * std.simd.i32x8.splat(-22554) + d * std.simd.i32x8.splat(-46802) + half) >> sh16),
+        0,
+        255,
+    )
+    let b = std.simd.i32x8.clamp(y + ((c * std.simd.i32x8.splat(116130) + half) >> sh16), 0, 255)
+
+    let alpha = std.simd.i32x8.splat(-16777216) // 0xFF00_0000
+    let packed = r | (g << std.simd.i32x8.splat(8)) | (b << std.simd.i32x8.splat(16)) | alpha
+    std.simd.i32x8.store(packed, mut dst, out_off)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn ycbcr8_to_rgb_store(
+    y: simd<i32, 8>,
+    cb: simd<i32, 8>,
+    cr: simd<i32, 8>,
+    mut dst: [u8],
+    out_off: u64,
+) {
+    let c128 = std.simd.i32x8.splat(128)
+    let half = std.simd.i32x8.splat(32768)
+    let sh16 = std.simd.i32x8.splat(16)
+    let c = cb - c128
+    let d = cr - c128
+
+    let r = std.simd.i32x8.to_array(std.simd.i32x8.clamp(y + ((d * std.simd.i32x8.splat(91881) + half) >> sh16), 0, 255))
+    let g = std.simd.i32x8.to_array(std.simd.i32x8.clamp(
+        y + ((c * std.simd.i32x8.splat(-22554) + d * std.simd.i32x8.splat(-46802) + half) >> sh16),
+        0,
+        255,
+    ))
+    let b = std.simd.i32x8.to_array(std.simd.i32x8.clamp(y + ((c * std.simd.i32x8.splat(116130) + half) >> sh16), 0, 255))
+
+    let o = out_off
+    for i: u64 in 0..8 {
+        dst[o] = r[i].to_u8()
+        dst[o + 1] = g[i].to_u8()
+        dst[o + 2] = b[i].to_u8()
+        o += 3
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn write_pixel_rgb(r: u8, g: u8, b: u8, fmt: PixelFormat, mut dst: [u8], off: u64) {
+    match fmt {
+        .Rgba8 => {
+            dst[off] = r
+            dst[off + 1] = g
+            dst[off + 2] = b
+            dst[off + 3] = 255
+        }
+        .Rgb8 => {
+            dst[off] = r
+            dst[off + 1] = g
+            dst[off + 2] = b
+        }
+        .Gray8 => {
+            // BT.601 luma approximation
+            dst[off] = ((77 * r.to_i32() + 150 * g.to_i32() + 29 * b.to_i32() + 128) >> 8).to_u8()
+        }
+    }
+}
+
+// Render one Grayscale row -> Gray8 / RGB8 / RGBA8 with SIMD fast path.
+@overflow(wrap)
+priv fn render_gray_row(
+    y_plane: [u8],
+    y_off: u64,
+    width: u64,
+    fmt: PixelFormat,
+    mut dst: [u8],
+    dst_off: u64,
+) {
+    match fmt {
+        .Gray8 => {
+            let x: u64 = 0
+            while x + 32 <= width {
+                let v = std.simd.u8x32.load(y_plane, y_off + x)
+                std.simd.u8x32.store(v, mut dst, dst_off + x)
+                x += 32
+            }
+            while x < width {
+                dst[dst_off + x] = y_plane[y_off + x]
+                x += 1
+            }
+        }
+        .Rgba8 => {
+            let x: u64 = 0
+            let alpha = std.simd.i32x8.splat(-16777216)
+            while x + 8 <= width {
+                let yv = load_u8x8_to_i32x8(y_plane, y_off + x)
+                let packed = yv | (yv << std.simd.i32x8.splat(8)) | (yv << std.simd.i32x8.splat(16)) | alpha
+                std.simd.i32x8.store(packed, mut dst, dst_off + x * 4)
+                x += 8
+            }
+            while x < width {
+                let g = y_plane[y_off + x]
+                let o = dst_off + x * 4
+                dst[o] = g
+                dst[o + 1] = g
+                dst[o + 2] = g
+                dst[o + 3] = 255
+                x += 1
+            }
+        }
+        .Rgb8 => {
+            let x: u64 = 0
+            let o = dst_off
+            while x < width {
+                let g = y_plane[y_off + x]
+                dst[o] = g
+                dst[o + 1] = g
+                dst[o + 2] = g
+                o += 3
+                x += 1
+            }
+        }
+    }
+}
+
+// Render one 4:4:4 YCbCr row -> RGBA8 / RGB8 / Gray8 with SIMD.
+@overflow(wrap)
+priv fn render_ycc_444_row(
+    y_plane: [u8],
+    y_off: u64,
+    cb_plane: [u8],
+    cb_off: u64,
+    cr_plane: [u8],
+    cr_off: u64,
+    width: u64,
+    fmt: PixelFormat,
+    mut dst: [u8],
+    dst_off: u64,
+) {
+    if fmt == .Gray8 {
+        render_gray_row(y_plane, y_off, width, .Gray8, mut dst, dst_off)
+        return
+    }
+    let x: u64 = 0
+    if fmt == .Rgba8 {
+        while x + 16 <= width {
+            let y16 = std.simd.i16x16.to_array(std.simd.i16x16.widen_u8(std.simd.u8x16.load(y_plane, y_off + x)))
+            let cb16 = std.simd.i16x16.to_array(std.simd.i16x16.widen_u8(std.simd.u8x16.load(cb_plane, cb_off + x)))
+            let cr16 = std.simd.i16x16.to_array(std.simd.i16x16.widen_u8(std.simd.u8x16.load(cr_plane, cr_off + x)))
+            let y_lo = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([y16[0], y16[1], y16[2], y16[3], y16[4], y16[5], y16[6], y16[7]]))
+            let cb_lo = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([cb16[0], cb16[1], cb16[2], cb16[3], cb16[4], cb16[5], cb16[6], cb16[7]]))
+            let cr_lo = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([cr16[0], cr16[1], cr16[2], cr16[3], cr16[4], cr16[5], cr16[6], cr16[7]]))
+            ycbcr8_to_rgba_store(y_lo, cb_lo, cr_lo, mut dst, dst_off + x * 4)
+            let y_hi = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([y16[8], y16[9], y16[10], y16[11], y16[12], y16[13], y16[14], y16[15]]))
+            let cb_hi = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([cb16[8], cb16[9], cb16[10], cb16[11], cb16[12], cb16[13], cb16[14], cb16[15]]))
+            let cr_hi = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([cr16[8], cr16[9], cr16[10], cr16[11], cr16[12], cr16[13], cr16[14], cr16[15]]))
+            ycbcr8_to_rgba_store(y_hi, cb_hi, cr_hi, mut dst, dst_off + (x + 8) * 4)
+            x += 16
+        }
+        while x < width {
+            let (r, g, b) = ycbcr_to_rgb_scalar(
+                y_plane[y_off + x].to_i32(),
+                cb_plane[cb_off + x].to_i32(),
+                cr_plane[cr_off + x].to_i32(),
+            )
+            let o = dst_off + x * 4
+            dst[o] = r
+            dst[o + 1] = g
+            dst[o + 2] = b
+            dst[o + 3] = 255
+            x += 1
+        }
+    } else {
+        while x + 8 <= width {
+            let yv = load_u8x8_to_i32x8(y_plane, y_off + x)
+            let cbv = load_u8x8_to_i32x8(cb_plane, cb_off + x)
+            let crv = load_u8x8_to_i32x8(cr_plane, cr_off + x)
+            ycbcr8_to_rgb_store(yv, cbv, crv, mut dst, dst_off + x * 3)
+            x += 8
+        }
+        while x < width {
+            let (r, g, b) = ycbcr_to_rgb_scalar(
+                y_plane[y_off + x].to_i32(),
+                cb_plane[cb_off + x].to_i32(),
+                cr_plane[cr_off + x].to_i32(),
+            )
+            let o = dst_off + x * 3
+            dst[o] = r
+            dst[o + 1] = g
+            dst[o + 2] = b
+            x += 1
+        }
+    }
+}
+
+// Render one 4:2:2 YCbCr row (H2V1) with fancy 3:1 or box horizontal upsampling.
+@overflow(wrap)
+priv fn render_ycc_422_row(
+    y_plane: [u8],
+    y_off: u64,
+    cb_plane: [u8],
+    cb_off: u64,
+    cr_plane: [u8],
+    cr_off: u64,
+    width: u64,
+    chroma_w: u64,
+    fancy: bool,
+    fmt: PixelFormat,
+    mut dst: [u8],
+    dst_off: u64,
+) {
+    if fmt == .Gray8 {
+        render_gray_row(y_plane, y_off, width, .Gray8, mut dst, dst_off)
+        return
+    }
+    let bpp = bytes_per_pixel(fmt)
+
+    if !fancy || chroma_w <= 1 {
+        let x: u64 = 0
+        while x + 8 <= width {
+            let cx = x >> 1
+            let yv = load_u8x8_to_i32x8(y_plane, y_off + x)
+            let c0 = cb_plane[cb_off + cx].to_i32()
+            let c1 = cb_plane[cb_off + cx + 1].to_i32()
+            let c2 = cb_plane[cb_off + cx + 2].to_i32()
+            let c3 = cb_plane[cb_off + cx + 3].to_i32()
+            let cbv = std.simd.i32x8.from_array([c0, c0, c1, c1, c2, c2, c3, c3])
+            let r0 = cr_plane[cr_off + cx].to_i32()
+            let r1 = cr_plane[cr_off + cx + 1].to_i32()
+            let r2 = cr_plane[cr_off + cx + 2].to_i32()
+            let r3 = cr_plane[cr_off + cx + 3].to_i32()
+            let crv = std.simd.i32x8.from_array([r0, r0, r1, r1, r2, r2, r3, r3])
+            if fmt == .Rgba8 {
+                ycbcr8_to_rgba_store(yv, cbv, crv, mut dst, dst_off + x * 4)
+            } else {
+                ycbcr8_to_rgb_store(yv, cbv, crv, mut dst, dst_off + x * 3)
+            }
+            x += 8
+        }
+        while x < width {
+            let cx = x >> 1
+            let (r, g, b) = ycbcr_to_rgb_scalar(
+                y_plane[y_off + x].to_i32(),
+                cb_plane[cb_off + cx].to_i32(),
+                cr_plane[cr_off + cx].to_i32(),
+            )
+            write_pixel_rgb(r, g, b, fmt, mut dst, dst_off + x * bpp)
+            x += 1
+        }
+        return
+    }
+
+    // Fancy 3:1 horizontal upsampling.
+    // First pixel (x = 0):
+    let (r0, g0, b0) = ycbcr_to_rgb_scalar(
+        y_plane[y_off].to_i32(),
+        cb_plane[cb_off].to_i32(),
+        cr_plane[cr_off].to_i32(),
+    )
+    write_pixel_rgb(r0, g0, b0, fmt, mut dst, dst_off)
+    if width == 1 { return }
+
+    // Pixel x = 1: (3*c[0] + c[1] + 2) >> 2
+    let (r1, g1, b1) = ycbcr_to_rgb_scalar(
+        y_plane[y_off + 1].to_i32(),
+        (3 * cb_plane[cb_off].to_i32() + cb_plane[cb_off + 1].to_i32() + 2) >> 2,
+        (3 * cr_plane[cr_off].to_i32() + cr_plane[cr_off + 1].to_i32() + 2) >> 2,
+    )
+    write_pixel_rgb(r1, g1, b1, fmt, mut dst, dst_off + bpp)
+
+    // SIMD interior: 8 luma pixels (4 chroma samples cx..cx+3, needing cx-1..cx+4) per step.
+    let x: u64 = 2
+    while x + 8 <= width && (x >> 1) + 4 < chroma_w {
+        let cx = x >> 1
+        let yv = load_u8x8_to_i32x8(y_plane, y_off + x)
+
+        let cm1 = cb_plane[cb_off + cx - 1].to_i32()
+        let c0 = cb_plane[cb_off + cx].to_i32()
+        let c1 = cb_plane[cb_off + cx + 1].to_i32()
+        let c2 = cb_plane[cb_off + cx + 2].to_i32()
+        let c3 = cb_plane[cb_off + cx + 3].to_i32()
+        let c4 = cb_plane[cb_off + cx + 4].to_i32()
+        let cbv = std.simd.i32x8.from_array([
+            (3 * c0 + cm1 + 2) >> 2,
+            (3 * c0 + c1 + 2) >> 2,
+            (3 * c1 + c0 + 2) >> 2,
+            (3 * c1 + c2 + 2) >> 2,
+            (3 * c2 + c1 + 2) >> 2,
+            (3 * c2 + c3 + 2) >> 2,
+            (3 * c3 + c2 + 2) >> 2,
+            (3 * c3 + c4 + 2) >> 2,
+        ])
+
+        let rm1 = cr_plane[cr_off + cx - 1].to_i32()
+        let q0 = cr_plane[cr_off + cx].to_i32()
+        let q1 = cr_plane[cr_off + cx + 1].to_i32()
+        let q2 = cr_plane[cr_off + cx + 2].to_i32()
+        let q3 = cr_plane[cr_off + cx + 3].to_i32()
+        let q4 = cr_plane[cr_off + cx + 4].to_i32()
+        let crv = std.simd.i32x8.from_array([
+            (3 * q0 + rm1 + 2) >> 2,
+            (3 * q0 + q1 + 2) >> 2,
+            (3 * q1 + q0 + 2) >> 2,
+            (3 * q1 + q2 + 2) >> 2,
+            (3 * q2 + q1 + 2) >> 2,
+            (3 * q2 + q3 + 2) >> 2,
+            (3 * q3 + q2 + 2) >> 2,
+            (3 * q3 + q4 + 2) >> 2,
+        ])
+
+        if fmt == .Rgba8 {
+            ycbcr8_to_rgba_store(yv, cbv, crv, mut dst, dst_off + x * 4)
+        } else {
+            ycbcr8_to_rgb_store(yv, cbv, crv, mut dst, dst_off + x * 3)
+        }
+        x += 8
+    }
+
+    // Scalar tail.
+    while x < width {
+        let cx = x >> 1
+        let other = if (x & 1) == 0 {
+            if cx > 0 { cx - 1 } else { 0 }
+        } else {
+            if cx + 1 < chroma_w { cx + 1 } else { chroma_w - 1 }
+        }
+        let cb = (3 * cb_plane[cb_off + cx].to_i32() + cb_plane[cb_off + other].to_i32() + 2) >> 2
+        let cr = (3 * cr_plane[cr_off + cx].to_i32() + cr_plane[cr_off + other].to_i32() + 2) >> 2
+        let (r, g, b) = ycbcr_to_rgb_scalar(y_plane[y_off + x].to_i32(), cb, cr)
+        write_pixel_rgb(r, g, b, fmt, mut dst, dst_off + x * bpp)
+        x += 1
+    }
+}
+
+// Render one 4:2:0 YCbCr row (H2V2) with fused SIMD 9:3:3:1 triangle (or box) upsampling.
+@overflow(wrap)
+priv fn render_ycc_420_row(
+    y_plane: [u8],
+    y_off: u64,
+    cb_plane: [u8],
+    cb_near: u64,
+    cb_far: u64,
+    cr_plane: [u8],
+    cr_near: u64,
+    cr_far: u64,
+    width: u64,
+    chroma_w: u64,
+    fancy: bool,
+    fmt: PixelFormat,
+    mut dst: [u8],
+    dst_off: u64,
+) {
+    if fmt == .Gray8 {
+        render_gray_row(y_plane, y_off, width, .Gray8, mut dst, dst_off)
+        return
+    }
+    if !fancy {
+        render_ycc_422_row(y_plane, y_off, cb_plane, cb_near, cr_plane, cr_near, width, chroma_w, false, fmt, mut dst, dst_off)
+        return
+    }
+
+    let bpp = bytes_per_pixel(fmt)
+    if chroma_w <= 1 {
+        let cb = (3 * cb_plane[cb_near].to_i32() + cb_plane[cb_far].to_i32() + 2) >> 2
+        let cr = (3 * cr_plane[cr_near].to_i32() + cr_plane[cr_far].to_i32() + 2) >> 2
+        for x: u64 in 0..width {
+            let (r, g, b) = ycbcr_to_rgb_scalar(y_plane[y_off + x].to_i32(), cb, cr)
+            write_pixel_rgb(r, g, b, fmt, mut dst, dst_off + x * bpp)
+        }
+        return
+    }
+
+    // Left edge pixels x = 0, 1.
+    let cb_v0 = 3 * cb_plane[cb_near].to_i32() + cb_plane[cb_far].to_i32()
+    let cb_v1 = 3 * cb_plane[cb_near + 1].to_i32() + cb_plane[cb_far + 1].to_i32()
+    let cr_v0 = 3 * cr_plane[cr_near].to_i32() + cr_plane[cr_far].to_i32()
+    let cr_v1 = 3 * cr_plane[cr_near + 1].to_i32() + cr_plane[cr_far + 1].to_i32()
+
+    let (r0, g0, b0) = ycbcr_to_rgb_scalar(y_plane[y_off].to_i32(), (cb_v0 + 2) >> 2, (cr_v0 + 2) >> 2)
+    write_pixel_rgb(r0, g0, b0, fmt, mut dst, dst_off)
+    if width == 1 { return }
+
+    let (r1, g1, b1) = ycbcr_to_rgb_scalar(
+        y_plane[y_off + 1].to_i32(),
+        (3 * cb_v0 + cb_v1 + 8) >> 4,
+        (3 * cr_v0 + cr_v1 + 8) >> 4,
+    )
+    write_pixel_rgb(r1, g1, b1, fmt, mut dst, dst_off + bpp)
+
+    // SIMD interior: 32 luma pixels (16 chroma samples cx..cx+15) per step in AVX2 i16x16!
+    let x: u64 = 2
+    let s3 = std.simd.i16x16.splat(3)
+    let s8 = std.simd.i16x16.splat(8)
+    let s4 = std.simd.i16x16.splat(4)
+    while x + 32 <= width && (x >> 1) + 17 <= chroma_w {
+        let cx = x >> 1
+
+        // 16 vertical blends (3*near + far) at cx, cx-1, cx+1 in AVX2 i16x16.
+        let cb_cur = std.simd.i16x16.widen_u8(std.simd.u8x16.load(cb_plane, cb_near + cx)) * s3
+            + std.simd.i16x16.widen_u8(std.simd.u8x16.load(cb_plane, cb_far + cx))
+        let cb_prv = std.simd.i16x16.widen_u8(std.simd.u8x16.load(cb_plane, cb_near + cx - 1)) * s3
+            + std.simd.i16x16.widen_u8(std.simd.u8x16.load(cb_plane, cb_far + cx - 1))
+        let cb_nxt = std.simd.i16x16.widen_u8(std.simd.u8x16.load(cb_plane, cb_near + cx + 1)) * s3
+            + std.simd.i16x16.widen_u8(std.simd.u8x16.load(cb_plane, cb_far + cx + 1))
+        let cb_ev = std.simd.i16x16.to_array((cb_cur * s3 + cb_prv + s8) >> s4)
+        let cb_od = std.simd.i16x16.to_array((cb_cur * s3 + cb_nxt + s8) >> s4)
+
+        let cr_cur = std.simd.i16x16.widen_u8(std.simd.u8x16.load(cr_plane, cr_near + cx)) * s3
+            + std.simd.i16x16.widen_u8(std.simd.u8x16.load(cr_plane, cr_far + cx))
+        let cr_prv = std.simd.i16x16.widen_u8(std.simd.u8x16.load(cr_plane, cr_near + cx - 1)) * s3
+            + std.simd.i16x16.widen_u8(std.simd.u8x16.load(cr_plane, cr_far + cx - 1))
+        let cr_nxt = std.simd.i16x16.widen_u8(std.simd.u8x16.load(cr_plane, cr_near + cx + 1)) * s3
+            + std.simd.i16x16.widen_u8(std.simd.u8x16.load(cr_plane, cr_far + cx + 1))
+        let cr_ev = std.simd.i16x16.to_array((cr_cur * s3 + cr_prv + s8) >> s4)
+        let cr_od = std.simd.i16x16.to_array((cr_cur * s3 + cr_nxt + s8) >> s4)
+
+        let y0_16 = std.simd.i16x16.to_array(std.simd.i16x16.widen_u8(std.simd.u8x16.load(y_plane, y_off + x)))
+        let y1_16 = std.simd.i16x16.to_array(std.simd.i16x16.widen_u8(std.simd.u8x16.load(y_plane, y_off + x + 16)))
+
+        let y_a = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([y0_16[0], y0_16[1], y0_16[2], y0_16[3], y0_16[4], y0_16[5], y0_16[6], y0_16[7]]))
+        let cb_a = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([cb_ev[0], cb_od[0], cb_ev[1], cb_od[1], cb_ev[2], cb_od[2], cb_ev[3], cb_od[3]]))
+        let cr_a = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([cr_ev[0], cr_od[0], cr_ev[1], cr_od[1], cr_ev[2], cr_od[2], cr_ev[3], cr_od[3]]))
+
+        let y_b = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([y0_16[8], y0_16[9], y0_16[10], y0_16[11], y0_16[12], y0_16[13], y0_16[14], y0_16[15]]))
+        let cb_b = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([cb_ev[4], cb_od[4], cb_ev[5], cb_od[5], cb_ev[6], cb_od[6], cb_ev[7], cb_od[7]]))
+        let cr_b = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([cr_ev[4], cr_od[4], cr_ev[5], cr_od[5], cr_ev[6], cr_od[6], cr_ev[7], cr_od[7]]))
+
+        let y_c = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([y1_16[0], y1_16[1], y1_16[2], y1_16[3], y1_16[4], y1_16[5], y1_16[6], y1_16[7]]))
+        let cb_c = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([cb_ev[8], cb_od[8], cb_ev[9], cb_od[9], cb_ev[10], cb_od[10], cb_ev[11], cb_od[11]]))
+        let cr_c = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([cr_ev[8], cr_od[8], cr_ev[9], cr_od[9], cr_ev[10], cr_od[10], cr_ev[11], cr_od[11]]))
+
+        let y_d = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([y1_16[8], y1_16[9], y1_16[10], y1_16[11], y1_16[12], y1_16[13], y1_16[14], y1_16[15]]))
+        let cb_d = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([cb_ev[12], cb_od[12], cb_ev[13], cb_od[13], cb_ev[14], cb_od[14], cb_ev[15], cb_od[15]]))
+        let cr_d = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([cr_ev[12], cr_od[12], cr_ev[13], cr_od[13], cr_ev[14], cr_od[14], cr_ev[15], cr_od[15]]))
+
+        if fmt == .Rgba8 {
+            ycbcr8_to_rgba_store(y_a, cb_a, cr_a, mut dst, dst_off + x * 4)
+            ycbcr8_to_rgba_store(y_b, cb_b, cr_b, mut dst, dst_off + (x + 8) * 4)
+            ycbcr8_to_rgba_store(y_c, cb_c, cr_c, mut dst, dst_off + (x + 16) * 4)
+            ycbcr8_to_rgba_store(y_d, cb_d, cr_d, mut dst, dst_off + (x + 24) * 4)
+        } else {
+            ycbcr8_to_rgb_store(y_a, cb_a, cr_a, mut dst, dst_off + x * 3)
+            ycbcr8_to_rgb_store(y_b, cb_b, cr_b, mut dst, dst_off + (x + 8) * 3)
+            ycbcr8_to_rgb_store(y_c, cb_c, cr_c, mut dst, dst_off + (x + 16) * 3)
+            ycbcr8_to_rgb_store(y_d, cb_d, cr_d, mut dst, dst_off + (x + 24) * 3)
+        }
+        x += 32
+    }
+
+    // Scalar tail.
+    while x < width {
+        let cx = x >> 1
+        let other = if (x & 1) == 0 {
+            if cx > 0 { cx - 1 } else { 0 }
+        } else {
+            if cx + 1 < chroma_w { cx + 1 } else { chroma_w - 1 }
+        }
+        let cb_a = 3 * cb_plane[cb_near + cx].to_i32() + cb_plane[cb_far + cx].to_i32()
+        let cb_b = 3 * cb_plane[cb_near + other].to_i32() + cb_plane[cb_far + other].to_i32()
+        let cr_a = 3 * cr_plane[cr_near + cx].to_i32() + cr_plane[cr_far + cx].to_i32()
+        let cr_b = 3 * cr_plane[cr_near + other].to_i32() + cr_plane[cr_far + other].to_i32()
+        let (r, g, b) = ycbcr_to_rgb_scalar(
+            y_plane[y_off + x].to_i32(),
+            (3 * cb_a + cb_b + 8) >> 4,
+            (3 * cr_a + cr_b + 8) >> 4,
+        )
+        write_pixel_rgb(r, g, b, fmt, mut dst, dst_off + x * bpp)
+        x += 1
+    }
+}
+
+// Generic row renderer for RGB, CMYK, YCCK, or non-standard subsampling factors.
+@overflow(wrap)
+priv fn render_generic_row(
+    planes: [Vec<u8>; 4],
+    strides: [u64; 4],
+    comp_h: [u32; 4],
+    comp_v: [u32; 4],
+    max_h: u32,
+    max_v: u32,
+    comp_count: u8,
+    cs: ColorSpace,
+    y: u64,
+    width: u64,
+    fmt: PixelFormat,
+    mut dst: [u8],
+    dst_off: u64,
+) {
+    let bpp = bytes_per_pixel(fmt)
+    let y0 = (y * comp_v[0].to_u64()) / max_v.to_u64()
+    let y1 = if comp_count >= 2 { (y * comp_v[1].to_u64()) / max_v.to_u64() } else { 0 }
+    let y2 = if comp_count >= 3 { (y * comp_v[2].to_u64()) / max_v.to_u64() } else { 0 }
+    let y3 = if comp_count >= 4 { (y * comp_v[3].to_u64()) / max_v.to_u64() } else { 0 }
+
+    let off0 = y0 * strides[0]
+    let off1 = y1 * strides[1]
+    let off2 = y2 * strides[2]
+    let off3 = y3 * strides[3]
+
+    for x: u64 in 0..width {
+        let x0 = (x * comp_h[0].to_u64()) / max_h.to_u64()
+        let c0 = planes[0][off0 + x0].to_i32()
+        if comp_count == 1 {
+            write_pixel_rgb(c0.to_u8(), c0.to_u8(), c0.to_u8(), fmt, mut dst, dst_off + x * bpp)
+            continue
+        }
+        let x1 = (x * comp_h[1].to_u64()) / max_h.to_u64()
+        let x2 = (x * comp_h[2].to_u64()) / max_h.to_u64()
+        let c1 = planes[1][off1 + x1].to_i32()
+        let c2 = planes[2][off2 + x2].to_i32()
+
+        if comp_count == 3 {
+            match cs {
+                .Rgb => write_pixel_rgb(c0.to_u8(), c1.to_u8(), c2.to_u8(), fmt, mut dst, dst_off + x * bpp)
+                _ => {
+                    let (r, g, b) = ycbcr_to_rgb_scalar(c0, c1, c2)
+                    write_pixel_rgb(r, g, b, fmt, mut dst, dst_off + x * bpp)
+                }
+            }
+        } else {
+            let x3 = (x * comp_h[3].to_u64()) / max_h.to_u64()
+            let k = planes[3][off3 + x3].to_i32()
+            match cs {
+                .Ycck => {
+                    let (r0, g0, b0) = ycbcr_to_rgb_scalar(c0, c1, c2)
+                    let r = ((255 - r0.to_i32()) * k + 127) / 255
+                    let g = ((255 - g0.to_i32()) * k + 127) / 255
+                    let b = ((255 - b0.to_i32()) * k + 127) / 255
+                    write_pixel_rgb(clamp_u8(r), clamp_u8(g), clamp_u8(b), fmt, mut dst, dst_off + x * bpp)
+                }
+                _ => {
+                    // Adobe inverted CMYK
+                    let r = (c0 * k + 127) / 255
+                    let g = (c1 * k + 127) / 255
+                    let b = (c2 * k + 127) / 255
+                    write_pixel_rgb(clamp_u8(r), clamp_u8(g), clamp_u8(b), fmt, mut dst, dst_off + x * bpp)
+                }
+            }
+        }
+    }
+}
+
+// Fast SIMD u8 -> f32 [0.0, 1.0] conversion.
+@overflow(wrap)
+priv fn u8_slice_to_f32(src: [u8], mut dst: [f32]) {
+    let n = src.len()
+    let inv255 = std.simd.f32x8.splat(1.0f32 / 255.0f32)
+    let i: u64 = 0
+    while i + 8 <= n {
+        let iv = load_u8x8_to_i32x8(src, i)
+        let fv = std.simd.i32x8.to_f32(iv) * inv255
+        std.simd.f32x8.store_slice(fv, mut dst, i)
+        i += 8
+    }
+    while i < n {
+        dst[i] = src[i].to_f32() * (1.0f32 / 255.0f32)
+        i += 1
+    }
+}

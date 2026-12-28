@@ -1,0 +1,531 @@
+namespace incantation.jpeg
+
+// Minimal JPEG bitstream builder for deterministic self-contained unit tests.
+priv struct TestBitWriter {
+    out: Vec<u8>,
+    buf: u64,
+    bits: u32,
+}
+
+priv fn tbw_new() -> TestBitWriter {
+    TestBitWriter { out: [], buf: 0, bits: 0 }
+}
+
+@overflow(wrap)
+priv fn tbw_put_bits(mut w: TestBitWriter, val: u32, nbits: u32) {
+    if nbits == 0 { return }
+    let mask = if nbits >= 32 { 0xFFFF_FFFFu32 } else { (1u32 << nbits) - 1 }
+    let v = (val & mask).to_u64()
+    w.buf = (w.buf << nbits.to_u64()) | v
+    w.bits += nbits
+    while w.bits >= 8 {
+        w.bits -= 8
+        let b = ((w.buf >> w.bits.to_u64()) & 0xFF).to_u8()
+        w.out.push(b)
+        if b == 0xFF {
+            w.out.push(0x00)
+        }
+    }
+}
+
+priv fn tbw_flush(mut w: TestBitWriter) {
+    if w.bits > 0 {
+        let pad = 8 - w.bits
+        tbw_put_bits(mut w, (1u32 << pad) - 1, pad)
+    }
+}
+
+priv fn push_u16_be(mut dst: Vec<u8>, v: u16) {
+    dst.push((v >> 8).to_u8())
+    dst.push((v & 0xFF).to_u8())
+}
+
+// Build a simple canonical Huffman encoder table (code, len) from (counts, syms).
+priv fn build_enc_table(counts: [u8; 16], syms: [u8]) -> ([u32; 256], [u32; 256]) {
+    let codes: [u32; 256] = [0; 256]
+    let lens: [u32; 256] = [0; 256]
+    let code: u32 = 0
+    let idx: u64 = 0
+    for l: u64 in 1..=16 {
+        let c = counts[l - 1].to_u64()
+        for _ in 0..c {
+            let s = syms[idx].to_u64()
+            codes[s] = code
+            lens[s] = l.to_u32()
+            code += 1
+            idx += 1
+        }
+        code = code << 1
+    }
+    (codes, lens)
+}
+
+priv fn vli_cat_and_bits(v: i32) -> (u32, u32) {
+    if v == 0 { return (0, 0) }
+    let mag = if v < 0 { -v } else { v }
+    let cat: u32 = 0
+    let t = mag
+    while t > 0 {
+        cat += 1
+        t = t >> 1
+    }
+    let bits = if v < 0 {
+        (v + ((1i32 << cat.to_i32()) - 1)).to_u32()
+    } else {
+        v.to_u32()
+    }
+    (cat, bits)
+}
+
+priv fn encode_block_dc_ac(
+    mut w: TestBitWriter,
+    dc_codes: [u32; 256],
+    dc_lens: [u32; 256],
+    ac_codes: [u32; 256],
+    ac_lens: [u32; 256],
+    dc_val: i32,
+    ac1_val: i32,
+    ac2_val: i32,
+    mut dc_pred: i32,
+) {
+    let diff = dc_val - dc_pred
+    dc_pred = dc_val
+    let (cat, bits) = vli_cat_and_bits(diff)
+    tbw_put_bits(mut w, dc_codes[cat.to_u64()], dc_lens[cat.to_u64()])
+    if cat > 0 { tbw_put_bits(mut w, bits, cat) }
+
+    if ac1_val != 0 {
+        let (c1, b1) = vli_cat_and_bits(ac1_val)
+        let s1 = c1.to_u64()
+        tbw_put_bits(mut w, ac_codes[s1], ac_lens[s1])
+        tbw_put_bits(mut w, b1, c1)
+        if ac2_val != 0 {
+            let (c2, b2) = vli_cat_and_bits(ac2_val)
+            let s2 = c2.to_u64()
+            tbw_put_bits(mut w, ac_codes[s2], ac_lens[s2])
+            tbw_put_bits(mut w, b2, c2)
+        }
+    } else if ac2_val != 0 {
+        let (c2, b2) = vli_cat_and_bits(ac2_val)
+        let s2 = (0x10 | c2).to_u64()
+        tbw_put_bits(mut w, ac_codes[s2], ac_lens[s2])
+        tbw_put_bits(mut w, b2, c2)
+    }
+    // EOB
+    tbw_put_bits(mut w, ac_codes[0], ac_lens[0])
+}
+
+priv fn push_dht_segment(mut out: Vec<u8>, tc_th: u8, counts: [u8; 16], syms: [u8]) {
+    out.push(0xFF)
+    out.push(0xC4)
+    push_u16_be(mut out, (2 + 1 + 16 + syms.len()).to_u16())
+    out.push(tc_th)
+    for i: u64 in 0..16 { out.push(counts[i]) }
+    for i: u64 in 0..syms.len() { out.push(syms[i]) }
+}
+
+// Generate a valid baseline JPEG for Gray, 4:4:4, 4:2:2, or 4:2:0 with optional restart_interval.
+priv fn make_test_baseline_jpeg(
+    width: u16,
+    height: u16,
+    sub: Subsampling,
+    restart_interval: u16,
+) -> Vec<u8> {
+    let out: Vec<u8> = [0xFF, 0xD8]
+
+    // DQT (table 0: all 8s for clean predictable dequantization)
+    out.push(0xFF)
+    out.push(0xDB)
+    push_u16_be(mut out, 67)
+    out.push(0x00)
+    for _ in 0..64 { out.push(8u8) }
+
+    // DHT (default luma DC & AC tables on slot 0)
+    push_dht_segment(mut out, 0x00, DEFAULT_DC_LUMA_COUNTS, DEFAULT_DC_SYMBOLS)
+    push_dht_segment(mut out, 0x10, DEFAULT_AC_LUMA_COUNTS, DEFAULT_AC_LUMA_SYMBOLS)
+
+    if restart_interval > 0 {
+        out.push(0xFF)
+        out.push(0xDD)
+        push_u16_be(mut out, 4)
+        push_u16_be(mut out, restart_interval)
+    }
+
+    let cc: u8 = if sub == .Gray { 1 } else { 3 }
+    let h0: u8 = match sub {
+        .S420 | .S422 => 2,
+        _ => 1,
+    }
+    let v0: u8 = match sub {
+        .S420 => 2,
+        _ => 1,
+    }
+
+    // SOF0
+    out.push(0xFF)
+    out.push(0xC0)
+    push_u16_be(mut out, (8 + 3 * cc.to_u16()))
+    out.push(8)
+    push_u16_be(mut out, height)
+    push_u16_be(mut out, width)
+    out.push(cc)
+    out.push(1)
+    out.push((h0 << 4) | v0)
+    out.push(0)
+    if cc == 3 {
+        out.push(2)
+        out.push(0x11)
+        out.push(0)
+        out.push(3)
+        out.push(0x11)
+        out.push(0)
+    }
+
+    // SOS
+    out.push(0xFF)
+    out.push(0xDA)
+    push_u16_be(mut out, (6 + 2 * cc.to_u16()))
+    out.push(cc)
+    for c: u8 in 1..=cc {
+        out.push(c)
+        out.push(0x00)
+    }
+    out.push(0)
+    out.push(63)
+    out.push(0)
+
+    let (dc_codes, dc_lens) = build_enc_table(DEFAULT_DC_LUMA_COUNTS, DEFAULT_DC_SYMBOLS)
+    let (ac_codes, ac_lens) = build_enc_table(DEFAULT_AC_LUMA_COUNTS, DEFAULT_AC_LUMA_SYMBOLS)
+
+    let mcu_w = (width.to_u64() + h0.to_u64() * 8 - 1) / (h0.to_u64() * 8)
+    let mcu_h = (height.to_u64() + v0.to_u64() * 8 - 1) / (v0.to_u64() * 8)
+    let bw = tbw_new()
+    let dc0: i32 = 0
+    let dc1: i32 = 0
+    let dc2: i32 = 0
+    let mcu_idx: u64 = 0
+    let rst_idx: u8 = 0
+    let ri = restart_interval.to_u64()
+
+    for my: u64 in 0..mcu_h {
+        for mx: u64 in 0..mcu_w {
+            if ri > 0 && mcu_idx > 0 && (mcu_idx % ri) == 0 {
+                tbw_flush(mut bw)
+                for b in bw.out { out.push(b) }
+                bw = tbw_new()
+                out.push(0xFF)
+                out.push(0xD0 + (rst_idx & 7))
+                rst_idx += 1
+                dc0 = 0
+                dc1 = 0
+                dc2 = 0
+            }
+
+            let y_dc = ((mx * 7 + my * 11) % 60).to_i32() - 30
+            let ac1 = ((mx + my) % 5).to_i32() - 2
+            let ac2 = ((mx * 3 + my) % 5).to_i32() - 2
+            let y_blocks = h0.to_u64() * v0.to_u64()
+            for yb: u64 in 0..y_blocks {
+                encode_block_dc_ac(mut bw, dc_codes, dc_lens, ac_codes, ac_lens, y_dc + yb.to_i32() * 3, ac1, ac2, mut dc0)
+            }
+            if cc == 3 {
+                let cb_dc = ((mx * 5) % 40).to_i32() - 20
+                let cr_dc = ((my * 5) % 40).to_i32() - 20
+                encode_block_dc_ac(mut bw, dc_codes, dc_lens, ac_codes, ac_lens, cb_dc, 1, 0, mut dc1)
+                encode_block_dc_ac(mut bw, dc_codes, dc_lens, ac_codes, ac_lens, cr_dc, 0, -1, mut dc2)
+            }
+            mcu_idx += 1
+        }
+    }
+    tbw_flush(mut bw)
+    for b in bw.out { out.push(b) }
+
+    // EOI
+    out.push(0xFF)
+    out.push(0xD9)
+    out
+}
+
+// Generate a multi-scan progressive 4:2:0 JPEG (DC first al=1, DC refine al=0, AC first ss=1..63 al=0).
+priv fn make_test_progressive_jpeg(width: u16, height: u16) -> Vec<u8> {
+    let out: Vec<u8> = [0xFF, 0xD8]
+
+    // DQT (table 0: all 8s)
+    out.push(0xFF)
+    out.push(0xDB)
+    push_u16_be(mut out, 67)
+    out.push(0x00)
+    for _ in 0..64 { out.push(8u8) }
+
+    push_dht_segment(mut out, 0x00, DEFAULT_DC_LUMA_COUNTS, DEFAULT_DC_SYMBOLS)
+    push_dht_segment(mut out, 0x10, DEFAULT_AC_LUMA_COUNTS, DEFAULT_AC_LUMA_SYMBOLS)
+
+    // SOF2 (Progressive 4:2:0)
+    out.push(0xFF)
+    out.push(0xC2)
+    push_u16_be(mut out, 17)
+    out.push(8)
+    push_u16_be(mut out, height)
+    push_u16_be(mut out, width)
+    out.push(3)
+    out.push(1)
+    out.push(0x22)
+    out.push(0)
+    out.push(2)
+    out.push(0x11)
+    out.push(0)
+    out.push(3)
+    out.push(0x11)
+    out.push(0)
+
+    let (dc_codes, dc_lens) = build_enc_table(DEFAULT_DC_LUMA_COUNTS, DEFAULT_DC_SYMBOLS)
+    let (ac_codes, ac_lens) = build_enc_table(DEFAULT_AC_LUMA_COUNTS, DEFAULT_AC_LUMA_SYMBOLS)
+
+    let mcu_w = (width.to_u64() + 15) / 16
+    let mcu_h = (height.to_u64() + 15) / 16
+
+    // Scan 1: Interleaved DC first (ss=0, se=0, ah=0, al=1)
+    out.push(0xFF)
+    out.push(0xDA)
+    push_u16_be(mut out, 12)
+    out.push(3)
+    out.push(1)
+    out.push(0x00)
+    out.push(2)
+    out.push(0x00)
+    out.push(3)
+    out.push(0x00)
+    out.push(0)
+    out.push(0)
+    out.push(0x01)
+
+    let bw1 = tbw_new()
+    let dc0: i32 = 0
+    let dc1: i32 = 0
+    let dc2: i32 = 0
+    for my: u64 in 0..mcu_h {
+        for mx: u64 in 0..mcu_w {
+            let yv = ((mx + my) % 10).to_i32() - 5
+            for _ in 0..4 {
+                let d = yv - dc0
+                dc0 = yv
+                let (cat, bits) = vli_cat_and_bits(d)
+                tbw_put_bits(mut bw1, dc_codes[cat.to_u64()], dc_lens[cat.to_u64()])
+                if cat > 0 { tbw_put_bits(mut bw1, bits, cat) }
+            }
+            let cbv = (mx % 6).to_i32() - 3
+            let d1 = cbv - dc1
+            dc1 = cbv
+            let (c1, b1) = vli_cat_and_bits(d1)
+            tbw_put_bits(mut bw1, dc_codes[c1.to_u64()], dc_lens[c1.to_u64()])
+            if c1 > 0 { tbw_put_bits(mut bw1, b1, c1) }
+
+            let crv = (my % 6).to_i32() - 3
+            let d2 = crv - dc2
+            dc2 = crv
+            let (c2, b2) = vli_cat_and_bits(d2)
+            tbw_put_bits(mut bw1, dc_codes[c2.to_u64()], dc_lens[c2.to_u64()])
+            if c2 > 0 { tbw_put_bits(mut bw1, b2, c2) }
+        }
+    }
+    tbw_flush(mut bw1)
+    for b in bw1.out { out.push(b) }
+
+    // Scan 2: Interleaved DC refine (ss=0, se=0, ah=1, al=0)
+    out.push(0xFF)
+    out.push(0xDA)
+    push_u16_be(mut out, 12)
+    out.push(3)
+    out.push(1)
+    out.push(0x00)
+    out.push(2)
+    out.push(0x00)
+    out.push(3)
+    out.push(0x00)
+    out.push(0)
+    out.push(0)
+    out.push(0x10)
+
+    let bw2 = tbw_new()
+    for i: u64 in 0..(mcu_w * mcu_h * 6) {
+        tbw_put_bits(mut bw2, (i & 1).to_u32(), 1)
+    }
+    tbw_flush(mut bw2)
+    for b in bw2.out { out.push(b) }
+
+    // Scan 3: Non-interleaved AC first for Y (ss=1, se=63, ah=0, al=0)
+    out.push(0xFF)
+    out.push(0xDA)
+    push_u16_be(mut out, 8)
+    out.push(1)
+    out.push(1)
+    out.push(0x00)
+    out.push(1)
+    out.push(63)
+    out.push(0)
+
+    let y_bx = (width.to_u64() + 7) / 8
+    let y_by = (height.to_u64() + 7) / 8
+    let bw3 = tbw_new()
+    for by: u64 in 0..y_by {
+        for bx: u64 in 0..y_bx {
+            if ((bx + by) & 1) == 0 {
+                // ac1 = 2, then EOB
+                let (c1, b1) = vli_cat_and_bits(2)
+                tbw_put_bits(mut bw3, ac_codes[c1.to_u64()], ac_lens[c1.to_u64()])
+                tbw_put_bits(mut bw3, b1, c1)
+            }
+            tbw_put_bits(mut bw3, ac_codes[0], ac_lens[0])
+        }
+    }
+    tbw_flush(mut bw3)
+    for b in bw3.out { out.push(b) }
+
+    out.push(0xFF)
+    out.push(0xD9)
+    out
+}
+
+test "inspect header parses metadata without decoding" {
+    let jpg = make_test_baseline_jpeg(64, 48, .S420, 4)
+    let hdr = inspect(jpg, Limits {})?
+    assert hdr.width == 64
+    assert hdr.height == 48
+    assert hdr.components == 3
+    assert hdr.precision == 8
+    assert !hdr.progressive
+    assert hdr.color_space == .YCbCr
+    assert hdr.subsampling == .S420
+    assert hdr.restart_interval == 4
+}
+
+test "baseline decode covers gray 444 422 420 and non-aligned dimensions" {
+    let subs: [Subsampling; 4] = [.Gray, .S444, .S422, .S420]
+    for i: u64 in 0..4 {
+        let sub = subs[i]
+        let jpg = make_test_baseline_jpeg(33, 25, sub, 0)
+        let rgba = decode_rgba(jpg)?
+        assert rgba.width == 33
+        assert rgba.height == 25
+        assert rgba.pixels.len() == 33 * 25 * 4
+        // Alpha channel is always 255.
+        for p: u64 in 0..(33 * 25) {
+            assert rgba.pixels[p * 4 + 3] == 255
+        }
+        let rgb = decode_rgb(jpg)?
+        assert rgb.pixels.len() == 33 * 25 * 3
+        // RGB channels match RGBA exactly.
+        for p: u64 in 0..(33 * 25) {
+            assert rgb.pixels[p * 3] == rgba.pixels[p * 4]
+            assert rgb.pixels[p * 3 + 1] == rgba.pixels[p * 4 + 1]
+            assert rgb.pixels[p * 3 + 2] == rgba.pixels[p * 4 + 2]
+        }
+    }
+}
+
+test "parallel decode matches serial bit-for-bit with and without restart markers" {
+    let subs: [Subsampling; 4] = [.Gray, .S444, .S422, .S420]
+    for i: u64 in 0..4 {
+        let sub = subs[i]
+        // Without restart markers (exercises two-stage parallel path)
+        let jpg_norst = make_test_baseline_jpeg(128, 96, sub, 0)
+        let s1 = decode_with(jpg_norst, Options { format: .Rgba8, fancy_upsampling: true })?
+        let p1 = provide { std.tasks.PoolTasks } {
+            decode_parallel_with(jpg_norst, Options { format: .Rgba8, fancy_upsampling: true })?
+        }
+        assert s1.width == p1.width && s1.height == p1.height
+        assert s1.pixels == p1.pixels
+
+        // With row-aligned restart markers (exercises full-parallel restart-span path)
+        let mcu_w: u16 = match sub {
+            .S420 | .S422 => 8,
+            _ => 16,
+        }
+        let jpg_rst = make_test_baseline_jpeg(128, 96, sub, mcu_w)
+        let s2 = decode_with(jpg_rst, Options { format: .Rgba8, fancy_upsampling: true })?
+        let p2 = provide { std.tasks.PoolTasks } {
+            decode_parallel_with(jpg_rst, Options { format: .Rgba8, fancy_upsampling: true })?
+        }
+        assert s2.pixels == p2.pixels
+
+        // Box upsampling with restart markers
+        let s3 = decode_with(jpg_rst, Options { format: .Rgb8, fancy_upsampling: false })?
+        let p3 = provide { std.tasks.PoolTasks } {
+            decode_parallel_with(jpg_rst, Options { format: .Rgb8, fancy_upsampling: false })?
+        }
+        assert s3.pixels == p3.pixels
+    }
+}
+
+test "progressive jpeg decodes identically in serial and parallel" {
+    let jpg = make_test_progressive_jpeg(97, 73)
+    let hdr = inspect(jpg, Limits {})?
+    assert hdr.progressive
+    assert hdr.width == 97 && hdr.height == 73
+
+    let ser = decode_with(jpg, Options { format: .Rgba8 })?
+    let par = provide { std.tasks.PoolTasks } {
+        decode_parallel_with(jpg, Options { format: .Rgba8 })?
+    }
+    assert ser.width == 97 && ser.height == 73
+    assert ser.pixels == par.pixels
+}
+
+test "scaled idct 1/8 through 8/8 produces expected dimensions" {
+    let jpg = make_test_baseline_jpeg(64, 48, .S420, 0)
+    for scale: u32 in 1..=8 {
+        let dec = decode_with(jpg, Options { scale: scale, format: .Rgba8 })?
+        let exp_w = (64 * scale + 7) / 8
+        let exp_h = (48 * scale + 7) / 8
+        assert dec.width == exp_w
+        assert dec.height == exp_h
+        assert dec.pixels.len() == exp_w.to_u64() * exp_h.to_u64() * 4
+    }
+}
+
+test "f32 decode helper matches u8 pixels normalized to 0..1" {
+    let jpg = make_test_baseline_jpeg(64, 48, .S420, 0)
+    let u8_dec = decode_with(jpg, Options { format: .Rgba8 })?
+    let f32_ser = decode_f32(jpg, Options { format: .Rgba8 })?
+    let f32_par = provide { std.tasks.PoolTasks } {
+        decode_parallel_f32(jpg, Options { format: .Rgba8 })?
+    }
+    assert f32_ser.channels == 4
+    assert f32_ser.pixels.len() == u8_dec.pixels.len()
+    assert f32_par.pixels.len() == u8_dec.pixels.len()
+    for i: u64 in 0..u8_dec.pixels.len() {
+        let expected = u8_dec.pixels[i].to_f32() / 255.0f32
+        let d1 = f32_ser.pixels[i] - expected
+        let d2 = f32_par.pixels[i] - expected
+        assert d1 >= -0.0001f32 && d1 <= 0.0001f32
+        assert d2 >= -0.0001f32 && d2 <= 0.0001f32
+    }
+}
+
+test "invalid inputs and limits fail cleanly" {
+    let empty: Vec<u8> = []
+    let r1 = try decode(empty)
+    assert r1 is .Err(.Malformed)
+
+    let bad_soi: Vec<u8> = [0x00, 0x01, 0x02, 0x03]
+    let r2 = try decode(bad_soi)
+    assert r2 is .Err(.Malformed)
+
+    let jpg = make_test_baseline_jpeg(64, 48, .S420, 0)
+    let r3 = try decode_with(jpg, Options { scale: 0 })
+    assert r3 is .Err(.InvalidScale)
+
+    let r4 = try decode_with(jpg, Options { scale: 9 })
+    assert r4 is .Err(.InvalidScale)
+
+    let r5 = try decode_with(jpg, Options { limits: Limits { max_width: 32 } })
+    assert r5 is .Err(.LimitExceeded)
+
+    let r6 = try decode_with(jpg, Options { limits: Limits { max_pixels: 1000 } })
+    assert r6 is .Err(.LimitExceeded)
+
+    // Truncated header
+    let trunc = jpg.slice(0, 20)
+    let r7 = try decode(trunc)
+    assert r7 is .Err(.Malformed)
+}
