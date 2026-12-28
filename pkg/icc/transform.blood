@@ -135,7 +135,21 @@ priv fn abs_white_scale(src_wp: Xyz, dst_wp: Xyz) -> Mat3 {
 /// Compiles a color transform from `src` to `dst` using `intent`.
 pub fn Transform.new(src: Profile, dst: Profile, intent: Intent) -> Transform fails { Error } {
     let src_lut_idx = pick_lut(src.a2b, intent)
+    if src_lut_idx is .Some(idx) {
+        if src.a2b[idx] is .Some(stage) {
+            if stage.in_ch != src.color_space.channels() || stage.out_ch != 3 {
+                fail .Malformed
+            }
+        }
+    }
     let dst_lut_idx = pick_lut(dst.b2a, intent)
+    if dst_lut_idx is .Some(idx) {
+        if dst.b2a[idx] is .Some(stage) {
+            if stage.in_ch != 3 || stage.out_ch != dst.color_space.channels() {
+                fail .Malformed
+            }
+        }
+    }
 
     let src_mat: Option<Mat3> = if has_matrix_trc(src) {
         let .Some(r) = src.r_xyz else { fail .Malformed }
