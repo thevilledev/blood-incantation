@@ -2209,3 +2209,215 @@ test "libjpeg-turbo exact parity: tiny 4:2:0 1x1 boundary (scales 1..8)" {
         assert_libjpeg_parity_all_scales(jpg, .S420, widths, heights, hashes)?
     }
 }
+
+priv fn make_test_cmyk_jpeg(
+    width: u16,
+    height: u16,
+    adobe_transform: u8,
+    dc_vals: [i32; 4],
+) -> Vec<u8> {
+    let out: Vec<u8> = [0xFF, 0xD8]
+
+    // APP14 Adobe marker
+    out.push(0xFF)
+    out.push(0xEE)
+    push_u16_be(mut out, 14)
+    out.push(65) // 'A'
+    out.push(100) // 'd'
+    out.push(111) // 'o'
+    out.push(98) // 'b'
+    out.push(101) // 'e'
+    push_u16_be(mut out, 100)
+    push_u16_be(mut out, 0)
+    push_u16_be(mut out, 0)
+    out.push(adobe_transform)
+
+    // DQT (table 0: all 1s so DC * 1 / 8 = exact delta from 128)
+    out.push(0xFF)
+    out.push(0xDB)
+    push_u16_be(mut out, 67)
+    out.push(0x00)
+    for _ in 0..64 { out.push(8u8) }
+
+    push_dht_segment(mut out, 0x00, DEFAULT_DC_LUMA_COUNTS, DEFAULT_DC_SYMBOLS)
+    push_dht_segment(mut out, 0x10, DEFAULT_AC_LUMA_COUNTS, DEFAULT_AC_LUMA_SYMBOLS)
+
+    // SOF0: 4 components, 1x1 sampling
+    out.push(0xFF)
+    out.push(0xC0)
+    push_u16_be(mut out, 20)
+    out.push(8)
+    push_u16_be(mut out, height)
+    push_u16_be(mut out, width)
+    out.push(4)
+    for c: u8 in 1..=4 {
+        out.push(c)
+        out.push(0x11)
+        out.push(0)
+    }
+
+    // SOS
+    out.push(0xFF)
+    out.push(0xDA)
+    push_u16_be(mut out, 14)
+    out.push(4)
+    for c: u8 in 1..=4 {
+        out.push(c)
+        out.push(0x00)
+    }
+    out.push(0)
+    out.push(63)
+    out.push(0)
+
+    let (dc_codes, dc_lens) = build_enc_table(DEFAULT_DC_LUMA_COUNTS, DEFAULT_DC_SYMBOLS)
+    let (ac_codes, ac_lens) = build_enc_table(DEFAULT_AC_LUMA_COUNTS, DEFAULT_AC_LUMA_SYMBOLS)
+    let mcu_w = (width.to_u64() + 7) / 8
+    let mcu_h = (height.to_u64() + 7) / 8
+    let bw = tbw_new()
+    let preds: [i32; 4] = [0; 4]
+    for _ in 0..mcu_h {
+        for _ in 0..mcu_w {
+            for c: u64 in 0..4 {
+                encode_block_dc_ac(mut bw, dc_codes, dc_lens, ac_codes, ac_lens, dc_vals[c], 0, 0, mut preds[c])
+            }
+        }
+    }
+    tbw_flush(mut bw)
+    for b in bw.out { out.push(b) }
+    out.push(0xFF)
+    out.push(0xD9)
+    out
+}
+
+test "Cmyk8 decodes Adobe CMYK and YCCK JPEGs into 4-channel ink values" {
+    // With quant=8, DC=d yields sample = clamp(128 + d).
+    // Adobe CMYK (transform=0): encoded samples are (255-C, 255-M, 255-Y, 255-K).
+    // dc_vals = [72, -28, 22, -78] -> raw (200, 100, 150, 50) -> CMYK (55, 155, 105, 205).
+    let cmyk_jpg = make_test_cmyk_jpeg(16, 16, 0, [72, -28, 22, -78])
+    let hdr = inspect(cmyk_jpg, Limits {})?
+    assert hdr.components == 4 && hdr.color_space == .Cmyk
+    let dec = decode_with(cmyk_jpg, Options { format: .Cmyk8 })?
+    assert dec.width == 16 && dec.height == 16 && dec.format == .Cmyk8
+    assert dec.pixels.len() == 16 * 16 * 4
+    assert dec.pixels[0] == 55 && dec.pixels[1] == 155 && dec.pixels[2] == 105 && dec.pixels[3] == 205
+
+    // Adobe YCCK (transform=2): Y=128+32=160, Cb=128, Cr=128, K_raw=128-64=64.
+    // ycbcr_to_rgb(160, 128, 128) = (160, 160, 160), K = 255 - 64 = 191.
+    let ycck_jpg = make_test_cmyk_jpeg(16, 16, 2, [32, 0, 0, -64])
+    let hdr2 = inspect(ycck_jpg, Limits {})?
+    assert hdr2.components == 4 && hdr2.color_space == .Ycck
+    let dec2 = decode_with(ycck_jpg, Options { format: .Cmyk8 })?
+    assert dec2.pixels.len() == 16 * 16 * 4
+    assert dec2.pixels[0] == 160 && dec2.pixels[1] == 160 && dec2.pixels[2] == 160 && dec2.pixels[3] == 191
+
+    provide { std.tasks.PoolTasks } {
+        let par = decode_parallel_with(ycck_jpg, Options { format: .Cmyk8 })?
+        assert par.pixels == dec2.pixels
+    }
+}
+
+test "Cmyk8 format also works cleanly on 1-component Gray and 3-component YCbCr JPEGs" {
+    let gray_jpg = make_test_baseline_jpeg(16, 16, .Gray, 0)
+    let g_rgb = decode_with(gray_jpg, Options { format: .Rgb8 })?
+    let g_cmyk = decode_with(gray_jpg, Options { format: .Cmyk8 })?
+    assert g_cmyk.pixels.len() == 16 * 16 * 4
+    assert g_cmyk.pixels[0] == 255 - g_rgb.pixels[0]
+    assert g_cmyk.pixels[3] == 0
+
+    let ycc_jpg = make_test_baseline_jpeg(16, 16, .S420, 0)
+    let y_rgb = decode_with(ycc_jpg, Options { format: .Rgb8 })?
+    let y_cmyk = decode_with(ycc_jpg, Options { format: .Cmyk8 })?
+    assert y_cmyk.pixels.len() == 16 * 16 * 4
+    assert y_cmyk.pixels[0] == 255 - y_rgb.pixels[0]
+    assert y_cmyk.pixels[1] == 255 - y_rgb.pixels[1]
+    assert y_cmyk.pixels[2] == 255 - y_rgb.pixels[2]
+    assert y_cmyk.pixels[3] == 0
+}
+
+test "decode_recovered salvages cut-off baseline and progressive JPEGs and refuses header-only or hostile inputs" {
+    let full = make_test_baseline_jpeg(64, 64, .S420, 0)
+    let ref_dec = decode_with(full, Options { format: .Rgb8 })?
+
+    // Cut mid-scan (strict fails Malformed; recovery keeps top rows and fills missing blocks mid-gray).
+    // Find SOS (0xFF 0xDA) so we cut inside entropy data, not inside the header.
+    let sos_pos: u64 = 0
+    for i in 0..(full.len() - 1) {
+        if full[i] == 0xFF && full[i + 1] == 0xDA { sos_pos = i; break }
+    }
+    let scan_start = sos_pos + 14
+    let cut_len = scan_start + (full.len() - 2 - scan_start) / 2
+    let cut = full[0..cut_len]
+    let strict_failed = try {
+        let _ = decode_with(cut, Options { format: .Rgb8 })?
+        false
+    } catch {
+        Error.Malformed => true
+        e => { fail e }
+    }
+    assert strict_failed
+
+    let rec = decode_recovered(cut, Options { format: .Rgb8 })?
+    assert rec.width == 64 && rec.height == 64
+    // Top-left pixel matches the original image; bottom-right missing block is mid-gray (128).
+    assert rec.pixels[0] == ref_dec.pixels[0]
+    assert rec.pixels[1] == ref_dec.pixels[1]
+    assert rec.pixels[2] == ref_dec.pixels[2]
+    let last_px = (63u64 * 64 + 63) * 3
+    assert rec.pixels[last_px] == 128 && rec.pixels[last_px + 1] == 128 && rec.pixels[last_px + 2] == 128
+
+    // Trailing truncated APP1 marker after a valid scan is dropped cleanly.
+    let with_cut_seg: Vec<u8> = []
+    for i in 0..(full.len() - 2) { with_cut_seg.push(full[i]) }
+    with_cut_seg.push(0xFF)
+    with_cut_seg.push(0xE1)
+    with_cut_seg.push(0x00)
+    with_cut_seg.push(0x40)
+    with_cut_seg.push(0x45)
+    let rec_seg = decode_recovered(with_cut_seg, Options { format: .Rgb8 })?
+    assert rec_seg.pixels == ref_dec.pixels
+
+    // Progressive JPEG cut before end of final scan recovers earlier scans.
+    let prog = make_test_progressive_jpeg(32, 32)
+    let prog_cut = prog[0..(prog.len() - 10)]
+    let rec_prog = decode_recovered(prog_cut, Options { format: .Rgb8 })?
+    assert rec_prog.width == 32 && rec_prog.height == 32
+
+    // Cut before any image data (SOF only, no SOS) must fail Malformed.
+    let no_scan = full[0..200]
+    let refused_no_scan = try {
+        let _ = decode_recovered(no_scan, Options { format: .Rgb8 })?
+        false
+    } catch {
+        Error.Malformed => true
+        e => { fail e }
+    }
+    assert refused_no_scan
+
+    // Hostile file with hundreds of trailing bogus markers must fail boundedly.
+    let hostile: Vec<u8> = [0xFF, 0xD8]
+    for _ in 0..200 {
+        hostile.push(0xFF)
+        hostile.push(0xE1)
+        hostile.push(0x00)
+        hostile.push(0x10)
+    }
+    let refused_hostile = try {
+        let _ = decode_recovered(hostile, Options { format: .Rgb8 })?
+        false
+    } catch {
+        Error.Malformed => true
+        e => { fail e }
+    }
+    assert refused_hostile
+
+    // LimitExceeded must propagate rather than being swallowed.
+    let tight = Limits { max_width: 16, max_height: 16, max_pixels: 256, max_scans: 64 }
+    let limit_hit = try {
+        let _ = decode_recovered(cut, Options { format: .Rgb8, limits: tight })?
+        false
+    } catch {
+        Error.LimitExceeded => true
+        e => { fail e }
+    }
+    assert limit_hit
+}

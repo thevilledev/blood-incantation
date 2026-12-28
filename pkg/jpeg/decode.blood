@@ -338,7 +338,10 @@ priv fn render_ycc_440_row_split(
     }
 }
 
-priv fn can_use_fast_baseline(parsed: view ParsedJpeg) -> bool {
+priv fn can_use_fast_baseline(parsed: view ParsedJpeg, fmt: PixelFormat) -> bool {
+    if fmt == .Cmyk8 {
+        return false
+    }
     if parsed.header.progressive || parsed.scans.len() != 1 {
         return false
     }
@@ -1232,6 +1235,7 @@ priv fn decode_baseline_parallel_twostage(
 priv fn decode_all_scans_coeffs(
     data: [u8],
     parsed: view ParsedJpeg,
+    recover: bool,
 ) -> ([Vec<i16>; 4], [u64; 4], [u64; 4]) fails { Error } {
     let hdr = parsed.header
     let cc = hdr.components.to_u64()
@@ -1252,134 +1256,238 @@ priv fn decode_all_scans_coeffs(
         comp_coeffs[c] = Vec.filled(bx * by * 64, 0i16)
     }
 
-    let unit_q: [u16; 64] = [1; 64]
-
+    let decoded_any = false
     for s_idx: u64 in 0..parsed.scans.len() {
-        let scan = parsed.scans[s_idx]
-        let (dc_tbls, ac_tbls) = build_scan_huff_tables(scan.dc_defs, scan.ac_defs)?
-        let br = bit_reader_new(scan.data_start, scan.data_end)
-        let dc_preds: [i32; 4] = [0; 4]
-        let eobrun: u32 = 0
-        let rst_interval = scan.restart_interval.to_u64()
-        let rst_rem = rst_interval
-
-        if scan.comp_count == 1 {
-            // Non-interleaved scan: iterates over actual component block dimensions.
-            let sc = scan.comps[0]
-            let ci = sc.comp_idx.to_u64()
-            let (scan_bx, scan_by) = comp_block_dims(hdr.width, hdr.height, parsed.comps[ci], parsed.max_h, parsed.max_v)
-            let stride_bx = comp_bx[ci]
-            let dci = sc.dc_table.to_u64()
-            let aci = sc.ac_table.to_u64()
-
-            if !hdr.progressive {
-                if !dc_tbls[dci].valid || !ac_tbls[aci].valid { fail .Malformed }
-            } else if scan.ss == 0 && scan.ah == 0 {
-                if !dc_tbls[dci].valid { fail .Malformed }
-            } else if scan.ss > 0 {
-                if !ac_tbls[aci].valid { fail .Malformed }
+        if recover {
+            // Stop a damaged scan at its first bad block and keep blocks decoded before it.
+            let _: bool = try {
+                decode_scan(data, parsed, s_idx, mcu_w, mcu_h, comp_bx, mut comp_coeffs, true, mut decoded_any)?
+                true
+            } catch {
+                Error.Malformed => false
+                e => { fail e }
             }
+        } else {
+            decode_scan(data, parsed, s_idx, mcu_w, mcu_h, comp_bx, mut comp_coeffs, false, mut decoded_any)?
+        }
+    }
+    if recover && !decoded_any { fail .Malformed }
 
-            for by: u64 in 0..scan_by {
-                for bx: u64 in 0..scan_bx {
-                    if rst_interval > 0 && rst_rem == 0 {
-                        align_restart(data, mut br)
-                        dc_preds[0] = 0
-                        eobrun = 0
-                        rst_rem = rst_interval
-                    }
-                    let base = (by * stride_bx + bx) * 64
-                    if !hdr.progressive {
+    (comp_coeffs, comp_bx, comp_by)
+}
+
+priv fn zero_block(mut coeffs: [i16], base: u64) {
+    for i: u64 in 0..64 {
+        coeffs[base + i] = 0
+    }
+}
+
+@overflow(wrap)
+priv fn decode_scan(
+    data: [u8],
+    parsed: view ParsedJpeg,
+    s_idx: u64,
+    mcu_w: u64,
+    mcu_h: u64,
+    comp_bx: [u64; 4],
+    mut comp_coeffs: [Vec<i16>; 4],
+    recover: bool,
+    mut decoded_any: bool,
+) fails { Error } {
+    let hdr = parsed.header
+    let unit_q: [u16; 64] = [1; 64]
+    let scan = parsed.scans[s_idx]
+    let (dc_tbls, ac_tbls) = build_scan_huff_tables(scan.dc_defs, scan.ac_defs)?
+    let br = bit_reader_new(scan.data_start, scan.data_end)
+    let dc_preds: [i32; 4] = [0; 4]
+    let eobrun: u32 = 0
+    let rst_interval = scan.restart_interval.to_u64()
+    let rst_rem = rst_interval
+
+    if scan.comp_count == 1 {
+        // Non-interleaved scan: iterates over actual component block dimensions.
+        let sc = scan.comps[0]
+        let ci = sc.comp_idx.to_u64()
+        let (scan_bx, scan_by) = comp_block_dims(hdr.width, hdr.height, parsed.comps[ci], parsed.max_h, parsed.max_v)
+        let stride_bx = comp_bx[ci]
+        let dci = sc.dc_table.to_u64()
+        let aci = sc.ac_table.to_u64()
+
+        if !hdr.progressive {
+            if !dc_tbls[dci].valid || !ac_tbls[aci].valid { fail .Malformed }
+        } else if scan.ss == 0 && scan.ah == 0 {
+            if !dc_tbls[dci].valid { fail .Malformed }
+        } else if scan.ss > 0 {
+            if !ac_tbls[aci].valid { fail .Malformed }
+        }
+
+        for by: u64 in 0..scan_by {
+            for bx: u64 in 0..scan_bx {
+                if rst_interval > 0 && rst_rem == 0 {
+                    align_restart(data, mut br)
+                    dc_preds[0] = 0
+                    eobrun = 0
+                    rst_rem = rst_interval
+                }
+                let base = (by * stride_bx + bx) * 64
+                if !hdr.progressive {
+                    if recover {
+                        let bad: bool = try {
+                            let _ = decode_baseline_block(
+                                data, mut br, dc_tbls[dci], ac_tbls[aci],
+                                unit_q, mut dc_preds[0], mut comp_coeffs[ci], base, false,
+                            )?
+                            false
+                        } catch {
+                            Error.Malformed => true
+                            e => { fail e }
+                        }
+                        if bad {
+                            zero_block(mut comp_coeffs[ci], base)
+                            return
+                        }
+                    } else {
                         let _ = decode_baseline_block(
                             data, mut br, dc_tbls[dci], ac_tbls[aci],
                             unit_q, mut dc_preds[0], mut comp_coeffs[ci], base, false,
                         )?
-                    } else if scan.ss == 0 {
-                        if scan.ah == 0 {
+                    }
+                } else if scan.ss == 0 {
+                    if scan.ah == 0 {
+                        if recover {
+                            let bad: bool = try {
+                                decode_prog_dc_first(
+                                    data, mut br, dc_tbls[dci], scan.al.to_u32(),
+                                    mut dc_preds[0], mut comp_coeffs[ci], base,
+                                )?
+                                false
+                            } catch {
+                                Error.Malformed => true
+                                e => { fail e }
+                            }
+                            if bad {
+                                comp_coeffs[ci][base] = 0
+                                return
+                            }
+                        } else {
                             decode_prog_dc_first(
                                 data, mut br, dc_tbls[dci], scan.al.to_u32(),
                                 mut dc_preds[0], mut comp_coeffs[ci], base,
                             )?
-                        } else {
-                            decode_prog_dc_refine(
-                                data, mut br, scan.al.to_u32(),
-                                mut comp_coeffs[ci], base,
-                            )?
                         }
-                    } else if scan.ah == 0 {
-                        decode_prog_ac_first(
-                            data, mut br, ac_tbls[aci],
-                            scan.ss.to_u32(), scan.se.to_u32(), scan.al.to_u32(),
-                            mut eobrun, mut comp_coeffs[ci], base,
-                        )?
                     } else {
-                        decode_prog_ac_refine(
-                            data, mut br, ac_tbls[aci],
-                            scan.ss.to_u32(), scan.se.to_u32(), scan.al.to_u32(),
-                            mut eobrun, mut comp_coeffs[ci], base,
+                        decode_prog_dc_refine(
+                            data, mut br, scan.al.to_u32(),
+                            mut comp_coeffs[ci], base,
                         )?
                     }
-                    if rst_interval > 0 { rst_rem -= 1 }
-                }
-            }
-        } else {
-            // Interleaved scan: iterates over MCUs.
-            for s: u64 in 0..scan.comp_count.to_u64() {
-                let dci = scan.comps[s].dc_table.to_u64()
-                let aci = scan.comps[s].ac_table.to_u64()
-                if !hdr.progressive {
-                    if !dc_tbls[dci].valid || !ac_tbls[aci].valid { fail .Malformed }
                 } else if scan.ah == 0 {
-                    if !dc_tbls[dci].valid { fail .Malformed }
+                    decode_prog_ac_first(
+                        data, mut br, ac_tbls[aci],
+                        scan.ss.to_u32(), scan.se.to_u32(), scan.al.to_u32(),
+                        mut eobrun, mut comp_coeffs[ci], base,
+                    )?
+                } else {
+                    decode_prog_ac_refine(
+                        data, mut br, ac_tbls[aci],
+                        scan.ss.to_u32(), scan.se.to_u32(), scan.al.to_u32(),
+                        mut eobrun, mut comp_coeffs[ci], base,
+                    )?
                 }
+                decoded_any = true
+                if rst_interval > 0 { rst_rem -= 1 }
             }
+        }
+    } else {
+        // Interleaved scan: iterates over MCUs.
+        for s: u64 in 0..scan.comp_count.to_u64() {
+            let dci = scan.comps[s].dc_table.to_u64()
+            let aci = scan.comps[s].ac_table.to_u64()
+            if !hdr.progressive {
+                if !dc_tbls[dci].valid || !ac_tbls[aci].valid { fail .Malformed }
+            } else if scan.ah == 0 {
+                if !dc_tbls[dci].valid { fail .Malformed }
+            }
+        }
 
-            for my: u64 in 0..mcu_h {
-                for mx: u64 in 0..mcu_w {
-                    if rst_interval > 0 && rst_rem == 0 {
-                        align_restart(data, mut br)
-                        dc_preds = [0; 4]
-                        rst_rem = rst_interval
-                    }
-                    for s: u64 in 0..scan.comp_count.to_u64() {
-                        let sc = scan.comps[s]
-                        let ci = sc.comp_idx.to_u64()
-                        let hs = parsed.comps[ci].h_samp.to_u64()
-                        let vs = parsed.comps[ci].v_samp.to_u64()
-                        let stride_bx = comp_bx[ci]
-                        let dci = sc.dc_table.to_u64()
-                        let aci = sc.ac_table.to_u64()
-                        for v: u64 in 0..vs {
-                            let by = my * vs + v
-                            for h: u64 in 0..hs {
-                                let bx = mx * hs + h
-                                let base = (by * stride_bx + bx) * 64
-                                if !hdr.progressive {
+        for my: u64 in 0..mcu_h {
+            for mx: u64 in 0..mcu_w {
+                if rst_interval > 0 && rst_rem == 0 {
+                    align_restart(data, mut br)
+                    dc_preds = [0; 4]
+                    rst_rem = rst_interval
+                }
+                for s: u64 in 0..scan.comp_count.to_u64() {
+                    let sc = scan.comps[s]
+                    let ci = sc.comp_idx.to_u64()
+                    let hs = parsed.comps[ci].h_samp.to_u64()
+                    let vs = parsed.comps[ci].v_samp.to_u64()
+                    let stride_bx = comp_bx[ci]
+                    let dci = sc.dc_table.to_u64()
+                    let aci = sc.ac_table.to_u64()
+                    for v: u64 in 0..vs {
+                        let by = my * vs + v
+                        for h: u64 in 0..hs {
+                            let bx = mx * hs + h
+                            let base = (by * stride_bx + bx) * 64
+                            if !hdr.progressive {
+                                if recover {
+                                    let bad: bool = try {
+                                        let _ = decode_baseline_block(
+                                            data, mut br, dc_tbls[dci], ac_tbls[aci],
+                                            unit_q, mut dc_preds[s], mut comp_coeffs[ci], base, false,
+                                        )?
+                                        false
+                                    } catch {
+                                        Error.Malformed => true
+                                        e => { fail e }
+                                    }
+                                    if bad {
+                                        zero_block(mut comp_coeffs[ci], base)
+                                        return
+                                    }
+                                } else {
                                     let _ = decode_baseline_block(
                                         data, mut br, dc_tbls[dci], ac_tbls[aci],
                                         unit_q, mut dc_preds[s], mut comp_coeffs[ci], base, false,
                                     )?
-                                } else if scan.ah == 0 {
+                                }
+                            } else if scan.ah == 0 {
+                                if recover {
+                                    let bad: bool = try {
+                                        decode_prog_dc_first(
+                                            data, mut br, dc_tbls[dci], scan.al.to_u32(),
+                                            mut dc_preds[s], mut comp_coeffs[ci], base,
+                                        )?
+                                        false
+                                    } catch {
+                                        Error.Malformed => true
+                                        e => { fail e }
+                                    }
+                                    if bad {
+                                        comp_coeffs[ci][base] = 0
+                                        return
+                                    }
+                                } else {
                                     decode_prog_dc_first(
                                         data, mut br, dc_tbls[dci], scan.al.to_u32(),
                                         mut dc_preds[s], mut comp_coeffs[ci], base,
                                     )?
-                                } else {
-                                    decode_prog_dc_refine(
-                                        data, mut br, scan.al.to_u32(),
-                                        mut comp_coeffs[ci], base,
-                                    )?
                                 }
+                            } else {
+                                decode_prog_dc_refine(
+                                    data, mut br, scan.al.to_u32(),
+                                    mut comp_coeffs[ci], base,
+                                )?
                             }
+                            decoded_any = true
                         }
                     }
-                    if rst_interval > 0 { rst_rem -= 1 }
                 }
+                if rst_interval > 0 { rst_rem -= 1 }
             }
         }
     }
-
-    (comp_coeffs, comp_bx, comp_by)
 }
 
 // Render general/progressive decoded coefficient planes to `mut out` (serial).
@@ -1422,8 +1530,8 @@ priv fn render_coeffs_serial(
         }
         planes[c] = move plane
         strides[c] = stride
-        ch[c] = parsed.comps[c].h_samp.to_u32()
-        cv[c] = parsed.comps[c].v_samp.to_u32()
+        ch[c] = if s420_full_chroma { 1 } else { parsed.comps[c].h_samp.to_u32() }
+        cv[c] = if s420_full_chroma { 1 } else { parsed.comps[c].v_samp.to_u32() }
     }
 
     let bpp = bytes_per_pixel(options.format)
@@ -1436,7 +1544,7 @@ priv fn render_coeffs_serial(
         for y: u64 in 0..out_h {
             render_gray_row(planes[0], y * strides[0], out_w, options.format, mut out, y * row_bytes)
         }
-    } else if hdr.color_space == .YCbCr && (sub == .S444 || s420_full_chroma) {
+    } else if options.format != .Cmyk8 && hdr.color_space == .YCbCr && (sub == .S444 || s420_full_chroma) {
         for y: u64 in 0..out_h {
             render_ycc_444_row(
                 planes[0], y * strides[0],
@@ -1445,7 +1553,7 @@ priv fn render_coeffs_serial(
                 out_w, options.format, mut out, y * row_bytes,
             )
         }
-    } else if hdr.color_space == .YCbCr && sub == .S422 {
+    } else if options.format != .Cmyk8 && hdr.color_space == .YCbCr && sub == .S422 {
         for y: u64 in 0..out_h {
             render_ycc_422_row(
                 planes[0], y * strides[0],
@@ -1454,7 +1562,7 @@ priv fn render_coeffs_serial(
                 out_w, chroma_w, eff_fancy, options.format, mut out, y * row_bytes,
             )
         }
-    } else if hdr.color_space == .YCbCr && sub == .S420 {
+    } else if options.format != .Cmyk8 && hdr.color_space == .YCbCr && sub == .S420 {
         for y: u64 in 0..out_h {
             let cy = y >> 1
             let far_cy = if (y & 1) == 0 {
@@ -1469,7 +1577,7 @@ priv fn render_coeffs_serial(
                 out_w, chroma_w, eff_fancy, options.format, mut out, y * row_bytes,
             )
         }
-    } else if hdr.color_space == .YCbCr && sub == .S440 {
+    } else if options.format != .Cmyk8 && hdr.color_space == .YCbCr && sub == .S440 {
         for y: u64 in 0..out_h {
             let cy = y >> 1
             let is_even = (y & 1) == 0
@@ -1487,10 +1595,12 @@ priv fn render_coeffs_serial(
             )
         }
     } else {
+        let eff_mh = if s420_full_chroma { 1u32 } else { parsed.max_h.to_u32() }
+        let eff_mv = if s420_full_chroma { 1u32 } else { parsed.max_v.to_u32() }
         for y: u64 in 0..out_h {
             render_generic_row(
                 planes, strides, ch, cv,
-                parsed.max_h.to_u32(), parsed.max_v.to_u32(),
+                eff_mh, eff_mv,
                 hdr.components, hdr.color_space,
                 y, out_w, options.format, mut out, y * row_bytes,
             )
@@ -1552,8 +1662,8 @@ priv fn render_coeffs_parallel(
 
         planes[c] = move plane
         strides[c] = stride
-        ch[c] = parsed.comps[c].h_samp.to_u32()
-        cv[c] = parsed.comps[c].v_samp.to_u32()
+        ch[c] = if s420_full_chroma { 1 } else { parsed.comps[c].h_samp.to_u32() }
+        cv[c] = if s420_full_chroma { 1 } else { parsed.comps[c].v_samp.to_u32() }
     }
 
     let bpp = bytes_per_pixel(options.format)
@@ -1568,7 +1678,7 @@ priv fn render_coeffs_parallel(
     let s1 = strides[1]
     let s2 = strides[2]
 
-    if hdr.color_space == .Gray || (hdr.color_space == .YCbCr && (sub == .S444 || sub == .S422 || sub == .S420 || sub == .S440)) {
+    if hdr.color_space == .Gray || (fmt != .Cmyk8 && hdr.color_space == .YCbCr && (sub == .S444 || sub == .S422 || sub == .S420 || sub == .S440)) {
         let cs = hdr.color_space
         let p0 = planes[0].view_of()
         let p1 = planes[1].view_of()
@@ -1624,10 +1734,12 @@ priv fn render_coeffs_parallel(
         })
         return
     }
+    let eff_mh = if s420_full_chroma { 1u32 } else { parsed.max_h.to_u32() }
+    let eff_mv = if s420_full_chroma { 1u32 } else { parsed.max_v.to_u32() }
     for y: u64 in 0..out_h {
         render_generic_row(
             planes, strides, ch, cv,
-            parsed.max_h.to_u32(), parsed.max_v.to_u32(),
+            eff_mh, eff_mv,
             hdr.components, hdr.color_space,
             y, out_w, fmt, mut out, y * row_bytes,
         )
@@ -1636,7 +1748,7 @@ priv fn render_coeffs_parallel(
 
 pub fn decode_into(data: [u8], options: Options, mut out: Vec<u8>) -> (u32, u32) fails { Error } {
     validate_options(options)?
-    let parsed = parse_jpeg(data, options.limits, false)?
+    let parsed = parse_jpeg(data, options.limits, false, false)?
     let out_w = scaled_dim(parsed.header.width, options.scale)
     let out_h = scaled_dim(parsed.header.height, options.scale)
     let need_bytes = out_w.to_u64() * out_h.to_u64() * bytes_per_pixel(options.format)
@@ -1644,10 +1756,10 @@ pub fn decode_into(data: [u8], options: Options, mut out: Vec<u8>) -> (u32, u32)
         out = Vec.filled(need_bytes, 0u8)
     }
 
-    if can_use_fast_baseline(parsed) {
+    if can_use_fast_baseline(parsed, options.format) {
         decode_baseline_serial(data, parsed, options, mut out)?
     } else {
-        let (comp_coeffs, comp_bx, comp_by) = decode_all_scans_coeffs(data, parsed)?
+        let (comp_coeffs, comp_bx, comp_by) = decode_all_scans_coeffs(data, parsed, false)?
         render_coeffs_serial(parsed, comp_coeffs, comp_bx, comp_by, options, mut out)
     }
     (out_w, out_h)
@@ -1685,7 +1797,7 @@ pub fn decode_parallel_into(
     mut out: Vec<u8>,
 ) -> (u32, u32) needs { std.tasks.Tasks } fails { Error } {
     validate_options(options)?
-    let parsed = parse_jpeg(data, options.limits, false)?
+    let parsed = parse_jpeg(data, options.limits, false, false)?
     let out_w = scaled_dim(parsed.header.width, options.scale)
     let out_h = scaled_dim(parsed.header.height, options.scale)
     let need_bytes = out_w.to_u64() * out_h.to_u64() * bytes_per_pixel(options.format)
@@ -1700,16 +1812,16 @@ pub fn decode_parallel_into(
     let mcu_h = (parsed.header.height.to_u64() + mv * 8 - 1) / (mv * 8)
 
     if workers <= 1 || mcu_h < 4 {
-        if can_use_fast_baseline(parsed) {
+        if can_use_fast_baseline(parsed, options.format) {
             decode_baseline_serial(data, parsed, options, mut out)?
         } else {
-            let (comp_coeffs, comp_bx, comp_by) = decode_all_scans_coeffs(data, parsed)?
+            let (comp_coeffs, comp_bx, comp_by) = decode_all_scans_coeffs(data, parsed, false)?
             render_coeffs_serial(parsed, comp_coeffs, comp_bx, comp_by, options, mut out)
         }
         return (out_w, out_h)
     }
 
-    if can_use_fast_baseline(parsed) {
+    if can_use_fast_baseline(parsed, options.format) {
         let scan = parsed.scans[0]
         let rst = scan.restart_interval.to_u64()
         let rows_per_span = if rst > 0 && (rst % mcu_w) == 0 { rst / mcu_w } else { 0 }
@@ -1720,7 +1832,7 @@ pub fn decode_parallel_into(
             decode_baseline_parallel_twostage(data, parsed, options, mut out)?
         }
     } else {
-        let (comp_coeffs, comp_bx, comp_by) = decode_all_scans_coeffs(data, parsed)?
+        let (comp_coeffs, comp_bx, comp_by) = decode_all_scans_coeffs(data, parsed, false)?
         render_coeffs_parallel(parsed, comp_coeffs, comp_bx, comp_by, options, mut out)
     }
     (out_w, out_h)
@@ -1758,4 +1870,37 @@ pub fn decode_parallel_f32(
         })
     }
     DecodedF32 { width: dec.width, height: dec.height, channels: ch, pixels: move f32s }
+}
+
+priv const MAX_RECOVERY_DROPS: u64 = 16
+
+/// Decodes what a damaged or cut-off file still holds. Missing blocks are mid-gray.
+pub fn decode_recovered(data: [u8], options: Options) -> Decoded fails { Error } {
+    validate_options(options)?
+    let end = data.len()
+    let drops: u64 = 0
+    loop {
+        let part = data[0..end]
+        let r: Option<ParsedJpeg> = try {
+            Option.Some(parse_jpeg(part, options.limits, false, true)?)
+        } catch {
+            Error.Malformed => Option.None
+            e => { fail e }
+        }
+        if r is .Some(parsed) {
+            let (coeffs, bx, by) = decode_all_scans_coeffs(part, parsed, true)?
+            let w = scaled_dim(parsed.header.width, options.scale)
+            let h = scaled_dim(parsed.header.height, options.scale)
+            let out: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * bytes_per_pixel(options.format), 0u8)
+            render_coeffs_serial(parsed, coeffs, bx, by, options, mut out)
+            return Decoded { width: w, height: h, format: options.format, pixels: move out }
+        }
+        if drops >= MAX_RECOVERY_DROPS { fail .Malformed }
+        drops += 1
+        // Drop the trailing segment that failed to parse and retry within the bound.
+        let k = end
+        while k >= 2 && !(data[k - 2] == 255 && data[k - 1] != 0 && data[k - 1] != 255) { k -= 1 }
+        if k < 4 { fail .Malformed }
+        end = k - 2
+    }
 }

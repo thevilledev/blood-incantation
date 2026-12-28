@@ -192,7 +192,7 @@ priv fn parse_dht(
     }
 }
 
-priv fn parse_jpeg(data: [u8], limits: Limits, header_only: bool) -> ParsedJpeg fails { Error } {
+priv fn parse_jpeg(data: [u8], limits: Limits, header_only: bool, recover: bool) -> ParsedJpeg fails { Error } {
     let n = data.len()
     if n < 2 || data[0] != 0xFF || data[1] != 0xD8 {
         fail .Malformed
@@ -242,8 +242,13 @@ priv fn parse_jpeg(data: [u8], limits: Limits, header_only: bool) -> ParsedJpeg 
             continue
         }
 
+        if pos + 2 > n {
+            if recover && !scans.is_empty() { break }
+            fail .Malformed
+        }
         let seg_len = read_u16_be(data, pos)?.to_u64()
         if seg_len < 2 || pos + seg_len > n {
+            if recover && !scans.is_empty() { break }
             fail .Malformed
         }
         let seg_start = pos + 2
@@ -420,18 +425,35 @@ priv fn parse_jpeg(data: [u8], limits: Limits, header_only: bool) -> ParsedJpeg 
     if !has_sof { fail .Malformed }
     if !header_only {
         if scans.is_empty() { fail .Malformed }
+        let any_dc = false
         for i: u64 in 0..comp_count.to_u64() {
-            if !comp_quant_set[i] || !comp_has_dc[i] {
+            if comp_has_dc[i] { any_dc = true }
+            if !recover && (!comp_quant_set[i] || !comp_has_dc[i]) {
                 fail .Malformed
             }
+            if recover && !comp_quant_set[i] {
+                let qid = comps[i].quant_id.to_u64()
+                if quant_defined[qid] {
+                    comp_quant[i] = quant_tables[qid]
+                    comp_quant_set[i] = true
+                }
+            }
+        }
+        if recover && !any_dc {
+            fail .Malformed
         }
         // Reject obviously truncated scans before callers allocate full image or coefficient buffers.
+        // In recovery mode, allow truncated scans as long as at least one scan has entropy data.
         let mh = max_h.to_u64()
         let mv = max_v.to_u64()
         let mcu_w = (width.to_u64() + mh * 8 - 1) / (mh * 8)
         let mcu_h = (height.to_u64() + mv * 8 - 1) / (mv * 8)
+        let any_data = false
         for s: u64 in 0..scans.len() {
             let sc = scans[s]
+            let avail = if sc.data_end > sc.data_start { sc.data_end - sc.data_start } else { 0 }
+            if avail > 0 { any_data = true }
+            if recover { continue }
             let scan_blocks: u64 = if sc.comp_count == 1 {
                 let ci = sc.comps[0].comp_idx.to_u64()
                 let hs = comps[ci].h_samp.to_u64()
@@ -457,10 +479,12 @@ priv fn parse_jpeg(data: [u8], limits: Limits, header_only: bool) -> ParsedJpeg 
                 // Progressive AC EOB14 skips at most 32767 blocks per >=15-bit symbol.
                 (scan_blocks + 32766) / 32767
             }
-            let avail = if sc.data_end > sc.data_start { sc.data_end - sc.data_start } else { 0 }
             if avail < min_bytes {
                 fail .Malformed
             }
+        }
+        if recover && !any_data {
+            fail .Malformed
         }
     }
 
@@ -489,5 +513,5 @@ priv fn parse_jpeg(data: [u8], limits: Limits, header_only: bool) -> ParsedJpeg 
 }
 
 pub fn inspect(data: [u8], limits: Limits) -> Header fails { Error } {
-    parse_jpeg(data, limits, true)?.header
+    parse_jpeg(data, limits, true, false)?.header
 }

@@ -105,6 +105,12 @@ priv fn write_pixel_rgb(r: u8, g: u8, b: u8, fmt: PixelFormat, mut dst: [u8], of
             // BT.601 luma approximation
             dst[off] = ((77 * r.to_i32() + 150 * g.to_i32() + 29 * b.to_i32() + 128) >> 8).to_u8()
         }
+        .Cmyk8 => {
+            dst[off] = 255 - r
+            dst[off + 1] = 255 - g
+            dst[off + 2] = 255 - b
+            dst[off + 3] = 0
+        }
     }
 }
 
@@ -159,6 +165,19 @@ priv fn render_gray_row(
                 dst[o + 1] = g
                 dst[o + 2] = g
                 o += 3
+                x += 1
+            }
+        }
+        .Cmyk8 => {
+            let x: u64 = 0
+            let o = dst_off
+            while x < width {
+                let c = 255 - y_plane[y_off + x]
+                dst[o] = c
+                dst[o + 1] = c
+                dst[o + 2] = c
+                dst[o + 3] = 0
+                o += 4
                 x += 1
             }
         }
@@ -642,6 +661,19 @@ priv fn render_generic_row(
         } else {
             let x3 = (x * comp_h[3].to_u64()) / max_h.to_u64()
             let k = planes[3][off3 + x3].to_i32()
+            if fmt == .Cmyk8 {
+                let o = dst_off + x * bpp
+                let (c, m, ye) = if cs == .Ycck {
+                    ycbcr_to_rgb_scalar(c0, c1, c2)
+                } else {
+                    ((255 - c0).to_u8(), (255 - c1).to_u8(), (255 - c2).to_u8())
+                }
+                dst[o] = c
+                dst[o + 1] = m
+                dst[o + 2] = ye
+                dst[o + 3] = (255 - k).to_u8()
+                continue
+            }
             match cs {
                 .Ycck => {
                     let (r0, g0, b0) = ycbcr_to_rgb_scalar(c0, c1, c2)
