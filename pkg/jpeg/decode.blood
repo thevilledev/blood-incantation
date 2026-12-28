@@ -1260,15 +1260,15 @@ priv fn decode_all_scans_coeffs(
     for s_idx: u64 in 0..parsed.scans.len() {
         if recover {
             // Stop a damaged scan at its first bad block and keep blocks decoded before it.
-            let got: bool = try {
-                decode_scan(data, parsed, s_idx, mcu_w, mcu_h, comp_bx, mut comp_coeffs, true)?
+            let _: bool = try {
+                decode_scan(data, parsed, s_idx, mcu_w, mcu_h, comp_bx, mut comp_coeffs, true, mut decoded_any)?
+                true
             } catch {
                 Error.Malformed => false
                 e => { fail e }
             }
-            if got { decoded_any = true }
         } else {
-            let _ = decode_scan(data, parsed, s_idx, mcu_w, mcu_h, comp_bx, mut comp_coeffs, false)?
+            decode_scan(data, parsed, s_idx, mcu_w, mcu_h, comp_bx, mut comp_coeffs, false, mut decoded_any)?
         }
     }
     if recover && !decoded_any { fail .Malformed }
@@ -1292,7 +1292,8 @@ priv fn decode_scan(
     comp_bx: [u64; 4],
     mut comp_coeffs: [Vec<i16>; 4],
     recover: bool,
-) -> bool fails { Error } {
+    mut decoded_any: bool,
+) fails { Error } {
     let hdr = parsed.header
     let unit_q: [u16; 64] = [1; 64]
     let scan = parsed.scans[s_idx]
@@ -1302,7 +1303,6 @@ priv fn decode_scan(
     let eobrun: u32 = 0
     let rst_interval = scan.restart_interval.to_u64()
     let rst_rem = rst_interval
-    let decoded_any = false
 
     if scan.comp_count == 1 {
         // Non-interleaved scan: iterates over actual component block dimensions.
@@ -1344,7 +1344,7 @@ priv fn decode_scan(
                         }
                         if bad {
                             zero_block(mut comp_coeffs[ci], base)
-                            return decoded_any
+                            return
                         }
                     } else {
                         let _ = decode_baseline_block(
@@ -1367,7 +1367,7 @@ priv fn decode_scan(
                             }
                             if bad {
                                 comp_coeffs[ci][base] = 0
-                                return decoded_any
+                                return
                             }
                         } else {
                             decode_prog_dc_first(
@@ -1444,7 +1444,7 @@ priv fn decode_scan(
                                     }
                                     if bad {
                                         zero_block(mut comp_coeffs[ci], base)
-                                        return decoded_any
+                                        return
                                     }
                                 } else {
                                     let _ = decode_baseline_block(
@@ -1466,7 +1466,7 @@ priv fn decode_scan(
                                     }
                                     if bad {
                                         comp_coeffs[ci][base] = 0
-                                        return decoded_any
+                                        return
                                     }
                                 } else {
                                     decode_prog_dc_first(
@@ -1488,7 +1488,6 @@ priv fn decode_scan(
             }
         }
     }
-    decoded_any
 }
 
 // Render general/progressive decoded coefficient planes to `mut out` (serial).
