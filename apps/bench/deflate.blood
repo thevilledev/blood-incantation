@@ -1,0 +1,202 @@
+namespace bench
+
+// Realistic 1600x1200 RGB filtered PNG-like buffer (5,761,200 bytes).
+// Simulates Paeth/Sub-filtered photographic scanlines: mostly small signed
+// residuals around 0 with periodic edges, texture patches, and flat regions.
+@overflow(wrap)
+priv fn make_png_1600x1200() -> Vec<u8> {
+    let width: u64 = 1600
+    let height: u64 = 1200
+    let stride = 1 + width * 3
+    let out: Vec<u8> = Vec.with_capacity(stride * height)
+    let rng: u64 = 0x9E37_79B9_7F4A_7C15
+    for y: u64 in 0..height {
+        // Filter byte: Paeth (4) on most rows, Sub (1) on first row.
+        out.push(if y == 0 { 1u8 } else { 4u8 })
+        let band = y / 120
+        for x: u64 in 0..width {
+            if (x & 31) < 20 && (band & 1) == 0 {
+                // Smooth sky/background region: near-zero residuals.
+                let r = ((x + y) & 3).to_u8()
+                let g = ((x + y + 1) & 3).to_u8()
+                let b = ((y & 1)).to_u8()
+                out.push(r)
+                out.push(g)
+                out.push(b)
+            } else {
+                // Textured detail: small pseudo-random residuals (-16..+15 mod 256).
+                rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                let r = (((rng >> 40) & 31).wrapping_sub(16) & 0xFF).to_u8()
+                let g = (((rng >> 48) & 31).wrapping_sub(16) & 0xFF).to_u8()
+                let b = (((rng >> 56) & 31).wrapping_sub(16) & 0xFF).to_u8()
+                out.push(r)
+                out.push(g)
+                out.push(b)
+            }
+        }
+    }
+    out
+}
+
+priv fn make_http_json_1m() -> Vec<u8> {
+    let sample = std.bytes.of_str("{\"id\":123456,\"user\":\"alice\",\"action\":\"purchase\",\"items\":[{\"sku\":\"ABC-001\",\"qty\":2,\"price\":19.95},{\"sku\":\"XYZ-999\",\"qty\":1,\"price\":42.00}],\"status\":\"ok\",\"ts\":\"2026-12-28T12:00:00Z\"}\n")
+    let out: Vec<u8> = Vec.with_capacity(1_048_576 + sample.len())
+    while out.len() < 1_048_576 {
+        for i: u64 in 0..sample.len() { out.push(sample[i]) }
+    }
+    out.truncate(1_048_576)
+    out
+}
+
+@overflow(wrap)
+priv fn make_random_1m() -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(1_048_576)
+    let x: u64 = 0xDEAD_BEEF_CAFE_BABE
+    for _: u64 in 0..1_048_576 {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        out.push(((x >> 33) & 0xFF).to_u8())
+    }
+    out
+}
+
+priv fn run_deflate() needs { std.sys.Stdio } fails { std.sys.IoError, incantation.deflate.Error, std.compress.deflate.Error } {
+    let png = make_png_1600x1200()
+    let json = make_http_json_1m()
+    let rnd = make_random_1m()
+
+    let inc_c = incantation.deflate.CompressScratch.new()
+    let inc_i = incantation.deflate.InflateScratch.new()
+    let std_c = std.compress.deflate.CompressScratch.new()
+    let std_i = std.compress.deflate.InflateScratch.new()
+    let inc_opts = incantation.deflate.Options.default()
+    let std_opts = std.compress.deflate.Options.default()
+
+    let comp: Vec<u8> = Vec.with_capacity(png.len())
+    let decomp: Vec<u8> = Vec.with_capacity(png.len())
+
+    // --- Adler-32 on 5.76 MB PNG buffer ---
+    let _ = incantation.deflate.adler32(png)
+    let _ = std.compress.deflate.adler32(png)
+    let adler_runs: u64 = 20
+    let acc1: u64 = 0
+    let t0 = std.perf.now_ns()
+    for _: u64 in 0..adler_runs {
+        acc1 ^= incantation.deflate.adler32(png).to_u64()
+    }
+    let dt_inc_adler = std.perf.now_ns() - t0
+
+    let acc2: u64 = 0
+    let t1 = std.perf.now_ns()
+    for _: u64 in 0..adler_runs {
+        acc2 ^= std.compress.deflate.adler32(png).to_u64()
+    }
+    let dt_std_adler = std.perf.now_ns() - t1
+    report("deflate adler32_inc bytes=${png.len()} runs=$adler_runs total_ns=$dt_inc_adler checksum=$acc1")?
+    report("deflate adler32_std bytes=${png.len()} runs=$adler_runs total_ns=$dt_std_adler checksum=$acc2")?
+
+    // --- 5.76 MB PNG-like zlib compress & decompress ---
+    let png_levels: [u8; 3] = [1, 3, 6]
+    let png_runs: u64 = 3
+    for lvl in png_levels {
+        // Warmup + size
+        comp.clear()
+        let inc_sz = incantation.deflate.compress_zlib_with_scratch_into(png, lvl, mut inc_c, mut comp)
+        let s0 = std.perf.now_ns()
+        for _: u64 in 0..png_runs {
+            comp.clear()
+            let _ = incantation.deflate.compress_zlib_with_scratch_into(png, lvl, mut inc_c, mut comp)
+        }
+        let dt_inc_c = std.perf.now_ns() - s0
+
+        let s1 = std.perf.now_ns()
+        for _: u64 in 0..png_runs {
+            decomp.clear()
+            let _ = incantation.deflate.decompress_zlib_with_scratch_into(comp, inc_opts, mut inc_i, mut decomp)?
+        }
+        let dt_inc_d = std.perf.now_ns() - s1
+
+        let std_comp: Vec<u8> = Vec.with_capacity(png.len())
+        let std_sz = std.compress.deflate.deflate_zlib_level_with_scratch_into(png, lvl, mut std_c, mut std_comp)
+        let s2 = std.perf.now_ns()
+        for _: u64 in 0..png_runs {
+            std_comp.clear()
+            let _ = std.compress.deflate.deflate_zlib_level_with_scratch_into(png, lvl, mut std_c, mut std_comp)
+        }
+        let dt_std_c = std.perf.now_ns() - s2
+
+        let s3 = std.perf.now_ns()
+        for _: u64 in 0..png_runs {
+            decomp.clear()
+            let _ = std.compress.deflate.inflate_zlib_with_scratch_into(std_comp, std_opts, mut std_i, mut decomp)?
+        }
+        let dt_std_d = std.perf.now_ns() - s3
+
+        report("deflate png_compress_inc level=$lvl bytes=${png.len()} out=$inc_sz runs=$png_runs total_ns=$dt_inc_c")?
+        report("deflate png_compress_std level=$lvl bytes=${png.len()} out=$std_sz runs=$png_runs total_ns=$dt_std_c")?
+        report("deflate png_decompress_inc level=$lvl bytes=${png.len()} in=$inc_sz runs=$png_runs total_ns=$dt_inc_d")?
+        report("deflate png_decompress_std level=$lvl bytes=${png.len()} in=$std_sz runs=$png_runs total_ns=$dt_std_d")?
+    }
+
+    // --- 1 MiB JSON zlib compress & decompress (level 1 & 6) ---
+    let jlevels: [u8; 2] = [1, 6]
+    let jruns: u64 = 5
+    for lvl in jlevels {
+        comp.clear()
+        let inc_sz = incantation.deflate.compress_zlib_with_scratch_into(json, lvl, mut inc_c, mut comp)
+        let s0 = std.perf.now_ns()
+        for _: u64 in 0..jruns {
+            comp.clear()
+            let _ = incantation.deflate.compress_zlib_with_scratch_into(json, lvl, mut inc_c, mut comp)
+        }
+        let dt_inc_c = std.perf.now_ns() - s0
+
+        let s1 = std.perf.now_ns()
+        for _: u64 in 0..jruns {
+            decomp.clear()
+            let _ = incantation.deflate.decompress_zlib_with_scratch_into(comp, inc_opts, mut inc_i, mut decomp)?
+        }
+        let dt_inc_d = std.perf.now_ns() - s1
+
+        let std_comp: Vec<u8> = Vec.with_capacity(json.len())
+        let std_sz = std.compress.deflate.deflate_zlib_level_with_scratch_into(json, lvl, mut std_c, mut std_comp)
+        let s2 = std.perf.now_ns()
+        for _: u64 in 0..jruns {
+            std_comp.clear()
+            let _ = std.compress.deflate.deflate_zlib_level_with_scratch_into(json, lvl, mut std_c, mut std_comp)
+        }
+        let dt_std_c = std.perf.now_ns() - s2
+
+        let s3 = std.perf.now_ns()
+        for _: u64 in 0..jruns {
+            decomp.clear()
+            let _ = std.compress.deflate.inflate_zlib_with_scratch_into(std_comp, std_opts, mut std_i, mut decomp)?
+        }
+        let dt_std_d = std.perf.now_ns() - s3
+
+        report("deflate json_compress_inc level=$lvl bytes=${json.len()} out=$inc_sz runs=$jruns total_ns=$dt_inc_c")?
+        report("deflate json_compress_std level=$lvl bytes=${json.len()} out=$std_sz runs=$jruns total_ns=$dt_std_c")?
+        report("deflate json_decompress_inc level=$lvl bytes=${json.len()} in=$inc_sz runs=$jruns total_ns=$dt_inc_d")?
+        report("deflate json_decompress_std level=$lvl bytes=${json.len()} in=$std_sz runs=$jruns total_ns=$dt_std_d")?
+    }
+
+    // --- 1 MiB incompressible random buffer (level 1) ---
+    comp.clear()
+    let inc_rsz = incantation.deflate.compress_zlib_with_scratch_into(rnd, 1, mut inc_c, mut comp)
+    let r0 = std.perf.now_ns()
+    for _: u64 in 0..jruns {
+        comp.clear()
+        let _ = incantation.deflate.compress_zlib_with_scratch_into(rnd, 1, mut inc_c, mut comp)
+    }
+    let dt_inc_r = std.perf.now_ns() - r0
+
+    let std_rcomp: Vec<u8> = Vec.with_capacity(rnd.len() + 1024)
+    let std_rsz = std.compress.deflate.deflate_zlib_level_with_scratch_into(rnd, 1, mut std_c, mut std_rcomp)
+    let r1 = std.perf.now_ns()
+    for _: u64 in 0..jruns {
+        std_rcomp.clear()
+        let _ = std.compress.deflate.deflate_zlib_level_with_scratch_into(rnd, 1, mut std_c, mut std_rcomp)
+    }
+    let dt_std_r = std.perf.now_ns() - r1
+    report("deflate random_compress_inc level=1 bytes=${rnd.len()} out=$inc_rsz runs=$jruns total_ns=$dt_inc_r")?
+    report("deflate random_compress_std level=1 bytes=${rnd.len()} out=$std_rsz runs=$jruns total_ns=$dt_std_r")?
+}

@@ -13,6 +13,7 @@ Each library is a separate pure Blood package with `caps: []`.
 | [cochange CLI](docs/cochange-cli.md) | Find related files, check staged changes and score predictions. The app uses native code through Blood’s Git package and needs the workspace FFI grants. |
 | [consistent](docs/consistent.md) | Assign keys to shards with jump, weighted rendezvous replicas or Maglev |
 | [ddsketch](pkg/ddsketch) | Merge weighted signed quantiles with relative error bounds and explicit low-magnitude collapse |
+| [deflate](pkg/deflate) | Compress and decompress RFC 1951 raw DEFLATE and RFC 1950 zlib streams with SIMD match comparison, dynamic Huffman encoding and reusable scratch buffers |
 | [distance](pkg/distance) | Unicode Levenshtein with a cutoff, Jaro–Winkler, indel distance and ranked fuzzy ratios preserving case and punctuation |
 | [erasure](pkg/erasure) | Encode and repair Reed–Solomon shards with SIMD (up to 256 shards). Store a checksum per shard to identify corruption. |
 | [faiss](docs/faiss.md) | Search dense vectors with exact L2 or inner product, IVF-Flat or compressed residual IVF-PQ |

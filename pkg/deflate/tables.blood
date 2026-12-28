@@ -1,0 +1,471 @@
+namespace incantation.deflate
+
+pub const DEFAULT_MAX_OUT: u64 = 67_108_864
+pub const DEFAULT_MAX_BLOCKS: u64 = 1_000_000
+
+priv const WINDOW_SIZE: u64 = 32_768
+priv const WINDOW_MASK: u64 = 32_767
+priv const MAX_MATCH: u64 = 258
+priv const MIN_MATCH: u64 = 3
+priv const MAX_BITS: u64 = 15
+
+// 15-bit hash table (32768 entries * 4 bytes = 128 KiB).
+priv const HASH_BITS: u32 = 15
+priv const HASH_SIZE: u64 = 32_768
+priv const HASH_MASK: u64 = 32_767
+
+// Block token buffer capacity (131072 tokens per dynamic/fixed block).
+priv const BLOCK_TOKENS: u64 = 131_072
+priv const TOKENS_CAP: u64 = 131_136
+priv const BLOCK_OUT_CAP: u64 = 800_000
+
+// Inflate root table bits: 10 bits for litlen (1024 entries), 9 bits for dist (512 entries).
+priv const LITLEN_ROOT_BITS: u64 = 10
+priv const LITLEN_ROOT_SIZE: u64 = 1024
+priv const LITLEN_ROOT_MASK: u64 = 1023
+priv const DIST_ROOT_BITS: u64 = 9
+priv const DIST_ROOT_SIZE: u64 = 512
+priv const DIST_ROOT_MASK: u64 = 511
+
+@derive(Copy, Eq)
+pub enum Error {
+    Malformed,
+    Truncated,
+    OutputTooLarge,
+    ChecksumMismatch,
+    BlockLimit,
+    UnsupportedDictionary,
+}
+
+@derive(Copy, Eq)
+pub struct Options {
+    pub max_out: u64 = DEFAULT_MAX_OUT
+    pub max_blocks: u64 = DEFAULT_MAX_BLOCKS
+    pub size_hint: u64 = 0
+}
+
+pub fn Options.default() -> Options {
+    Options {}
+}
+
+pub struct Inflated {
+    pub bytes: Vec<u8>
+    pub consumed: u64
+}
+
+@derive(Copy, Eq)
+pub struct InflatedInto {
+    pub written: u64
+    pub consumed: u64
+}
+
+/// Reusable scratch buffers for compression.
+/// Avoids heap allocations across repeated calls.
+pub struct CompressScratch {
+    priv head: Vec<u32>
+    priv head2: Vec<u32>
+    priv prev: Vec<u32>
+    priv tokens: Vec<u32>
+    priv lit_freq: Vec<u32>
+    priv dist_freq: Vec<u32>
+    priv lit_lens: Vec<u8>
+    priv dist_lens: Vec<u8>
+    priv lit_codes: Vec<u32>
+    priv dist_codes: Vec<u32>
+    priv cl_syms: Vec<u8>
+    priv cl_extra: Vec<u8>
+    priv cl_freq: Vec<u32>
+    priv cl_lens: Vec<u8>
+    priv cl_codes: Vec<u32>
+    priv heap_nodes: Vec<u64>
+    priv parent: Vec<u16>
+    priv depth: Vec<u8>
+    priv order: Vec<u16>
+    priv block_out: Vec<u8>
+    priv base: u32
+}
+
+pub fn CompressScratch.new() -> CompressScratch {
+    CompressScratch {
+        head: Vec.filled(HASH_SIZE, 0u32),
+        head2: Vec.filled(HASH_SIZE, 0u32),
+        prev: Vec.filled(WINDOW_SIZE, 0u32),
+        tokens: Vec.filled(TOKENS_CAP, 0u32),
+        lit_freq: Vec.filled(288, 0u32),
+        dist_freq: Vec.filled(32, 0u32),
+        lit_lens: Vec.filled(288, 0u8),
+        dist_lens: Vec.filled(32, 0u8),
+        lit_codes: Vec.filled(288, 0u32),
+        dist_codes: Vec.filled(32, 0u32),
+        cl_syms: Vec.with_capacity(320),
+        cl_extra: Vec.with_capacity(320),
+        cl_freq: Vec.filled(19, 0u32),
+        cl_lens: Vec.filled(19, 0u8),
+        cl_codes: Vec.filled(19, 0u32),
+        heap_nodes: Vec.with_capacity(288),
+        parent: Vec.filled(576, 0u16),
+        depth: Vec.filled(576, 0u8),
+        order: Vec.with_capacity(288),
+        block_out: Vec.filled(BLOCK_OUT_CAP, 0u8),
+        base: 1,
+    }
+}
+
+pub fn CompressScratch.reset(mut s: CompressScratch) {
+    let head = s.head.items.slice_mut(0, HASH_SIZE)
+    let head2 = s.head2.items.slice_mut(0, HASH_SIZE)
+    for i: u64 in 0..HASH_SIZE {
+        head[i] = 0
+        head2[i] = 0
+    }
+    s.base = 1
+}
+
+/// Reusable scratch buffers for decompression.
+pub struct InflateScratch {
+    priv lit_table: Vec<u32>
+    priv dist_table: Vec<u32>
+    priv cl_table: Vec<u32>
+    priv code_lens: Vec<u8>
+}
+
+pub fn InflateScratch.new() -> InflateScratch {
+    InflateScratch {
+        lit_table: Vec.filled(2048, 0u32),
+        dist_table: Vec.filled(1024, 0u32),
+        cl_table: Vec.filled(128, 0u32),
+        code_lens: Vec.filled(320, 0u8),
+    }
+}
+
+pub fn InflateScratch.reset(mut s: InflateScratch) {
+    s.lit_table.truncate(0)
+    s.dist_table.truncate(0)
+    s.cl_table.truncate(0)
+    s.code_lens.truncate(0)
+}
+
+// RFC 1951 Section 3.2.5 length and distance tables.
+priv const LENGTH_BASE: [u16; 29] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+    35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
+]
+
+priv const LENGTH_EXTRA: [u8; 29] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+    3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+]
+
+priv const DIST_BASE: [u16; 30] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+    257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+]
+
+priv const DIST_EXTRA: [u8; 30] = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+    7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
+]
+
+priv const CL_ORDER: [u8; 19] = [
+    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+]
+
+// Length (0..255 representing len - 3, i.e. 3..258) -> symbol offset (0..28, add 257 for litlen sym).
+priv const LEN_TO_SLOT: [u8; 256] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 9, 10, 10, 11, 11,
+    12, 12, 12, 12, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15, 15, 15,
+    16, 16, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 17, 17, 17, 17,
+    18, 18, 18, 18, 18, 18, 18, 18, 19, 19, 19, 19, 19, 19, 19, 19,
+    20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20,
+    21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21,
+    22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22,
+    23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23,
+    24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24,
+    24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24,
+    25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25,
+    25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25,
+    26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
+    26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
+    27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27,
+    27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 28,
+]
+
+// Small distance lookup: dist_m1 (0..255) -> dist slot (0..15).
+priv const DIST_LO_SLOT: [u8; 256] = [
+    0, 1, 2, 3, 4, 4, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7,
+    8, 8, 8, 8, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9, 9,
+    10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10,
+    11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13,
+    13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13,
+    14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14,
+    14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14,
+    14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14,
+    14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14,
+    15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+    15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+    15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+    15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+]
+
+// Large distance lookup: (dist_m1 >> 7) for dist_m1 >= 256 -> dist slot (16..29).
+priv const DIST_HI_SLOT: [u8; 256] = [
+    0, 1, 16, 17, 18, 18, 19, 19, 20, 20, 20, 20, 21, 21, 21, 21,
+    22, 22, 22, 22, 22, 22, 22, 22, 23, 23, 23, 23, 23, 23, 23, 23,
+    24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24,
+    25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25,
+    26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
+    26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
+    27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27,
+    27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27,
+    28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28,
+    28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28,
+    28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28,
+    28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28,
+    29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29,
+    29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29,
+    29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29,
+    29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29,
+]
+
+@inline
+@overflow(wrap)
+priv fn dist_slot(dist_m1: u64) -> u64 {
+    if dist_m1 < 256 {
+        DIST_LO_SLOT[dist_m1].to_u64()
+    } else {
+        DIST_HI_SLOT[dist_m1 >> 7].to_u64()
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn reverse_bits16(code: u32, len: u64) -> u32 {
+    std.u32.reverse_bits(code) >> (32 - len.to_u32())
+}
+
+// Build canonical bit-reversed Huffman codes packed as `(bits << 16) | rev_code`.
+@overflow(wrap)
+priv fn build_encode_codes(lens: [u8], num_syms: u64, mut out_codes: [u32]) {
+    let bl_count: [u32; 16] = [0; 16]
+    for i: u64 in 0..num_syms {
+        let l = lens[i].to_u64()
+        if l > 0 { bl_count[l] += 1 }
+    }
+    let next_code: [u32; 16] = [0; 16]
+    let code: u32 = 0
+    for bits: u64 in 1..16 {
+        code = (code + bl_count[bits - 1]) << 1
+        next_code[bits] = code
+    }
+    for i: u64 in 0..num_syms {
+        let l = lens[i].to_u64()
+        if l > 0 {
+            let c = next_code[l]
+            next_code[l] = c + 1
+            out_codes[i] = (l.to_u32() << 16) | reverse_bits16(c, l)
+        } else {
+            out_codes[i] = 0
+        }
+    }
+}
+
+// Build length-limited canonical Huffman code lengths (<= max_bits) from symbol frequencies.
+// Uses a binary min-heap on packed `(freq << 16) | node_id`, then Kraft-sum length clamping.
+@overflow(wrap)
+priv fn build_huffman_lengths(
+    freqs: [u32],
+    num_syms: u64,
+    max_bits: u64,
+    mut lens: [u8],
+    mut heap: Vec<u64>,
+    mut parent: [u16],
+    mut depth: [u8],
+    mut order: Vec<u16>,
+) {
+    for i: u64 in 0..num_syms { lens[i] = 0 }
+    heap.clear()
+    order.clear()
+
+    let active: u64 = 0
+    let last_sym: u64 = 0
+    for i: u64 in 0..num_syms {
+        let f = freqs[i]
+        if f > 0 {
+            active += 1
+            last_sym = i
+            // Pack `(freq << 16) | node_id` for min-heap comparison.
+            heap.push((f.to_u64() << 16) | i)
+        }
+    }
+
+    if active == 0 { return }
+    if active == 1 {
+        lens[last_sym] = 1
+        return
+    }
+
+    // Heapify (Floyd bottom-up).
+    let hlen = heap.len()
+    let h = heap.items.slice_mut(0, hlen)
+    let start = hlen >> 1
+    while start > 0 {
+        start -= 1
+        sift_down(mut h, hlen, start)
+    }
+
+    // Build Huffman tree. Internal nodes get IDs num_syms .. num_syms + active - 2.
+    let next_node = num_syms
+    let cur_len = hlen
+    while cur_len > 1 {
+        let a = h[0]
+        cur_len -= 1
+        h[0] = h[cur_len]
+        sift_down(mut h, cur_len, 0)
+
+        let b = h[0]
+        let a_id = a & 0xFFFF
+        let b_id = b & 0xFFFF
+        let sum_freq = (a >> 16) + (b >> 16)
+        parent[a_id] = next_node.to_u16()
+        parent[b_id] = next_node.to_u16()
+        order.push(a_id.to_u16())
+        order.push(b_id.to_u16())
+
+        h[0] = (sum_freq << 16) | next_node
+        sift_down(mut h, cur_len, 0)
+        next_node += 1
+    }
+
+    // Compute depths top-down from root (next_node - 1).
+    let root = next_node - 1
+    depth[root] = 0
+    let oi = order.len()
+    while oi > 0 {
+        oi -= 1
+        let node = order[oi].to_u64()
+        let d = depth[parent[node].to_u64()] + 1
+        depth[node] = d
+    }
+
+    // Count bit lengths and check if any exceed max_bits.
+    let bl_count: [u32; 32] = [0; 32]
+    let overflow: u64 = 0
+    for i: u64 in 0..num_syms {
+        if freqs[i] > 0 {
+            let d = depth[i].to_u64()
+            if d > max_bits {
+                lens[i] = max_bits.to_u8()
+                bl_count[max_bits] += 1
+                overflow += 1
+            } else {
+                lens[i] = d.to_u8()
+                bl_count[d] += 1
+            }
+        }
+    }
+
+    if overflow == 0 { return }
+
+    // Repair Kraft inequality after clamping lengths to max_bits.
+    // kraft = sum(bl_count[b] << (max_bits - b)) must equal (1 << max_bits).
+    let target: u64 = 1u64 << max_bits
+    let kraft: u64 = 0
+    for b: u64 in 1..=max_bits {
+        kraft += bl_count[b].to_u64() << (max_bits - b)
+    }
+
+    // While kraft > target, lengthen the longest code < max_bits by 1 bit.
+    while kraft > target {
+        let b = max_bits - 1
+        while b > 0 && bl_count[b] == 0 { b -= 1 }
+        if b == 0 { break }
+        bl_count[b] -= 1
+        bl_count[b + 1] += 1
+        kraft -= 1u64 << (max_bits - b - 1)
+    }
+
+    // While kraft < target, shorten a code where possible.
+    while kraft < target {
+        let b: u64 = 2
+        while b <= max_bits {
+            let gain = 1u64 << (max_bits - b)
+            if bl_count[b] > 0 && kraft + gain <= target {
+                bl_count[b] -= 1
+                bl_count[b - 1] += 1
+                kraft += gain
+                break
+            }
+            b += 1
+        }
+        if b > max_bits { break }
+    }
+
+    // Reassign adjusted lengths to active symbols sorted by ascending frequency
+    // (lowest frequency gets longest length).
+    // Collect active symbols in `heap` as `(freq << 16) | sym` and insertion-sort / heapsort.
+    heap.clear()
+    for i: u64 in 0..num_syms {
+        let f = freqs[i]
+        if f > 0 {
+            heap.push((f.to_u64() << 16) | i)
+        }
+    }
+    let alen = heap.len()
+    let arr = heap.items.slice_mut(0, alen)
+    // Insertion sort (active <= 286, rare path only triggered when depth > max_bits).
+    for i: u64 in 1..alen {
+        let key = arr[i]
+        let j = i
+        while j > 0 && arr[j - 1] > key {
+            arr[j] = arr[j - 1]
+            j -= 1
+        }
+        arr[j] = key
+    }
+
+    let idx: u64 = 0
+    let b = max_bits
+    while b >= 1 {
+        let cnt = bl_count[b].to_u64()
+        let k: u64 = 0
+        while k < cnt && idx < alen {
+            let sym = arr[idx] & 0xFFFF
+            lens[sym] = b.to_u8()
+            idx += 1
+            k += 1
+        }
+        b -= 1
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn sift_down(mut h: [u64], len: u64, start: u64) {
+    let i = start
+    let val = h[i]
+    while true {
+        let left = (i << 1) + 1
+        if left >= len { break }
+        let right = left + 1
+        let smallest = if right < len && h[right] < h[left] { right } else { left }
+        if h[smallest] >= val { break }
+        h[i] = h[smallest]
+        i = smallest
+    }
+    h[i] = val
+}
+
+// Fill fixed Huffman code lengths per RFC 1951 Section 3.2.6.
+priv fn fill_fixed_lit_lens(mut lens: [u8]) {
+    for i: u64 in 0..144 { lens[i] = 8 }
+    for i: u64 in 144..256 { lens[i] = 9 }
+    for i: u64 in 256..280 { lens[i] = 7 }
+    for i: u64 in 280..288 { lens[i] = 8 }
+}
+
+priv fn fill_fixed_dist_lens(mut lens: [u8]) {
+    for i: u64 in 0..32 { lens[i] = 5 }
+}
