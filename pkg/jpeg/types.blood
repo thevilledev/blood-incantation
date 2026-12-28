@@ -32,6 +32,7 @@ pub enum PixelFormat {
     Rgb8,
     Rgba8,
     Gray8,
+    Cmyk8,
 }
 
 @derive(Copy, Eq)
@@ -175,5 +176,6 @@ priv fn bytes_per_pixel(fmt: PixelFormat) -> u64 {
         .Rgb8 => 3,
         .Rgba8 => 4,
         .Gray8 => 1,
+        .Cmyk8 => 4,
     }
 }
