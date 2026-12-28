@@ -319,7 +319,7 @@ priv fn parse_dynamic_tables(
     let hlit = br_read(mut br, input, 5)? + 257
     let hdist = br_read(mut br, input, 5)? + 1
     let hclen = br_read(mut br, input, 4)? + 4
-    if hlit > 286 || hdist > 30 { fail .Malformed }
+    if hlit > 286 || hdist > 32 { fail .Malformed }
 
     let cl_lens: [u8; 19] = [0; 19]
     for i: u64 in 0..hclen {
@@ -374,8 +374,13 @@ priv fn parse_dynamic_tables(
     }
 
     let cl_view = s.code_lens.view_of()
+    if cl_view[256] == 0 { fail .Malformed }
+    let dist_n = std.num.min(hdist, 30)
+    for j: u64 in 30..hdist {
+        if cl_view[hlit + j] != 0 { fail .Malformed }
+    }
     build_decode_table(cl_view[0..hlit], hlit, LITLEN_ROOT_BITS, .LitLen, mut s.lit_table)?
-    build_decode_table(cl_view[hlit..total], hdist, DIST_ROOT_BITS, .Dist, mut s.dist_table)?
+    build_decode_table(cl_view[hlit..hlit + dist_n], dist_n, DIST_ROOT_BITS, .Dist, mut s.dist_table)?
 }
 
 // Dedicated fast-path chunk decoder. Keeps `lpos`/`lacc`/`lnb` strictly local
