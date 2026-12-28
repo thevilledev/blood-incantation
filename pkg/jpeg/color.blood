@@ -323,13 +323,13 @@ priv fn render_ycc_422_row(
         let c3 = cb_plane[cb_off + cx + 3].to_i32()
         let c4 = cb_plane[cb_off + cx + 4].to_i32()
         let cbv = std.simd.i32x8.from_array([
-            (3 * c0 + cm1 + 2) >> 2,
+            (3 * c0 + cm1 + 1) >> 2,
             (3 * c0 + c1 + 2) >> 2,
-            (3 * c1 + c0 + 2) >> 2,
+            (3 * c1 + c0 + 1) >> 2,
             (3 * c1 + c2 + 2) >> 2,
-            (3 * c2 + c1 + 2) >> 2,
+            (3 * c2 + c1 + 1) >> 2,
             (3 * c2 + c3 + 2) >> 2,
-            (3 * c3 + c2 + 2) >> 2,
+            (3 * c3 + c2 + 1) >> 2,
             (3 * c3 + c4 + 2) >> 2,
         ])
 
@@ -340,13 +340,13 @@ priv fn render_ycc_422_row(
         let q3 = cr_plane[cr_off + cx + 3].to_i32()
         let q4 = cr_plane[cr_off + cx + 4].to_i32()
         let crv = std.simd.i32x8.from_array([
-            (3 * q0 + rm1 + 2) >> 2,
+            (3 * q0 + rm1 + 1) >> 2,
             (3 * q0 + q1 + 2) >> 2,
-            (3 * q1 + q0 + 2) >> 2,
+            (3 * q1 + q0 + 1) >> 2,
             (3 * q1 + q2 + 2) >> 2,
-            (3 * q2 + q1 + 2) >> 2,
+            (3 * q2 + q1 + 1) >> 2,
             (3 * q2 + q3 + 2) >> 2,
-            (3 * q3 + q2 + 2) >> 2,
+            (3 * q3 + q2 + 1) >> 2,
             (3 * q3 + q4 + 2) >> 2,
         ])
 
@@ -361,13 +361,87 @@ priv fn render_ycc_422_row(
     // Scalar tail.
     while x < width {
         let cx = x >> 1
-        let other = if (x & 1) == 0 {
+        let is_even = (x & 1) == 0
+        let other = if is_even {
             if cx > 0 { cx - 1 } else { 0 }
         } else {
             if cx + 1 < chroma_w { cx + 1 } else { chroma_w - 1 }
         }
-        let cb = (3 * cb_plane[cb_off + cx].to_i32() + cb_plane[cb_off + other].to_i32() + 2) >> 2
-        let cr = (3 * cr_plane[cr_off + cx].to_i32() + cr_plane[cr_off + other].to_i32() + 2) >> 2
+        let bias = if is_even { 1 } else { 2 }
+        let cb = (3 * cb_plane[cb_off + cx].to_i32() + cb_plane[cb_off + other].to_i32() + bias) >> 2
+        let cr = (3 * cr_plane[cr_off + cx].to_i32() + cr_plane[cr_off + other].to_i32() + bias) >> 2
+        let (r, g, b) = ycbcr_to_rgb_scalar(y_plane[y_off + x].to_i32(), cb, cr)
+        write_pixel_rgb(r, g, b, fmt, mut dst, dst_off + x * bpp)
+        x += 1
+    }
+}
+
+// Render one 4:4:0 YCbCr row (H1V2) with fancy 3:1 or box vertical upsampling.
+// `bias` is 1 for even output rows (blending with row above) and 2 for odd rows (blending with row below).
+@overflow(wrap)
+priv fn render_ycc_440_row(
+    y_plane: [u8],
+    y_off: u64,
+    cb_plane: [u8],
+    cb_near: u64,
+    cb_far: u64,
+    cr_plane: [u8],
+    cr_near: u64,
+    cr_far: u64,
+    width: u64,
+    fancy: bool,
+    bias: i32,
+    fmt: PixelFormat,
+    mut dst: [u8],
+    dst_off: u64,
+) {
+    if fmt == .Gray8 {
+        render_gray_row(y_plane, y_off, width, .Gray8, mut dst, dst_off)
+        return
+    }
+    if !fancy {
+        render_ycc_444_row(y_plane, y_off, cb_plane, cb_near, cr_plane, cr_near, width, fmt, mut dst, dst_off)
+        return
+    }
+
+    let bpp = bytes_per_pixel(fmt)
+    let x: u64 = 0
+    let s3 = std.simd.i16x16.splat(3)
+    let sb = std.simd.i16x16.splat(bias.to_i16())
+    let s2 = std.simd.i16x16.splat(2)
+    while x + 16 <= width {
+        let cb16 = std.simd.i16x16.to_array(
+            (std.simd.i16x16.widen_u8(std.simd.u8x16.load(cb_plane, cb_near + x)) * s3
+                + std.simd.i16x16.widen_u8(std.simd.u8x16.load(cb_plane, cb_far + x))
+                + sb) >> s2
+        )
+        let cr16 = std.simd.i16x16.to_array(
+            (std.simd.i16x16.widen_u8(std.simd.u8x16.load(cr_plane, cr_near + x)) * s3
+                + std.simd.i16x16.widen_u8(std.simd.u8x16.load(cr_plane, cr_far + x))
+                + sb) >> s2
+        )
+        let y16 = std.simd.i16x16.to_array(std.simd.i16x16.widen_u8(std.simd.u8x16.load(y_plane, y_off + x)))
+
+        let y_lo = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([y16[0], y16[1], y16[2], y16[3], y16[4], y16[5], y16[6], y16[7]]))
+        let cb_lo = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([cb16[0], cb16[1], cb16[2], cb16[3], cb16[4], cb16[5], cb16[6], cb16[7]]))
+        let cr_lo = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([cr16[0], cr16[1], cr16[2], cr16[3], cr16[4], cr16[5], cr16[6], cr16[7]]))
+
+        let y_hi = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([y16[8], y16[9], y16[10], y16[11], y16[12], y16[13], y16[14], y16[15]]))
+        let cb_hi = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([cb16[8], cb16[9], cb16[10], cb16[11], cb16[12], cb16[13], cb16[14], cb16[15]]))
+        let cr_hi = std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([cr16[8], cr16[9], cr16[10], cr16[11], cr16[12], cr16[13], cr16[14], cr16[15]]))
+
+        if fmt == .Rgba8 {
+            ycbcr8_to_rgba_store(y_lo, cb_lo, cr_lo, mut dst, dst_off + x * 4)
+            ycbcr8_to_rgba_store(y_hi, cb_hi, cr_hi, mut dst, dst_off + (x + 8) * 4)
+        } else {
+            ycbcr8_to_rgb_store(y_lo, cb_lo, cr_lo, mut dst, dst_off + x * 3)
+            ycbcr8_to_rgb_store(y_hi, cb_hi, cr_hi, mut dst, dst_off + (x + 8) * 3)
+        }
+        x += 16
+    }
+    while x < width {
+        let cb = (3 * cb_plane[cb_near + x].to_i32() + cb_plane[cb_far + x].to_i32() + bias) >> 2
+        let cr = (3 * cr_plane[cr_near + x].to_i32() + cr_plane[cr_far + x].to_i32() + bias) >> 2
         let (r, g, b) = ycbcr_to_rgb_scalar(y_plane[y_off + x].to_i32(), cb, cr)
         write_pixel_rgb(r, g, b, fmt, mut dst, dst_off + x * bpp)
         x += 1
@@ -403,9 +477,12 @@ priv fn render_ycc_420_row(
 
     let bpp = bytes_per_pixel(fmt)
     if chroma_w <= 1 {
-        let cb = (3 * cb_plane[cb_near].to_i32() + cb_plane[cb_far].to_i32() + 2) >> 2
-        let cr = (3 * cr_plane[cr_near].to_i32() + cr_plane[cr_far].to_i32() + 2) >> 2
+        let cb_v0 = 3 * cb_plane[cb_near].to_i32() + cb_plane[cb_far].to_i32()
+        let cr_v0 = 3 * cr_plane[cr_near].to_i32() + cr_plane[cr_far].to_i32()
         for x: u64 in 0..width {
+            let bias = if (x & 1) == 0 { 8 } else { 7 }
+            let cb = (cb_v0 * 4 + bias) >> 4
+            let cr = (cr_v0 * 4 + bias) >> 4
             let (r, g, b) = ycbcr_to_rgb_scalar(y_plane[y_off + x].to_i32(), cb, cr)
             write_pixel_rgb(r, g, b, fmt, mut dst, dst_off + x * bpp)
         }
@@ -418,14 +495,14 @@ priv fn render_ycc_420_row(
     let cr_v0 = 3 * cr_plane[cr_near].to_i32() + cr_plane[cr_far].to_i32()
     let cr_v1 = 3 * cr_plane[cr_near + 1].to_i32() + cr_plane[cr_far + 1].to_i32()
 
-    let (r0, g0, b0) = ycbcr_to_rgb_scalar(y_plane[y_off].to_i32(), (cb_v0 + 2) >> 2, (cr_v0 + 2) >> 2)
+    let (r0, g0, b0) = ycbcr_to_rgb_scalar(y_plane[y_off].to_i32(), (cb_v0 * 4 + 8) >> 4, (cr_v0 * 4 + 8) >> 4)
     write_pixel_rgb(r0, g0, b0, fmt, mut dst, dst_off)
     if width == 1 { return }
 
     let (r1, g1, b1) = ycbcr_to_rgb_scalar(
         y_plane[y_off + 1].to_i32(),
-        (3 * cb_v0 + cb_v1 + 8) >> 4,
-        (3 * cr_v0 + cr_v1 + 8) >> 4,
+        (3 * cb_v0 + cb_v1 + 7) >> 4,
+        (3 * cr_v0 + cr_v1 + 7) >> 4,
     )
     write_pixel_rgb(r1, g1, b1, fmt, mut dst, dst_off + bpp)
 
@@ -433,6 +510,7 @@ priv fn render_ycc_420_row(
     let x: u64 = 2
     let s3 = std.simd.i16x16.splat(3)
     let s8 = std.simd.i16x16.splat(8)
+    let s7 = std.simd.i16x16.splat(7)
     let s4 = std.simd.i16x16.splat(4)
     while x + 32 <= width && (x >> 1) + 17 <= chroma_w {
         let cx = x >> 1
@@ -445,7 +523,7 @@ priv fn render_ycc_420_row(
         let cb_nxt = std.simd.i16x16.widen_u8(std.simd.u8x16.load(cb_plane, cb_near + cx + 1)) * s3
             + std.simd.i16x16.widen_u8(std.simd.u8x16.load(cb_plane, cb_far + cx + 1))
         let cb_ev = std.simd.i16x16.to_array((cb_cur * s3 + cb_prv + s8) >> s4)
-        let cb_od = std.simd.i16x16.to_array((cb_cur * s3 + cb_nxt + s8) >> s4)
+        let cb_od = std.simd.i16x16.to_array((cb_cur * s3 + cb_nxt + s7) >> s4)
 
         let cr_cur = std.simd.i16x16.widen_u8(std.simd.u8x16.load(cr_plane, cr_near + cx)) * s3
             + std.simd.i16x16.widen_u8(std.simd.u8x16.load(cr_plane, cr_far + cx))
@@ -454,7 +532,7 @@ priv fn render_ycc_420_row(
         let cr_nxt = std.simd.i16x16.widen_u8(std.simd.u8x16.load(cr_plane, cr_near + cx + 1)) * s3
             + std.simd.i16x16.widen_u8(std.simd.u8x16.load(cr_plane, cr_far + cx + 1))
         let cr_ev = std.simd.i16x16.to_array((cr_cur * s3 + cr_prv + s8) >> s4)
-        let cr_od = std.simd.i16x16.to_array((cr_cur * s3 + cr_nxt + s8) >> s4)
+        let cr_od = std.simd.i16x16.to_array((cr_cur * s3 + cr_nxt + s7) >> s4)
 
         let y0_16 = std.simd.i16x16.to_array(std.simd.i16x16.widen_u8(std.simd.u8x16.load(y_plane, y_off + x)))
         let y1_16 = std.simd.i16x16.to_array(std.simd.i16x16.widen_u8(std.simd.u8x16.load(y_plane, y_off + x + 16)))
@@ -492,19 +570,21 @@ priv fn render_ycc_420_row(
     // Scalar tail.
     while x < width {
         let cx = x >> 1
-        let other = if (x & 1) == 0 {
+        let is_even = (x & 1) == 0
+        let other = if is_even {
             if cx > 0 { cx - 1 } else { 0 }
         } else {
             if cx + 1 < chroma_w { cx + 1 } else { chroma_w - 1 }
         }
+        let bias = if is_even { 8 } else { 7 }
         let cb_a = 3 * cb_plane[cb_near + cx].to_i32() + cb_plane[cb_far + cx].to_i32()
         let cb_b = 3 * cb_plane[cb_near + other].to_i32() + cb_plane[cb_far + other].to_i32()
         let cr_a = 3 * cr_plane[cr_near + cx].to_i32() + cr_plane[cr_far + cx].to_i32()
         let cr_b = 3 * cr_plane[cr_near + other].to_i32() + cr_plane[cr_far + other].to_i32()
         let (r, g, b) = ycbcr_to_rgb_scalar(
             y_plane[y_off + x].to_i32(),
-            (3 * cb_a + cb_b + 8) >> 4,
-            (3 * cr_a + cr_b + 8) >> 4,
+            (3 * cb_a + cb_b + bias) >> 4,
+            (3 * cr_a + cr_b + bias) >> 4,
         )
         write_pixel_rgb(r, g, b, fmt, mut dst, dst_off + x * bpp)
         x += 1

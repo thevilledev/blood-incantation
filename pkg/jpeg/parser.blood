@@ -107,6 +107,7 @@ priv fn detect_subsampling(comp_count: u8, comps: [ComponentSpec; 4]) -> Subsamp
         if comps[0].h_samp == 1 && comps[0].v_samp == 1 { return .S444 }
         if comps[0].h_samp == 2 && comps[0].v_samp == 1 { return .S422 }
         if comps[0].h_samp == 2 && comps[0].v_samp == 2 { return .S420 }
+        if comps[0].h_samp == 1 && comps[0].v_samp == 2 { return .S440 }
     }
     .Other
 }
