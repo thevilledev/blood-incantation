@@ -23,6 +23,7 @@ pub enum Subsampling {
     S444,
     S422,
     S420,
+    S440,
     Other,
 }
 

@@ -8,8 +8,9 @@ priv fn clamp_u8(v: i32) -> u8 {
     v.to_u8()
 }
 
-// Fast 1D 8-point Loeffler IDCT butterfly operating on 8 lanes simultaneously in AVX2.
-// `s0..s7` are 8 vectors of 8 i32s; `round_add` and `shift` select Pass 1 (512, 10) or Pass 2 (16842752, 17).
+// Fast 1D 8-point libjpeg-turbo 13-bit Loeffler IDCT (`jpeg_idct_islow`) operating on 8 lanes
+// simultaneously in AVX2. `s0..s7` are 8 vectors of 8 i32s; `round_add` and `shift` select
+// Pass 1 (1024, 11) or Pass 2 (33685504, 18).
 @inline(always)
 @overflow(wrap)
 priv fn idct8_pass(
@@ -24,14 +25,14 @@ priv fn idct8_pass(
     round_add: simd<i32, 8>,
     shift: simd<i32, 8>,
 ) -> [simd<i32, 8>; 8] {
-    let sh12 = std.simd.i32x8.splat(12)
+    let sh13 = std.simd.i32x8.splat(13)
 
     // Even part
-    let p1e = (s2 + s6) * std.simd.i32x8.splat(2217)
-    let t2e = p1e + s6 * std.simd.i32x8.splat(-7567)
-    let t3e = p1e + s2 * std.simd.i32x8.splat(3135)
-    let t0e = (s0 + s4) << sh12
-    let t1e = (s0 - s4) << sh12
+    let p1e = (s2 + s6) * std.simd.i32x8.splat(4433)
+    let t2e = p1e + s6 * std.simd.i32x8.splat(-15137)
+    let t3e = p1e + s2 * std.simd.i32x8.splat(6270)
+    let t0e = (s0 + s4) << sh13
+    let t1e = (s0 - s4) << sh13
     let x0 = t0e + t3e + round_add
     let x3 = t0e - t3e + round_add
     let x1 = t1e + t2e + round_add
@@ -42,17 +43,17 @@ priv fn idct8_pass(
     let p4 = s5 + s1
     let p1o = s7 + s1
     let p2o = s5 + s3
-    let p5 = (p3 + p4) * std.simd.i32x8.splat(4816)
+    let p5 = (p3 + p4) * std.simd.i32x8.splat(9633)
 
-    let o0 = s7 * std.simd.i32x8.splat(1223)
-    let o1 = s5 * std.simd.i32x8.splat(8410)
-    let o2 = s3 * std.simd.i32x8.splat(12586)
-    let o3 = s1 * std.simd.i32x8.splat(6149)
+    let o0 = s7 * std.simd.i32x8.splat(2446)
+    let o1 = s5 * std.simd.i32x8.splat(16819)
+    let o2 = s3 * std.simd.i32x8.splat(25172)
+    let o3 = s1 * std.simd.i32x8.splat(12299)
 
-    let q1 = p5 + p1o * std.simd.i32x8.splat(-3685)
-    let q2 = p5 + p2o * std.simd.i32x8.splat(-10497)
-    let q3 = p3 * std.simd.i32x8.splat(-8034)
-    let q4 = p4 * std.simd.i32x8.splat(-1597)
+    let q1 = p5 + p1o * std.simd.i32x8.splat(-7373)
+    let q2 = p5 + p2o * std.simd.i32x8.splat(-20995)
+    let q3 = p3 * std.simd.i32x8.splat(-16069)
+    let q4 = p4 * std.simd.i32x8.splat(-3196)
 
     let t3 = o3 + q1 + q4
     let t2 = o2 + q2 + q3
@@ -82,24 +83,24 @@ priv fn idct8_pass_top4(
     round_add: simd<i32, 8>,
     shift: simd<i32, 8>,
 ) -> [simd<i32, 8>; 8] {
-    let sh12 = std.simd.i32x8.splat(12)
+    let sh13 = std.simd.i32x8.splat(13)
 
-    let t0e = s0 << sh12
-    let t2e = s2 * std.simd.i32x8.splat(2217)
-    let t3e = s2 * std.simd.i32x8.splat(5352)
+    let t0e = s0 << sh13
+    let t2e = s2 * std.simd.i32x8.splat(4433)
+    let t3e = s2 * std.simd.i32x8.splat(10703)
     let x0 = t0e + t3e + round_add
     let x3 = t0e - t3e + round_add
     let x1 = t0e + t2e + round_add
     let x2 = t0e - t2e + round_add
 
-    let p5 = (s3 + s1) * std.simd.i32x8.splat(4816)
-    let o2 = s3 * std.simd.i32x8.splat(12586)
-    let o3 = s1 * std.simd.i32x8.splat(6149)
+    let p5 = (s3 + s1) * std.simd.i32x8.splat(9633)
+    let o2 = s3 * std.simd.i32x8.splat(25172)
+    let o3 = s1 * std.simd.i32x8.splat(12299)
 
-    let q1 = p5 + s1 * std.simd.i32x8.splat(-3685)
-    let q2 = p5 + s3 * std.simd.i32x8.splat(-10497)
-    let q3 = s3 * std.simd.i32x8.splat(-8034)
-    let q4 = s1 * std.simd.i32x8.splat(-1597)
+    let q1 = p5 + s1 * std.simd.i32x8.splat(-7373)
+    let q2 = p5 + s3 * std.simd.i32x8.splat(-20995)
+    let q3 = s3 * std.simd.i32x8.splat(-16069)
+    let q4 = s1 * std.simd.i32x8.splat(-3196)
 
     let t3 = o3 + q1 + q4
     let t2 = o2 + q2 + q3
@@ -196,10 +197,10 @@ priv fn idct8_dequant(coeffs: [i16], base: u64, k_max: u8, mut dst: [u8], origin
     let r2 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coeffs, base + 16))
     let r3 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coeffs, base + 24))
 
-    let pass1_round = std.simd.i32x8.splat(512)
-    let pass1_shift = std.simd.i32x8.splat(10)
-    let pass2_round = std.simd.i32x8.splat(16842752)
-    let pass2_shift = std.simd.i32x8.splat(17)
+    let pass1_round = std.simd.i32x8.splat(1024)
+    let pass1_shift = std.simd.i32x8.splat(11)
+    let pass2_round = std.simd.i32x8.splat(33685504)
+    let pass2_shift = std.simd.i32x8.splat(18)
 
     if k_max <= 9 {
         // Zigzag 0..9 only occupies top-left 4x4 (rows 0..3, cols 0..3).
@@ -234,59 +235,91 @@ priv fn idct8_with_quant(coeffs: [i16], base: u64, q_nat: [i32], mut dst: [u8], 
     let r6 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coeffs, base + 48)) * std.simd.i32x8.load_slice(q_nat, 48)
     let r7 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coeffs, base + 56)) * std.simd.i32x8.load_slice(q_nat, 56)
 
-    let mid = idct8_pass(r0, r1, r2, r3, r4, r5, r6, r7, std.simd.i32x8.splat(512), std.simd.i32x8.splat(10))
+    let mid = idct8_pass(r0, r1, r2, r3, r4, r5, r6, r7, std.simd.i32x8.splat(1024), std.simd.i32x8.splat(11))
     let tr = transpose_8x8_i32(mid)
-    let out_cols = idct8_pass(tr[0], tr[1], tr[2], tr[3], tr[4], tr[5], tr[6], tr[7], std.simd.i32x8.splat(16842752), std.simd.i32x8.splat(17))
+    let out_cols = idct8_pass(tr[0], tr[1], tr[2], tr[3], tr[4], tr[5], tr[6], tr[7], std.simd.i32x8.splat(33685504), std.simd.i32x8.splat(18))
     store_idct8_cols(out_cols, mut dst, origin, stride)
 }
 
-// Precomputed 12-bit integer cosine basis tables for scaled IDCT M in 2..=7:
-// BASIS_M[x * M + u] = round(4096 * a(u) * cos((2*x + 1) * u * pi / (2*M)))
-// where a(0) = 1, a(u>0) = sqrt(2).
-
-priv const BASIS_2: [i32; 4] = [
-    4096,  4096,
-    4096, -4096,
-]
+// Exact libjpeg-turbo scaled IDCT basis tables (matching `jidctint.c` bit-for-bit).
+// `BASIS_3, 5, 6, 7, 10, 12, 14` use 13-bit scale (sh1=11, sh2=18).
 
 priv const BASIS_3: [i32; 9] = [
-    4096,  5017,  2896,
-    4096,     0, -5793,
-    4096, -5017,  2896,
-]
-
-priv const BASIS_4: [i32; 16] = [
-    4096,  5352,  4096,  2217,
-    4096,  2217, -4096, -5352,
-    4096, -2217, -4096,  5352,
-    4096, -5352,  4096, -2217,
+    8192,  10033,   5793,
+    8192,      0, -11586,
+    8192, -10033,   5793,
 ]
 
 priv const BASIS_5: [i32; 25] = [
-    4096,  5509,  4686,  3405,  1790,
-    4096,  3405, -1790, -5509, -4686,
-    4096,     0, -5793,     0,  5793,
-    4096, -3405, -1790,  5509, -4686,
-    4096, -5509,  4686, -3405,  1790,
+    8192,  11019,   9372,   6810,   3580,
+    8192,   6810,  -3580, -11018,  -9372,
+    8192,      0, -11584,      0,  11584,
+    8192,  -6810,  -3580,  11018,  -9372,
+    8192, -11019,   9372,  -6810,   3580,
 ]
 
 priv const BASIS_6: [i32; 36] = [
-    4096,  5595,  5017,  4096,  2896,  1499,
-    4096,  4096,     0, -4096, -5793, -4096,
-    4096,  1499, -5017, -4096,  2896,  5595,
-    4096, -1499, -5017,  4096,  2896, -5595,
-    4096, -4096,     0,  4096, -5793,  4096,
-    4096, -5595,  5017, -4096,  2896, -1499,
+    8192,  11190,  10033,   8192,   5793,   2998,
+    8192,   8192,      0,  -8192, -11586,  -8192,
+    8192,   2998, -10033,  -8192,   5793,  11190,
+    8192,  -2998, -10033,   8192,   5793, -11190,
+    8192,  -8192,      0,   8192, -11586,   8192,
+    8192, -11190,  10033,  -8192,   5793,  -2998,
 ]
 
 priv const BASIS_7: [i32; 49] = [
-    4096,  5648,  5219,  4529,  3612,  2513,  1289,
-    4096,  4529,  1289, -2513, -5219, -5648, -3612,
-    4096,  2513, -3612, -5648, -1289,  4529,  5219,
-    4096,     0, -5793,     0,  5793,     0, -5793,
-    4096, -2513, -3612,  5648, -1289, -4529,  5219,
-    4096, -4529,  1289,  2513, -5219,  5648, -3612,
-    4096, -5648,  5219, -4529,  3612, -2513,  1289,
+    8192,  11295,  10438,   9058,   7223,   5027,   2578,
+    8192,   9058,   2578,  -5027, -10438, -11295,  -7223,
+    8192,   5027,  -7223, -11295,  -2578,   9058,  10438,
+    8192,      0, -11585,      0,  11585,      0, -11585,
+    8192,  -5027,  -7223,  11295,  -2578,  -9058,  10438,
+    8192,  -9058,   2578,   5027, -10438,  11295,  -7223,
+    8192, -11295,  10438,  -9058,   7223,  -5027,   2578,
+]
+
+priv const BASIS_10: [i32; 80] = [
+    8192,  11443,  11019,  10322,   9373,   8192,   6810,   5260,
+    8192,  10323,   6810,   1812,  -3580,  -8192, -11018, -11442,
+    8192,   8192,      0,  -8192, -11586,  -8192,      0,   8192,
+    8192,   5260,  -6810, -11442,  -3580,   8192,  11018,   1812,
+    8192,   1812, -11019,  -5260,   9373,   8192,  -6810, -10322,
+    8192,  -1812, -11019,   5260,   9373,  -8192,  -6810,  10322,
+    8192,  -5260,  -6810,  11442,  -3580,  -8192,  11018,  -1812,
+    8192,  -8192,      0,   8192, -11586,   8192,      0,  -8192,
+    8192, -10323,   6810,  -1812,  -3580,   8192, -11018,  11442,
+    8192, -11443,  11019, -10322,   9373,  -8192,   6810,  -5260,
+]
+
+priv const BASIS_12: [i32; 96] = [
+    8192,  11487,  11190,  10703,  10033,   9192,   8192,   7053,
+    8192,  10703,   8192,   4433,      0,  -4433,  -8192, -10703,
+    8192,   9192,   2998,  -4433, -10033, -11485,  -8192,  -1512,
+    8192,   7053,  -2998, -10703, -10033,  -1512,   8192,  11486,
+    8192,   4433,  -8192, -10704,      0,  10704,   8192,  -4433,
+    8192,   1513, -11190,  -4433,  10033,   7053,  -8192,  -9191,
+    8192,  -1513, -11190,   4433,  10033,  -7053,  -8192,   9191,
+    8192,  -4433,  -8192,  10704,      0, -10704,   8192,   4433,
+    8192,  -7053,  -2998,  10703, -10033,   1512,   8192, -11486,
+    8192,  -9192,   2998,   4433, -10033,  11485,  -8192,   1512,
+    8192, -10703,   8192,  -4433,      0,   4433,  -8192,  10703,
+    8192, -11487,  11190, -10703,  10033,  -9192,   8192,  -7053,
+]
+
+priv const BASIS_14: [i32; 112] = [
+    8192,  11513,  11295,  10935,  10438,   9810,   9058,   8192,
+    8192,  10935,   9058,   6164,   2578,  -1297,  -5026,  -8192,
+    8192,   9810,   5027,  -1297,  -7223, -10934, -11295,  -8192,
+    8192,   8192,      0,  -8192, -11586,  -8192,      0,   8192,
+    8192,   6164,  -5027, -11512,  -7223,   3826,  11295,   8192,
+    8192,   3826,  -9058,  -9809,   2578,  11512,   5026,  -8192,
+    8192,   1297, -11295,  -3826,  10438,   6164,  -9058,  -8192,
+    8192,  -1297, -11295,   3826,  10438,  -6164,  -9058,   8192,
+    8192,  -3826,  -9058,   9809,   2578, -11512,   5026,   8192,
+    8192,  -6164,  -5027,  11512,  -7223,  -3826,  11295,  -8192,
+    8192,  -8192,      0,   8192, -11586,   8192,      0,  -8192,
+    8192,  -9810,   5027,   1297,  -7223,  10934, -11295,   8192,
+    8192, -10935,   9058,  -6164,   2578,   1297,  -5026,   8192,
+    8192, -11513,  11295, -10935,  10438,  -9810,   9058,  -8192,
 ]
 
 @overflow(wrap)
@@ -296,43 +329,173 @@ priv fn idct_scaled_mxm(
     q_nat: [i32],
     apply_quant: bool,
     m: u64,
+    k: u64,
+    sh1: i32,
+    sh2: i32,
     basis: [i32],
     mut dst: [u8],
     origin: u64,
     stride: u64,
 ) {
-    let tmp: [i32; 49] = [0; 49]
-    // Pass 1: 1D IDCT on each of the M columns.
-    for x: u64 in 0..m {
+    let tmp: [i32; 112] = [0; 112]
+    let r1: i32 = 1 << (sh1 - 1)
+    let r2: i32 = 1 << (sh2 - 1)
+    // Pass 1: 1D IDCT on each of the K input columns producing M rows.
+    for x: u64 in 0..k {
         for y: u64 in 0..m {
             let sum: i32 = 0
-            let b_row = y * m
-            for v: u64 in 0..m {
+            let b_row = y * k
+            for v: u64 in 0..k {
                 let c_idx = v * 8 + x
                 let c = coeffs[base + c_idx].to_i32()
                 let dq = if apply_quant { c * q_nat[c_idx] } else { c }
                 sum += dq * basis[b_row + v]
             }
-            tmp[y * m + x] = (sum + 512) >> 10
+            tmp[y * k + x] = (sum + r1) >> sh1
         }
     }
-    // Pass 2: 1D IDCT on each of the M rows.
+    // Pass 2: 1D IDCT on each of the M rows producing M columns.
     let off = origin
     for y: u64 in 0..m {
-        let t_row = y * m
+        let t_row = y * k
         for x: u64 in 0..m {
             let sum: i32 = 0
-            let b_row = x * m
-            for u: u64 in 0..m {
+            let b_row = x * k
+            for u: u64 in 0..k {
                 sum += tmp[t_row + u] * basis[b_row + u]
             }
-            dst[off + x] = clamp_u8((sum + 16842752) >> 17)
+            dst[off + x] = clamp_u8(((sum + r2) >> sh2) + 128)
         }
         off += stride
     }
 }
 
-// Unified scaled IDCT dispatcher for scale in 1..=8.
+// Unified scaled IDCT dispatcher for output block sizes 1..=8, 10, 12, 14.
+// Fast AVX2/SIMD 4x4 scaled IDCT matching libjpeg-turbo's jpeg_idct_4x4 bit-for-bit.
+@overflow(wrap)
+priv fn idct_4x4_simd(
+    coeffs: [i16],
+    base: u64,
+    q_nat: [i32],
+    apply_quant: bool,
+    mut dst: [u8],
+    origin: u64,
+    stride: u64,
+) {
+    let r0 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coeffs, base))
+    let r1 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coeffs, base + 8))
+    let r2 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coeffs, base + 16))
+    let r3 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coeffs, base + 24))
+    let r5 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coeffs, base + 40))
+    let r6 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coeffs, base + 48))
+    let r7 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coeffs, base + 56))
+    if apply_quant {
+        r0 = r0 * std.simd.i32x8.load_slice(q_nat, 0)
+        r1 = r1 * std.simd.i32x8.load_slice(q_nat, 8)
+        r2 = r2 * std.simd.i32x8.load_slice(q_nat, 16)
+        r3 = r3 * std.simd.i32x8.load_slice(q_nat, 24)
+        r5 = r5 * std.simd.i32x8.load_slice(q_nat, 40)
+        r6 = r6 * std.simd.i32x8.load_slice(q_nat, 48)
+        r7 = r7 * std.simd.i32x8.load_slice(q_nat, 56)
+    }
+
+    // Pass 1 (columns): 8 columns x 8 rows -> 4 rows of 8 i32s, sh1 = 12, r1 = 2048.
+    let sh14 = std.simd.i32x8.splat(14)
+    let rnd1 = std.simd.i32x8.splat(2048)
+    let sh12 = std.simd.i32x8.splat(12)
+    let dc = r0 << sh14
+    let ev = r2 * std.simd.i32x8.splat(15137) - r6 * std.simd.i32x8.splat(6270)
+    let e0 = dc + ev
+    let e1 = dc - ev
+    let o0 = r1 * std.simd.i32x8.splat(20995) + r3 * std.simd.i32x8.splat(7373)
+        - r5 * std.simd.i32x8.splat(4926) - r7 * std.simd.i32x8.splat(4176)
+    let o1 = r1 * std.simd.i32x8.splat(8697) - r3 * std.simd.i32x8.splat(17799)
+        + r5 * std.simd.i32x8.splat(11893) - r7 * std.simd.i32x8.splat(1730)
+
+    let a0 = std.simd.i32x8.to_array((e0 + o0 + rnd1) >> sh12)
+    let a1 = std.simd.i32x8.to_array((e1 + o1 + rnd1) >> sh12)
+    let a2 = std.simd.i32x8.to_array((e1 - o1 + rnd1) >> sh12)
+    let a3 = std.simd.i32x8.to_array((e0 - o0 + rnd1) >> sh12)
+
+    // Pass 2 (rows): 4 rows x 8 cols -> 4x4 u8, sh2 = 19, r2 = 262144 + 128<<19 = 67371008.
+    let c0 = std.simd.i32x4.from_array([a0[0], a1[0], a2[0], a3[0]])
+    let c1 = std.simd.i32x4.from_array([a0[1], a1[1], a2[1], a3[1]])
+    let c2 = std.simd.i32x4.from_array([a0[2], a1[2], a2[2], a3[2]])
+    let c3 = std.simd.i32x4.from_array([a0[3], a1[3], a2[3], a3[3]])
+    let c5 = std.simd.i32x4.from_array([a0[5], a1[5], a2[5], a3[5]])
+    let c6 = std.simd.i32x4.from_array([a0[6], a1[6], a2[6], a3[6]])
+    let c7 = std.simd.i32x4.from_array([a0[7], a1[7], a2[7], a3[7]])
+
+    let sh14_4 = std.simd.i32x4.splat(14)
+    let rnd2 = std.simd.i32x4.splat(67371008)
+    let sh19 = std.simd.i32x4.splat(19)
+    let dcr = c0 << sh14_4
+    let evr = c2 * std.simd.i32x4.splat(15137) - c6 * std.simd.i32x4.splat(6270)
+    let e0r = dcr + evr
+    let e1r = dcr - evr
+    let o0r = c1 * std.simd.i32x4.splat(20995) + c3 * std.simd.i32x4.splat(7373)
+        - c5 * std.simd.i32x4.splat(4926) - c7 * std.simd.i32x4.splat(4176)
+    let o1r = c1 * std.simd.i32x4.splat(8697) - c3 * std.simd.i32x4.splat(17799)
+        + c5 * std.simd.i32x4.splat(11893) - c7 * std.simd.i32x4.splat(1730)
+
+    let col0 = std.simd.i32x4.to_array((e0r + o0r + rnd2) >> sh19)
+    let col1 = std.simd.i32x4.to_array((e1r + o1r + rnd2) >> sh19)
+    let col2 = std.simd.i32x4.to_array((e1r - o1r + rnd2) >> sh19)
+    let col3 = std.simd.i32x4.to_array((e0r - o0r + rnd2) >> sh19)
+
+    let off = origin
+    for y: u64 in 0..4 {
+        dst[off] = clamp_u8(col0[y])
+        dst[off + 1] = clamp_u8(col1[y])
+        dst[off + 2] = clamp_u8(col2[y])
+        dst[off + 3] = clamp_u8(col3[y])
+        off += stride
+    }
+}
+
+// Fast AVX2/SIMD 2x2 scaled IDCT matching libjpeg-turbo's jpeg_idct_2x2 bit-for-bit.
+@overflow(wrap)
+priv fn idct_2x2_simd(
+    coeffs: [i16],
+    base: u64,
+    q_nat: [i32],
+    apply_quant: bool,
+    mut dst: [u8],
+    origin: u64,
+    stride: u64,
+) {
+    let r0 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coeffs, base))
+    let r1 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coeffs, base + 8))
+    let r3 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coeffs, base + 24))
+    let r5 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coeffs, base + 40))
+    let r7 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coeffs, base + 56))
+    if apply_quant {
+        r0 = r0 * std.simd.i32x8.load_slice(q_nat, 0)
+        r1 = r1 * std.simd.i32x8.load_slice(q_nat, 8)
+        r3 = r3 * std.simd.i32x8.load_slice(q_nat, 24)
+        r5 = r5 * std.simd.i32x8.load_slice(q_nat, 40)
+        r7 = r7 * std.simd.i32x8.load_slice(q_nat, 56)
+    }
+
+    let dc = r0 << std.simd.i32x8.splat(15)
+    let od = r1 * std.simd.i32x8.splat(29692) - r3 * std.simd.i32x8.splat(10426)
+        + r5 * std.simd.i32x8.splat(6967) - r7 * std.simd.i32x8.splat(5906)
+    let rnd1 = std.simd.i32x8.splat(4096)
+    let sh13 = std.simd.i32x8.splat(13)
+    let a0 = std.simd.i32x8.to_array((dc + od + rnd1) >> sh13)
+    let a1 = std.simd.i32x8.to_array((dc - od + rnd1) >> sh13)
+
+    let e0 = a0[0] << 15
+    let o0 = a0[1] * 29692 - a0[3] * 10426 + a0[5] * 6967 - a0[7] * 5906
+    dst[origin] = clamp_u8(((e0 + o0 + 524288) >> 20) + 128)
+    dst[origin + 1] = clamp_u8(((e0 - o0 + 524288) >> 20) + 128)
+
+    let e1 = a1[0] << 15
+    let o1 = a1[1] * 29692 - a1[3] * 10426 + a1[5] * 6967 - a1[7] * 5906
+    dst[origin + stride] = clamp_u8(((e1 + o1 + 524288) >> 20) + 128)
+    dst[origin + stride + 1] = clamp_u8(((e1 - o1 + 524288) >> 20) + 128)
+}
+
 @overflow(wrap)
 priv fn idct_block(
     coeffs: [i16],
@@ -359,18 +522,36 @@ priv fn idct_block(
         dst[origin] = clamp_u8(((dq + 4) >> 3) + 128)
         return
     }
-    if scale == 2 {
-        idct_scaled_mxm(coeffs, base, q_nat, apply_quant, 2, BASIS_2, mut dst, origin, stride)
+    if !apply_quant && k_max == 0 {
+        let v = clamp_u8(((coeffs[base].to_i32() + 4) >> 3) + 128)
+        let m = scale.to_u64()
+        let off = origin
+        for _ in 0..m {
+            for x: u64 in 0..m {
+                dst[off + x] = v
+            }
+            off += stride
+        }
+        return
+    }
+    if scale == 4 {
+        idct_4x4_simd(coeffs, base, q_nat, apply_quant, mut dst, origin, stride)
+    } else if scale == 2 {
+        idct_2x2_simd(coeffs, base, q_nat, apply_quant, mut dst, origin, stride)
     } else if scale == 3 {
-        idct_scaled_mxm(coeffs, base, q_nat, apply_quant, 3, BASIS_3, mut dst, origin, stride)
-    } else if scale == 4 {
-        idct_scaled_mxm(coeffs, base, q_nat, apply_quant, 4, BASIS_4, mut dst, origin, stride)
+        idct_scaled_mxm(coeffs, base, q_nat, apply_quant, 3, 3, 11, 18, BASIS_3, mut dst, origin, stride)
     } else if scale == 5 {
-        idct_scaled_mxm(coeffs, base, q_nat, apply_quant, 5, BASIS_5, mut dst, origin, stride)
+        idct_scaled_mxm(coeffs, base, q_nat, apply_quant, 5, 5, 11, 18, BASIS_5, mut dst, origin, stride)
     } else if scale == 6 {
-        idct_scaled_mxm(coeffs, base, q_nat, apply_quant, 6, BASIS_6, mut dst, origin, stride)
+        idct_scaled_mxm(coeffs, base, q_nat, apply_quant, 6, 6, 11, 18, BASIS_6, mut dst, origin, stride)
+    } else if scale == 7 {
+        idct_scaled_mxm(coeffs, base, q_nat, apply_quant, 7, 7, 11, 18, BASIS_7, mut dst, origin, stride)
+    } else if scale == 10 {
+        idct_scaled_mxm(coeffs, base, q_nat, apply_quant, 10, 8, 11, 18, BASIS_10, mut dst, origin, stride)
+    } else if scale == 12 {
+        idct_scaled_mxm(coeffs, base, q_nat, apply_quant, 12, 8, 11, 18, BASIS_12, mut dst, origin, stride)
     } else {
-        idct_scaled_mxm(coeffs, base, q_nat, apply_quant, 7, BASIS_7, mut dst, origin, stride)
+        idct_scaled_mxm(coeffs, base, q_nat, apply_quant, 14, 8, 11, 18, BASIS_14, mut dst, origin, stride)
     }
 }
 
