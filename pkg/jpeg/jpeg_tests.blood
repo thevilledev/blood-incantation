@@ -529,3 +529,85 @@ test "invalid inputs and limits fail cleanly" {
     let r7 = try decode(trunc)
     assert r7 is .Err(.Malformed)
 }
+
+priv fn make_truncated_huge_jpeg(width: u16, height: u16, progressive: bool, ac_only: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(0xFF)
+    out.push(0xD8)
+    // DQT
+    out.push(0xFF)
+    out.push(0xDB)
+    push_u16_be(mut out, 67)
+    out.push(0)
+    for _: u64 in 0..64 { out.push(4) }
+    // SOF0 or SOF2 (4:2:0)
+    out.push(0xFF)
+    out.push(if progressive { 0xC2 } else { 0xC0 })
+    push_u16_be(mut out, 17)
+    out.push(8)
+    push_u16_be(mut out, height)
+    push_u16_be(mut out, width)
+    out.push(3)
+    out.push(1); out.push(0x22); out.push(0)
+    out.push(2); out.push(0x11); out.push(0)
+    out.push(3); out.push(0x11); out.push(0)
+    if ac_only {
+        for c: u8 in 1..=3 {
+            out.push(0xFF); out.push(0xDA)
+            push_u16_be(mut out, 8)
+            out.push(1); out.push(c); out.push(0x00)
+            out.push(1); out.push(63); out.push(0)
+            for _: u64 in 0..16 { out.push(0x00) }
+        }
+    } else {
+        out.push(0xFF); out.push(0xDA)
+        push_u16_be(mut out, 12)
+        out.push(3)
+        out.push(1); out.push(0x00)
+        out.push(2); out.push(0x00)
+        out.push(3); out.push(0x00)
+        out.push(0)
+        out.push(if progressive { 0 } else { 63 })
+        out.push(0)
+        for _: u64 in 0..8 { out.push(0x00) }
+    }
+    out.push(0xFF)
+    out.push(0xD9)
+    out
+}
+
+test "truncated huge-dimension jpegs fail before large allocation" {
+    let base_trunc = make_truncated_huge_jpeg(16000, 6000, false, false)
+    let r1 = try decode(base_trunc)
+    assert r1 is .Err(.Malformed)
+    let r2 = provide { std.tasks.PoolTasks } {
+        try decode_parallel(base_trunc)
+    }
+    assert r2 is .Err(.Malformed)
+
+    let prog_trunc = make_truncated_huge_jpeg(16000, 6000, true, false)
+    let r3 = try decode(prog_trunc)
+    assert r3 is .Err(.Malformed)
+    let r4 = provide { std.tasks.PoolTasks } {
+        try decode_parallel(prog_trunc)
+    }
+    assert r4 is .Err(.Malformed)
+
+    let prog_ac_only = make_truncated_huge_jpeg(16000, 6000, true, true)
+    let r5 = try decode(prog_ac_only)
+    assert r5 is .Err(.Malformed)
+}
+
+test "4:2:0 row-aligned restart parallel clamps bottom-row chroma without padding tint" {
+    // 64x74 -> mcu_w=4, mcu_h=5 (even non-multiple-of-16 height -> final MCU has 6 padded rows / 3 padded chroma rows).
+    // DRI=4 -> 5 row-aligned restart spans, selecting `decode_baseline_parallel_rst_rows`.
+    let jpg = make_test_baseline_jpeg(64, 74, .S420, 4)
+    let opts = Options { format: .Rgba8, fancy_upsampling: true }
+    let ser = decode_with(jpg, opts)?
+    let par = provide { std.tasks.PoolTasks } {
+        decode_parallel_with(jpg, opts)?
+    }
+    assert ser.width == 64 && ser.height == 74
+    assert par.width == 64 && par.height == 74
+    assert ser.pixels == par.pixels
+}

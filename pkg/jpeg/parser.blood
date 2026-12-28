@@ -213,6 +213,7 @@ priv fn parse_jpeg(data: [u8], limits: Limits, header_only: bool) -> ParsedJpeg 
     let quant_defined: [bool; 4] = [false; 4]
     let comp_quant: [[u16; 64]; 4] = [[0; 64]; 4]
     let comp_quant_set: [bool; 4] = [false; 4]
+    let comp_has_dc: [bool; 4] = [false; 4]
     let dc_defs: [RawHuffDef; 4] = [empty_raw_huff(), empty_raw_huff(), empty_raw_huff(), empty_raw_huff()]
     let ac_defs: [RawHuffDef; 4] = [empty_raw_huff(), empty_raw_huff(), empty_raw_huff(), empty_raw_huff()]
     let scans: Vec<ScanRecord> = []
@@ -368,6 +369,11 @@ priv fn parse_jpeg(data: [u8], limits: Limits, header_only: bool) -> ParsedJpeg 
                 if ss > 0 && ns != 1 { fail .Malformed }
                 if ah != 0 && ah != al + 1 { fail .Malformed }
             }
+            if ss == 0 && ah == 0 {
+                for i: u64 in 0..ns.to_u64() {
+                    comp_has_dc[scan_comps[i].comp_idx.to_u64()] = true
+                }
+            }
 
             // Fast path: baseline single-scan interleaved with no restart markers
             // needs no pre-scan of the entropy segment; BitReader stops at EOI/marker.
@@ -414,7 +420,44 @@ priv fn parse_jpeg(data: [u8], limits: Limits, header_only: bool) -> ParsedJpeg 
     if !header_only {
         if scans.is_empty() { fail .Malformed }
         for i: u64 in 0..comp_count.to_u64() {
-            if !comp_quant_set[i] {
+            if !comp_quant_set[i] || !comp_has_dc[i] {
+                fail .Malformed
+            }
+        }
+        // Reject obviously truncated scans before callers allocate full image or coefficient buffers.
+        let mh = max_h.to_u64()
+        let mv = max_v.to_u64()
+        let mcu_w = (width.to_u64() + mh * 8 - 1) / (mh * 8)
+        let mcu_h = (height.to_u64() + mv * 8 - 1) / (mv * 8)
+        for s: u64 in 0..scans.len() {
+            let sc = scans[s]
+            let scan_blocks: u64 = if sc.comp_count == 1 {
+                let ci = sc.comps[0].comp_idx.to_u64()
+                let hs = comps[ci].h_samp.to_u64()
+                let vs = comps[ci].v_samp.to_u64()
+                let cw = (width.to_u64() * hs + mh - 1) / mh
+                let ch = (height.to_u64() * vs + mv - 1) / mv
+                ((cw + 7) / 8) * ((ch + 7) / 8)
+            } else {
+                let bpm: u64 = 0
+                for j: u64 in 0..sc.comp_count.to_u64() {
+                    let ci = sc.comps[j].comp_idx.to_u64()
+                    bpm += comps[ci].h_samp.to_u64() * comps[ci].v_samp.to_u64()
+                }
+                mcu_w * mcu_h * bpm
+            }
+            let min_bytes: u64 = if !progressive {
+                // Every baseline block requires at least 1 DC bit + 1 AC EOB bit.
+                (scan_blocks * 2 + 7) / 8
+            } else if sc.ss == 0 {
+                // Every progressive DC first/refinement block requires at least 1 bit.
+                (scan_blocks + 7) / 8
+            } else {
+                // Progressive AC EOB14 skips at most 32767 blocks per >=15-bit symbol.
+                (scan_blocks + 32766) / 32767
+            }
+            let avail = if sc.data_end > sc.data_start { sc.data_end - sc.data_start } else { 0 }
+            if avail < min_bytes {
                 fail .Malformed
             }
         }

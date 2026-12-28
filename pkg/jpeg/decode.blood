@@ -384,12 +384,21 @@ priv fn decode_baseline_serial(
             if my > 0 {
                 let prev_last_y = my * (2 * su) - 1
                 if prev_last_y < out_h {
-                    render_ycc_420_row_split(
-                        prev_y_last, 0,
-                        prev_cb_last, 0, cb_strip, 0,
-                        prev_cr_last, 0, cr_strip, 0,
-                        out_w, chroma_w, options.format, mut out, prev_last_y * row_bytes,
-                    )
+                    if prev_last_y + 1 >= out_h {
+                        render_ycc_420_row(
+                            prev_y_last, 0,
+                            prev_cb_last, 0, 0,
+                            prev_cr_last, 0, 0,
+                            out_w, chroma_w, true, options.format, mut out, prev_last_y * row_bytes,
+                        )
+                    } else {
+                        render_ycc_420_row_split(
+                            prev_y_last, 0,
+                            prev_cb_last, 0, cb_strip, 0,
+                            prev_cr_last, 0, cr_strip, 0,
+                            out_w, chroma_w, options.format, mut out, prev_last_y * row_bytes,
+                        )
+                    }
                 }
             }
             // Render rows `0 .. 2*su - 1` (all except the last row if `my + 1 < mcu_h`).
@@ -701,7 +710,9 @@ priv fn decode_baseline_parallel_rst_rows(
                     render_ycc_420_row(ys, y_off, cbs, near_off, far_off, crs, near_off, far_off, out_w, chroma_w, true, options.format, mut chunk, dst_off)
                 }
             } else {
-                if cr_idx + 1 < total_c_rows {
+                if gy + 1 >= out_h {
+                    render_ycc_420_row(ys, y_off, cbs, near_off, near_off, crs, near_off, near_off, out_w, chroma_w, true, options.format, mut chunk, dst_off)
+                } else if cr_idx + 1 < total_c_rows {
                     let far_off = (cr_idx + 1) * c_stride
                     render_ycc_420_row(ys, y_off, cbs, near_off, far_off, crs, near_off, far_off, out_w, chroma_w, true, options.format, mut chunk, dst_off)
                 } else if span_idx + 1 < span_planes.len() {
