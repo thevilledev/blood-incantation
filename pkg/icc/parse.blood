@@ -606,12 +606,37 @@ priv fn push_gamma_tag(mut b: std.bytes.Bytes, gamma: f64) {
     b.push_u16_be(0)
 }
 
-/// Encodes a matrix-TRC RGB profile as a valid ICC v4 binary blob.
-pub fn encode_matrix_rgb_icc(r: Xyz, g: Xyz, b: Xyz, srgb_curve: bool, gamma: f64) -> Vec<u8> {
-    let tags = std.bytes.Bytes.new()
-    // 7 tags: wtpt, rXYZ, gXYZ, bXYZ, rTRC, gTRC, bTRC (TRCs share one payload)
-    let header_and_table: u32 = 128 + 4 + 7 * 12
+priv fn push_mluc_tag(mut b: std.bytes.Bytes, text: str) -> u32 {
+    let raw: [u8] = text
+    let str_len = (raw.len() * 2).to_u32()
+    b.push_u32_be(sig4('m', 'l', 'u', 'c'))
+    b.push_u32_be(0)
+    b.push_u32_be(1) // 1 record
+    b.push_u32_be(12) // record size
+    b.push_u16_be(0x656E) // 'en'
+    b.push_u16_be(0x5553) // 'US'
+    b.push_u32_be(str_len)
+    b.push_u32_be(28) // string offset from start of mluc tag
+    for i in 0..raw.len() {
+        b.push_byte(0)
+        b.push_byte(raw[i])
+    }
+    let tag_size: u32 = 28 + str_len
+    let pad = (4 - (tag_size % 4)) % 4
+    for _ in 0..pad { b.push_byte(0) }
+    tag_size
+}
 
+/// Encodes a matrix-TRC RGB profile as a valid ICC v4 binary blob.
+pub fn encode_matrix_rgb_icc(r: Xyz, g: Xyz, b: Xyz, srgb_curve: bool, gamma: f64, desc: str = "RGB Profile") -> Vec<u8> {
+    let tags = std.bytes.Bytes.new()
+    // 9 tags: desc, cprt, wtpt, rXYZ, gXYZ, bXYZ, rTRC, gTRC, bTRC (TRCs share one payload)
+    let header_and_table: u32 = 128 + 4 + 9 * 12
+
+    let desc_off = header_and_table + tags.len().to_u32()
+    let desc_size = push_mluc_tag(mut tags, desc)
+    let cprt_off = header_and_table + tags.len().to_u32()
+    let cprt_size = push_mluc_tag(mut tags, "Public Domain")
     let wtpt_off = header_and_table + tags.len().to_u32()
     push_xyz_tag(mut tags, Xyz { x: D50_X, y: D50_Y, z: D50_Z })
     let r_off = header_and_table + tags.len().to_u32()
@@ -648,7 +673,13 @@ pub fn encode_matrix_rgb_icc(r: Xyz, g: Xyz, b: Xyz, srgb_curve: bool, gamma: f6
     for _ in 0..48 { out.push_byte(0) } // creator..reserved
 
     // Tag table
-    out.push_u32_be(7)
+    out.push_u32_be(9)
+    out.push_u32_be(sig4('d', 'e', 's', 'c'))
+    out.push_u32_be(desc_off)
+    out.push_u32_be(desc_size)
+    out.push_u32_be(sig4('c', 'p', 'r', 't'))
+    out.push_u32_be(cprt_off)
+    out.push_u32_be(cprt_size)
     out.push_u32_be(sig4('w', 't', 'p', 't'))
     out.push_u32_be(wtpt_off)
     out.push_u32_be(20)
@@ -680,7 +711,7 @@ pub fn encode_srgb_icc() -> Vec<u8> {
     let .Some(r) = p.r_xyz else { return [] }
     let .Some(g) = p.g_xyz else { return [] }
     let .Some(b) = p.b_xyz else { return [] }
-    encode_matrix_rgb_icc(r, g, b, true, 0.0)
+    encode_matrix_rgb_icc(r, g, b, true, 0.0, p.description)
 }
 
 pub fn encode_display_p3_icc() -> Vec<u8> {
@@ -688,7 +719,7 @@ pub fn encode_display_p3_icc() -> Vec<u8> {
     let .Some(r) = p.r_xyz else { return [] }
     let .Some(g) = p.g_xyz else { return [] }
     let .Some(b) = p.b_xyz else { return [] }
-    encode_matrix_rgb_icc(r, g, b, true, 0.0)
+    encode_matrix_rgb_icc(r, g, b, true, 0.0, p.description)
 }
 
 pub fn encode_adobe_rgb_icc() -> Vec<u8> {
@@ -696,5 +727,5 @@ pub fn encode_adobe_rgb_icc() -> Vec<u8> {
     let .Some(r) = p.r_xyz else { return [] }
     let .Some(g) = p.g_xyz else { return [] }
     let .Some(b) = p.b_xyz else { return [] }
-    encode_matrix_rgb_icc(r, g, b, false, 563.0 / 256.0)
+    encode_matrix_rgb_icc(r, g, b, false, 563.0 / 256.0, p.description)
 }
