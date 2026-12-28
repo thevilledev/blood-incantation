@@ -1,0 +1,440 @@
+/// Fast ICC color profile transform engine.
+namespace incantation.icc
+
+priv const LUT_SIZE: u64 = 4096
+priv const LUT_MAX: f32 = 4095.0
+
+/// PCS XYZ D50 (0..1.99997) <-> CIE Lab D50 (L*: 0..100, a*, b*: -128..127).
+priv fn lab_f(t: f64) -> f64 {
+    if t > 216.0 / 24389.0 { std.f64.pow(t, 1.0 / 3.0) } else { (841.0 / 108.0) * t + 4.0 / 29.0 }
+}
+
+priv fn lab_f_inv(t: f64) -> f64 {
+    if t > 6.0 / 29.0 { t * t * t } else { (108.0 / 841.0) * (t - 4.0 / 29.0) }
+}
+
+pub fn xyz_d50_to_lab(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
+    let fx = lab_f(x / D50_X)
+    let fy = lab_f(y / D50_Y)
+    let fz = lab_f(z / D50_Z)
+    (116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz))
+}
+
+pub fn lab_to_xyz_d50(l: f64, a: f64, b: f64) -> (f64, f64, f64) {
+    let fy = (l + 16.0) / 116.0
+    let fx = fy + a / 500.0
+    let fz = fy - b / 200.0
+    (lab_f_inv(fx) * D50_X, lab_f_inv(fy) * D50_Y, lab_f_inv(fz) * D50_Z)
+}
+
+/// ICC PCS normalized encoding (0..1) <-> physical XYZ D50 (0..1.99997) or Lab (L:0..100, a/b:-128..127).
+priv const PCS_XYZ_SCALE: f64 = 65535.0 / 32768.0
+
+priv fn pcs_to_xyz(pcs: Pcs, v0: f64, v1: f64, v2: f64, is_v2_lab: bool) -> (f64, f64, f64) {
+    match pcs {
+        .Xyz => (v0 * PCS_XYZ_SCALE, v1 * PCS_XYZ_SCALE, v2 * PCS_XYZ_SCALE),
+        .Lab => {
+            let l = if is_v2_lab { v0 * (65535.0 / 65280.0) * 100.0 } else { v0 * 100.0 }
+            let a = if is_v2_lab { v1 * (65535.0 / 256.0) - 128.0 } else { v1 * 255.0 - 128.0 }
+            let b = if is_v2_lab { v2 * (65535.0 / 256.0) - 128.0 } else { v2 * 255.0 - 128.0 }
+            lab_to_xyz_d50(l, a, b)
+        },
+    }
+}
+
+priv fn xyz_to_pcs(pcs: Pcs, x: f64, y: f64, z: f64, is_v2_lab: bool) -> (f64, f64, f64) {
+    match pcs {
+        .Xyz => (clamp01(x / PCS_XYZ_SCALE), clamp01(y / PCS_XYZ_SCALE), clamp01(z / PCS_XYZ_SCALE)),
+        .Lab => {
+            let lab = xyz_d50_to_lab(x, y, z)
+            if is_v2_lab {
+                (
+                    clamp01(lab.0 / 100.0 * (65280.0 / 65535.0)),
+                    clamp01((lab.1 + 128.0) * (256.0 / 65535.0)),
+                    clamp01((lab.2 + 128.0) * (256.0 / 65535.0)),
+                )
+            } else {
+                (
+                    clamp01(lab.0 / 100.0),
+                    clamp01((lab.1 + 128.0) / 255.0),
+                    clamp01((lab.2 + 128.0) / 255.0),
+                )
+            }
+        },
+    }
+}
+
+priv fn intent_index(intent: Intent) -> u64 {
+    match intent {
+        .Perceptual => 0,
+        .RelativeColorimetric | .AbsoluteColorimetric => 1,
+        .Saturation => 2,
+    }
+}
+
+priv fn pick_lut(luts: [Option<LutStage>; 3], intent: Intent) -> Option<u64> {
+    let idx = intent_index(intent)
+    if luts[idx].is_some() { return .Some(idx) }
+    if luts[0].is_some() { return .Some(0) }
+    if luts[1].is_some() { return .Some(1) }
+    if luts[2].is_some() { return .Some(2) }
+    .None
+}
+
+priv fn has_matrix_trc(p: Profile) -> bool {
+    p.color_space == .Rgb
+        && p.r_xyz.is_some()
+        && p.g_xyz.is_some()
+        && p.b_xyz.is_some()
+        && p.r_trc.is_some()
+        && p.g_trc.is_some()
+        && p.b_trc.is_some()
+}
+
+/// Fast-path precomputed matrix-TRC RGB -> RGB transform.
+priv struct FastRgbMatrix {
+    in_r: Vec<f32>,
+    in_g: Vec<f32>,
+    in_b: Vec<f32>,
+    m: [f32; 9],
+    out_r: Vec<f32>,
+    out_g: Vec<f32>,
+    out_b: Vec<f32>,
+    out_r_curve: Curve,
+    out_g_curve: Curve,
+    out_b_curve: Curve,
+}
+
+@inline
+priv fn lut_lookup(lut: [f32], x0: f32) -> f32 {
+    let x = clamp01_f32(x0) * LUT_MAX
+    let i = x.to_u64()
+    if i + 1 >= lut.len() { return lut[lut.len() - 1] }
+    let t = x - i.to_f32()
+    lut[i] + (lut[i + 1] - lut[i]) * t
+}
+
+@inline
+priv fn inv_lut_lookup(lut: [f32], curve: Curve, x0: f32) -> f32 {
+    if !(x0 > 0.0) { return 0.0 }
+    if x0 < 0.002 { return curve.eval_inv(x0.to_f64()).to_f32() }
+    lut_lookup(lut, x0)
+}
+
+/// A compiled color transform between a source and destination ICC profile.
+pub struct Transform {
+    pub src_space: ColorSpace,
+    pub dst_space: ColorSpace,
+    pub intent: Intent,
+    priv fast_rgb: Option<FastRgbMatrix>,
+    priv src: Profile,
+    priv dst: Profile,
+    priv src_mat: Option<Mat3>,
+    priv dst_mat_inv: Option<Mat3>,
+    priv src_lut_idx: Option<u64>,
+    priv dst_lut_idx: Option<u64>,
+}
+
+priv fn abs_white_scale(src_wp: Xyz, dst_wp: Xyz) -> Mat3 {
+    let sx = if src_wp.x > 1e-6 && dst_wp.x > 1e-6 { src_wp.x / dst_wp.x } else { 1.0 }
+    let sy = if src_wp.y > 1e-6 && dst_wp.y > 1e-6 { src_wp.y / dst_wp.y } else { 1.0 }
+    let sz = if src_wp.z > 1e-6 && dst_wp.z > 1e-6 { src_wp.z / dst_wp.z } else { 1.0 }
+    Mat3 { m: [sx, 0.0, 0.0, 0.0, sy, 0.0, 0.0, 0.0, sz] }
+}
+
+/// Compiles a color transform from `src` to `dst` using `intent`.
+pub fn Transform.new(src: Profile, dst: Profile, intent: Intent) -> Transform fails { Error } {
+    let src_lut_idx = pick_lut(src.a2b, intent)
+    if src_lut_idx is .Some(idx) {
+        if src.a2b[idx] is .Some(stage) {
+            if stage.in_ch != src.color_space.channels() || stage.out_ch != 3 {
+                fail .Malformed
+            }
+        }
+    }
+    let dst_lut_idx = pick_lut(dst.b2a, intent)
+    if dst_lut_idx is .Some(idx) {
+        if dst.b2a[idx] is .Some(stage) {
+            if stage.in_ch != 3 || stage.out_ch != dst.color_space.channels() {
+                fail .Malformed
+            }
+        }
+    }
+
+    let src_mat: Option<Mat3> = if has_matrix_trc(src) {
+        let .Some(r) = src.r_xyz else { fail .Malformed }
+        let .Some(g) = src.g_xyz else { fail .Malformed }
+        let .Some(b) = src.b_xyz else { fail .Malformed }
+        .Some(Mat3.from_cols(r, g, b))
+    } else {
+        .None
+    }
+
+    let dst_mat_inv: Option<Mat3> = if has_matrix_trc(dst) {
+        let .Some(r) = dst.r_xyz else { fail .Malformed }
+        let .Some(g) = dst.g_xyz else { fail .Malformed }
+        let .Some(b) = dst.b_xyz else { fail .Malformed }
+        Mat3.from_cols(r, g, b).invert()
+    } else {
+        .None
+    }
+
+    // Validate that both ends have a usable conversion path.
+    let src_ok = src_lut_idx.is_some()
+        || src_mat.is_some()
+        || (src.color_space == .Gray && src.k_trc.is_some())
+        || src.color_space == .Xyz
+        || src.color_space == .Lab
+        || src.color_space == .Cmyk
+    let dst_ok = dst_lut_idx.is_some()
+        || dst_mat_inv.is_some()
+        || (dst.color_space == .Gray && dst.k_trc.is_some())
+        || dst.color_space == .Xyz
+        || dst.color_space == .Lab
+        || dst.color_space == .Cmyk
+    if !src_ok || !dst_ok { fail .IncompatibleProfiles }
+
+    // Fast path: matrix-TRC RGB -> matrix-TRC RGB (when neither side requires a CLUT).
+    let fast_rgb: Option<FastRgbMatrix> = if src_lut_idx.is_none()
+        && dst_lut_idx.is_none()
+        && src_mat is .Some(sm)
+        && dst_mat_inv is .Some(dmi)
+    {
+        let comb = if intent == .AbsoluteColorimetric {
+            dmi.mul(abs_white_scale(src.white_point, dst.white_point)).mul(sm)
+        } else {
+            dmi.mul(sm)
+        }
+        let mf: [f32; 9] = [0.0; 9]
+        for i in 0..9 { mf[i] = comb.m[i].to_f32() }
+        let .Some(sr) = src.r_trc else { fail .Malformed }
+        let .Some(sg) = src.g_trc else { fail .Malformed }
+        let .Some(sb) = src.b_trc else { fail .Malformed }
+        let .Some(dr) = dst.r_trc else { fail .Malformed }
+        let .Some(dg) = dst.g_trc else { fail .Malformed }
+        let .Some(db) = dst.b_trc else { fail .Malformed }
+        .Some(FastRgbMatrix {
+            in_r: sr.build_lut(LUT_SIZE),
+            in_g: sg.build_lut(LUT_SIZE),
+            in_b: sb.build_lut(LUT_SIZE),
+            m: mf,
+            out_r: dr.build_inv_lut(LUT_SIZE),
+            out_g: dg.build_inv_lut(LUT_SIZE),
+            out_b: db.build_inv_lut(LUT_SIZE),
+            out_r_curve: dr.clone_curve(),
+            out_g_curve: dg.clone_curve(),
+            out_b_curve: db.clone_curve(),
+        })
+    } else {
+        .None
+    }
+
+    Transform {
+        src_space: src.color_space,
+        dst_space: dst.color_space,
+        intent: intent,
+        fast_rgb: fast_rgb,
+        src: src.clone(),
+        dst: dst.clone(),
+        src_mat: src_mat,
+        dst_mat_inv: dst_mat_inv,
+        src_lut_idx: src_lut_idx,
+        dst_lut_idx: dst_lut_idx,
+    }
+}
+
+/// Converts one source pixel (`0.0..1.0`) to D50 XYZ.
+priv fn to_xyz_d50(t: Transform, inp: [f64]) -> (f64, f64, f64) {
+    if t.src_lut_idx is .Some(idx) {
+        if t.src.a2b[idx] is .Some(stage) {
+            let pcs: [f64; 4] = [0.0; 4]
+            stage.eval(inp, mut pcs[0..3])
+            return pcs_to_xyz(t.src.pcs, pcs[0], pcs[1], pcs[2], stage.is_v2_lab_pcs)
+        }
+    }
+    if t.src_mat is .Some(mat) {
+        let lr = if t.src.r_trc is .Some(c) { c.eval(inp[0]) } else { clamp01(inp[0]) }
+        let lg = if t.src.g_trc is .Some(c) { c.eval(inp[1]) } else { clamp01(inp[1]) }
+        let lb = if t.src.b_trc is .Some(c) { c.eval(inp[2]) } else { clamp01(inp[2]) }
+        return mat.mul_vec(lr, lg, lb)
+    }
+    match t.src.color_space {
+        .Gray => {
+            let y = if t.src.k_trc is .Some(c) { c.eval(inp[0]) } else { clamp01(inp[0]) }
+            (y * D50_X, y * D50_Y, y * D50_Z)
+        },
+        .Xyz => (inp[0], inp[1], inp[2]),
+        .Lab => lab_to_xyz_d50(inp[0] * 100.0, inp[1] * 255.0 - 128.0, inp[2] * 255.0 - 128.0),
+        .Cmyk => {
+            // Fallback naive CMYK -> sRGB -> D50 XYZ when no A2B LUT is present.
+            let k = 1.0 - clamp01(inp[3])
+            let r = (1.0 - clamp01(inp[0])) * k
+            let g = (1.0 - clamp01(inp[1])) * k
+            let b = (1.0 - clamp01(inp[2])) * k
+            let sr = Profile.srgb()
+            let lr = if sr.r_trc is .Some(c) { c.eval(r) } else { r }
+            let lg = if sr.g_trc is .Some(c) { c.eval(g) } else { g }
+            let lb = if sr.b_trc is .Some(c) { c.eval(b) } else { b }
+            (
+                0.43606567 * lr + 0.38514709 * lg + 0.14306641 * lb,
+                0.22248840 * lr + 0.71687317 * lg + 0.06060791 * lb,
+                0.01391602 * lr + 0.09707642 * lg + 0.71409607 * lb,
+            )
+        },
+        .Rgb => (inp[0] * D50_X, inp[1] * D50_Y, inp[2] * D50_Z),
+    }
+}
+
+/// Converts D50 XYZ to one destination pixel (`0.0..1.0`).
+priv fn from_xyz_d50(t: Transform, x: f64, y: f64, z: f64, mut out: [f64]) {
+    if t.dst_lut_idx is .Some(idx) {
+        if t.dst.b2a[idx] is .Some(stage) {
+            let pcs_v = xyz_to_pcs(t.dst.pcs, x, y, z, stage.is_v2_lab_pcs)
+            let pcs_arr: [f64; 3] = [pcs_v.0, pcs_v.1, pcs_v.2]
+            stage.eval(pcs_arr, mut out)
+            return
+        }
+    }
+    if t.dst_mat_inv is .Some(mat_inv) {
+        let lin = mat_inv.mul_vec(x, y, z)
+        out[0] = if t.dst.r_trc is .Some(c) { c.eval_inv(lin.0) } else { clamp01(lin.0) }
+        out[1] = if t.dst.g_trc is .Some(c) { c.eval_inv(lin.1) } else { clamp01(lin.1) }
+        out[2] = if t.dst.b_trc is .Some(c) { c.eval_inv(lin.2) } else { clamp01(lin.2) }
+        return
+    }
+    match t.dst.color_space {
+        .Gray => {
+            out[0] = if t.dst.k_trc is .Some(c) { c.eval_inv(y / D50_Y) } else { clamp01(y / D50_Y) }
+        },
+        .Xyz => {
+            out[0] = clamp01(x)
+            out[1] = clamp01(y)
+            out[2] = clamp01(z)
+        },
+        .Lab => {
+            let lab = xyz_d50_to_lab(x, y, z)
+            out[0] = clamp01(lab.0 / 100.0)
+            out[1] = clamp01((lab.1 + 128.0) / 255.0)
+            out[2] = clamp01((lab.2 + 128.0) / 255.0)
+        },
+        .Cmyk => {
+            // Fallback D50 XYZ -> sRGB -> naive CMYK when no B2A LUT is present.
+            let sr = Profile.srgb()
+            let lin_r = 3.1338561 * x - 1.6168667 * y - 0.4906146 * z
+            let lin_g = -0.9787684 * x + 1.9161415 * y + 0.0334540 * z
+            let lin_b = 0.0719453 * x - 0.2289914 * y + 1.4052427 * z
+            let r = if sr.r_trc is .Some(c) { c.eval_inv(lin_r) } else { clamp01(lin_r) }
+            let g = if sr.g_trc is .Some(c) { c.eval_inv(lin_g) } else { clamp01(lin_g) }
+            let b = if sr.b_trc is .Some(c) { c.eval_inv(lin_b) } else { clamp01(lin_b) }
+            let c0 = 1.0 - r
+            let m0 = 1.0 - g
+            let y0 = 1.0 - b
+            let k = std.num.min(c0, std.num.min(m0, y0))
+            if k >= 1.0 - 1e-12 {
+                out[0] = 0.0
+                out[1] = 0.0
+                out[2] = 0.0
+                out[3] = 1.0
+            } else {
+                let inv_k = 1.0 / (1.0 - k)
+                out[0] = clamp01((c0 - k) * inv_k)
+                out[1] = clamp01((m0 - k) * inv_k)
+                out[2] = clamp01((y0 - k) * inv_k)
+                out[3] = clamp01(k)
+            }
+        },
+        .Rgb => {
+            out[0] = clamp01(x / D50_X)
+            out[1] = clamp01(y / D50_Y)
+            out[2] = clamp01(z / D50_Z)
+        },
+    }
+}
+
+/// Converts a single pixel (values in `0.0..1.0`).
+pub fn Transform.convert_pixel(t: Transform, inp: [f64], mut out: [f64]) {
+    if t.fast_rgb is .Some(fr) {
+        let lr = lut_lookup(fr.in_r, inp[0].to_f32())
+        let lg = lut_lookup(fr.in_g, inp[1].to_f32())
+        let lb = lut_lookup(fr.in_b, inp[2].to_f32())
+        let dr = fr.m[0] * lr + fr.m[1] * lg + fr.m[2] * lb
+        let dg = fr.m[3] * lr + fr.m[4] * lg + fr.m[5] * lb
+        let db = fr.m[6] * lr + fr.m[7] * lg + fr.m[8] * lb
+        out[0] = inv_lut_lookup(fr.out_r, fr.out_r_curve, dr).to_f64()
+        out[1] = inv_lut_lookup(fr.out_g, fr.out_g_curve, dg).to_f64()
+        out[2] = inv_lut_lookup(fr.out_b, fr.out_b_curve, db).to_f64()
+        return
+    }
+    let xyz = to_xyz_d50(t, inp)
+    if t.intent == .AbsoluteColorimetric {
+        let wp = abs_white_scale(t.src.white_point, t.dst.white_point)
+        let scaled = wp.mul_vec(xyz.0, xyz.1, xyz.2)
+        from_xyz_d50(t, scaled.0, scaled.1, scaled.2, mut out)
+    } else {
+        from_xyz_d50(t, xyz.0, xyz.1, xyz.2, mut out)
+    }
+}
+
+/// Applies an in-place transform to interleaved `f32` pixels scaled by `scale` (e.g. `1.0` or `65535.0`).
+/// Requires `src_space.channels() == dst_space.channels()`. Alpha (if present) is preserved untouched.
+pub fn Transform.apply_interleaved_f32(t: Transform, mut data: [f32], channels: u64, scale: f32) {
+    let n_px = data.len() / channels
+    let inv_scale: f32 = 1.0 / scale
+    if t.fast_rgb is .Some(fr) && channels >= 3 {
+        for p in 0..n_px {
+            let o = p * channels
+            let lr = lut_lookup(fr.in_r, data[o] * inv_scale)
+            let lg = lut_lookup(fr.in_g, data[o + 1] * inv_scale)
+            let lb = lut_lookup(fr.in_b, data[o + 2] * inv_scale)
+            let dr = fr.m[0] * lr + fr.m[1] * lg + fr.m[2] * lb
+            let dg = fr.m[3] * lr + fr.m[4] * lg + fr.m[5] * lb
+            let db = fr.m[6] * lr + fr.m[7] * lg + fr.m[8] * lb
+            data[o] = inv_lut_lookup(fr.out_r, fr.out_r_curve, dr) * scale
+            data[o + 1] = inv_lut_lookup(fr.out_g, fr.out_g_curve, dg) * scale
+            data[o + 2] = inv_lut_lookup(fr.out_b, fr.out_b_curve, db) * scale
+        }
+        return
+    }
+    let sc = t.src_space.channels()
+    let dc = t.dst_space.channels()
+    let inv_d = 1.0 / scale.to_f64()
+    let sd = scale.to_f64()
+    let inp: [f64; 4] = [0.0; 4]
+    let out: [f64; 4] = [0.0; 4]
+    for p in 0..n_px {
+        let o = p * channels
+        for c in 0..sc { inp[c] = data[o + c].to_f64() * inv_d }
+        t.convert_pixel(inp[0..sc], mut out[0..dc])
+        for c in 0..dc { data[o + c] = (out[c] * sd).to_f32() }
+    }
+}
+
+/// Converts interleaved `f32` pixels from `src` (`src_ch` per pixel) into `dst` (`dst_ch` per pixel).
+/// Handles channel count changes (e.g. CMYK -> RGB, RGB -> CMYK, Gray -> RGB) and preserves alpha.
+pub fn Transform.convert_interleaved_f32(
+    t: Transform,
+    src: [f32],
+    src_ch: u64,
+    mut dst: [f32],
+    dst_ch: u64,
+    alpha: bool,
+    scale: f32,
+) {
+    let n_px = src.len() / src_ch
+    let sc = t.src_space.channels()
+    let dc = t.dst_space.channels()
+    let inv_d = 1.0 / scale.to_f64()
+    let sd = scale.to_f64()
+    let inp: [f64; 4] = [0.0; 4]
+    let out: [f64; 4] = [0.0; 4]
+    for p in 0..n_px {
+        let so = p * src_ch
+        let do_ = p * dst_ch
+        for c in 0..sc { inp[c] = src[so + c].to_f64() * inv_d }
+        t.convert_pixel(inp[0..sc], mut out[0..dc])
+        for c in 0..dc { dst[do_ + c] = (out[c] * sd).to_f32() }
+        if alpha {
+            dst[do_ + dst_ch - 1] = src[so + src_ch - 1]
+        }
+    }
+}

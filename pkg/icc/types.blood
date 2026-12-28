@@ -1,0 +1,517 @@
+/// Core ICC profile types, 3x3 matrices, tone reproduction curves, and N-D CLUTs.
+namespace incantation.icc
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Malformed,
+    Unsupported,
+    IncompatibleProfiles,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ColorSpace {
+    Rgb,
+    Gray,
+    Cmyk,
+    Xyz,
+    Lab,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Pcs {
+    Xyz,
+    Lab,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Intent {
+    Perceptual,
+    RelativeColorimetric,
+    Saturation,
+    AbsoluteColorimetric,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Xyz {
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+    pub z: f64 = 0.0,
+}
+
+/// ICC D50 PCS illuminant (ICC.1:2010 Table 18).
+pub const D50_X: f64 = 0.96420288
+pub const D50_Y: f64 = 1.0
+pub const D50_Z: f64 = 0.82490540
+
+@inline
+pub fn clamp01(x: f64) -> f64 {
+    if !(x > 0.0) { return 0.0 }
+    if x > 1.0 { 1.0 } else { x }
+}
+
+@inline
+pub fn clamp01_f32(x: f32) -> f32 {
+    if !(x > 0.0) { return 0.0 }
+    if x > 1.0 { 1.0 } else { x }
+}
+
+pub fn ColorSpace.channels(cs: ColorSpace) -> u64 {
+    match cs {
+        .Gray => 1,
+        .Rgb | .Xyz | .Lab => 3,
+        .Cmyk => 4,
+    }
+}
+
+/// Row-major 3x3 matrix.
+@derive(Eq, Show)
+pub struct Mat3 {
+    pub m: [f64; 9],
+}
+
+pub fn Mat3.identity() -> Mat3 {
+    Mat3 { m: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] }
+}
+
+pub fn Mat3.from_cols(r: Xyz, g: Xyz, b: Xyz) -> Mat3 {
+    Mat3 {
+        m: [
+            r.x, g.x, b.x,
+            r.y, g.y, b.y,
+            r.z, g.z, b.z,
+        ],
+    }
+}
+
+@inline
+pub fn Mat3.mul_vec(a: Mat3, x: f64, y: f64, z: f64) -> (f64, f64, f64) {
+    (
+        a.m[0] * x + a.m[1] * y + a.m[2] * z,
+        a.m[3] * x + a.m[4] * y + a.m[5] * z,
+        a.m[6] * x + a.m[7] * y + a.m[8] * z,
+    )
+}
+
+pub fn Mat3.mul(a: Mat3, b: Mat3) -> Mat3 {
+    let out: [f64; 9] = [0.0; 9]
+    for r in 0..3 {
+        for c in 0..3 {
+            out[r * 3 + c] =
+                a.m[r * 3] * b.m[c]
+                + a.m[r * 3 + 1] * b.m[3 + c]
+                + a.m[r * 3 + 2] * b.m[6 + c]
+        }
+    }
+    Mat3 { m: out }
+}
+
+pub fn Mat3.invert(a: Mat3) -> Option<Mat3> {
+    let c00 = a.m[4] * a.m[8] - a.m[5] * a.m[7]
+    let c01 = -(a.m[3] * a.m[8] - a.m[5] * a.m[6])
+    let c02 = a.m[3] * a.m[7] - a.m[4] * a.m[6]
+    let det = a.m[0] * c00 + a.m[1] * c01 + a.m[2] * c02
+    if det.abs() < 1e-12 { return .None }
+    let inv = 1.0 / det
+    let c10 = -(a.m[1] * a.m[8] - a.m[2] * a.m[7])
+    let c11 = a.m[0] * a.m[8] - a.m[2] * a.m[6]
+    let c12 = -(a.m[0] * a.m[7] - a.m[1] * a.m[6])
+    let c20 = a.m[1] * a.m[5] - a.m[2] * a.m[4]
+    let c21 = -(a.m[0] * a.m[5] - a.m[2] * a.m[3])
+    let c22 = a.m[0] * a.m[4] - a.m[1] * a.m[3]
+    .Some(Mat3 {
+        m: [
+            c00 * inv, c10 * inv, c20 * inv,
+            c01 * inv, c11 * inv, c21 * inv,
+            c02 * inv, c12 * inv, c22 * inv,
+        ],
+    })
+}
+
+/// 1D Tone Reproduction Curve (`curv` or `para`).
+pub enum Curve {
+    Identity,
+    Gamma { g: f64 },
+    Lut { values: Vec<f64> },
+    Parametric {
+        kind: u16,
+        g: f64,
+        a: f64,
+        b: f64,
+        c: f64,
+        d: f64,
+        e: f64,
+        f: f64,
+    },
+}
+
+pub fn Curve.clone_curve(c: Curve) -> Curve {
+    match c {
+        .Identity => .Identity,
+        .Gamma { g } => .Gamma { g: g },
+        .Lut { values } => .Lut { values: values.clone() },
+        .Parametric { kind, g, a, b, c: cc, d, e, f } => .Parametric {
+            kind: kind, g: g, a: a, b: b, c: cc, d: d, e: e, f: f,
+        },
+    }
+}
+
+/// Evaluates `curve(x)` for `x` in `[0.0, 1.0]`.
+pub fn Curve.eval(curve: Curve, x0: f64) -> f64 {
+    let x = clamp01(x0)
+    match curve {
+        .Identity => x,
+        .Gamma { g } => if x <= 0.0 { 0.0 } else { clamp01(std.f64.pow(x, g)) },
+        .Lut { values } => {
+            let n = values.len()
+            if n == 0 { return x }
+            if n == 1 { return clamp01(values[0]) }
+            let pos = x * (n - 1).to_f64()
+            let i = pos.to_u64()
+            if i + 1 >= n { return clamp01(values[n - 1]) }
+            let t = pos - i.to_f64()
+            clamp01(values[i] + (values[i + 1] - values[i]) * t)
+        },
+        .Parametric { kind, g, a, b, c, d, e, f } => {
+            let y: f64 = match kind {
+                0 => if x <= 0.0 { 0.0 } else { std.f64.pow(x, g) },
+                1 => {
+                    let s = a * x + b
+                    if s <= 0.0 { 0.0 } else { std.f64.pow(s, g) }
+                },
+                2 => {
+                    let s = a * x + b
+                    if s <= 0.0 { c } else { std.f64.pow(s, g) + c }
+                },
+                3 => {
+                    if x >= d {
+                        let s = a * x + b
+                        if s <= 0.0 { 0.0 } else { std.f64.pow(s, g) }
+                    } else {
+                        c * x
+                    }
+                },
+                4 => {
+                    if x >= d {
+                        let s = a * x + b
+                        if s <= 0.0 { e } else { std.f64.pow(s, g) + e }
+                    } else {
+                        c * x + f
+                    }
+                },
+                _ => x,
+            }
+            clamp01(y)
+        },
+    }
+}
+
+/// Evaluates the inverse `curve^-1(y)` for `y` in `[0.0, 1.0]`.
+pub fn Curve.eval_inv(curve: Curve, y0: f64) -> f64 {
+    let y = clamp01(y0)
+    match curve {
+        .Identity => y,
+        .Gamma { g } => {
+            if g <= 0.0 || y <= 0.0 { return 0.0 }
+            clamp01(std.f64.pow(y, 1.0 / g))
+        },
+        .Lut { values } => {
+            let n = values.len()
+            if n == 0 { return y }
+            if n == 1 { return clamp01(values[0]) }
+            // Monotonic binary search (handles increasing curves; falls back to scan if decreasing).
+            let inc = values[n - 1] >= values[0]
+            if inc {
+                if y <= values[0] { return 0.0 }
+                if y >= values[n - 1] { return 1.0 }
+                let lo: u64 = 0
+                let hi: u64 = n - 1
+                while lo + 1 < hi {
+                    let mid = (lo + hi) / 2
+                    if values[mid] <= y { lo = mid } else { hi = mid }
+                }
+                let span = values[hi] - values[lo]
+                let frac = if span > 1e-12 { (y - values[lo]) / span } else { 0.0 }
+                clamp01((lo.to_f64() + frac) / (n - 1).to_f64())
+            } else {
+                // Decreasing curve
+                if y >= values[0] { return 0.0 }
+                if y <= values[n - 1] { return 1.0 }
+                let lo: u64 = 0
+                let hi: u64 = n - 1
+                while lo + 1 < hi {
+                    let mid = (lo + hi) / 2
+                    if values[mid] >= y { lo = mid } else { hi = mid }
+                }
+                let span = values[lo] - values[hi]
+                let frac = if span > 1e-12 { (values[lo] - y) / span } else { 0.0 }
+                clamp01((lo.to_f64() + frac) / (n - 1).to_f64())
+            }
+        },
+        .Parametric { .. } => {
+            // Binary search on [0, 1] gives 1e-12 accuracy for all monotonic parametric curves.
+            let lo = 0.0
+            let hi = 1.0
+            for _ in 0..48 {
+                let mid = 0.5 * (lo + hi)
+                if curve.eval(mid) < y { lo = mid } else { hi = mid }
+            }
+            0.5 * (lo + hi)
+        },
+    }
+}
+
+pub fn Curve.build_lut(curve: Curve, size: u64) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(size)
+    let denom = if size > 1 { (size - 1).to_f64() } else { 1.0 }
+    for i in 0..size {
+        out.push(curve.eval(i.to_f64() / denom).to_f32())
+    }
+    out
+}
+
+pub fn Curve.build_inv_lut(curve: Curve, size: u64) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(size)
+    let denom = if size > 1 { (size - 1).to_f64() } else { 1.0 }
+    for i in 0..size {
+        out.push(curve.eval_inv(i.to_f64() / denom).to_f32())
+    }
+    out
+}
+
+/// Multi-dimensional CLUT (3D or 4D) with normalized `0.0..1.0` float entries.
+pub struct Clut {
+    pub in_ch: u64,
+    pub out_ch: u64,
+    pub grid: [u64; 4],
+    pub data: Vec<f32>,
+}
+
+pub fn Clut.eval(clut: Clut, inp: [f64], mut out: [f64]) {
+    let oc = clut.out_ch
+    if clut.in_ch == 1 {
+        let g0 = clut.grid[0]
+        let x0 = clamp01(inp[0]) * (g0 - 1).to_f64()
+        let i0 = x0.to_u64()
+        let j0 = if i0 + 1 < g0 { i0 + 1 } else { i0 }
+        let f0 = x0 - i0.to_f64()
+        let w0 = 1.0 - f0
+        let o0 = i0 * oc
+        let o1 = j0 * oc
+        for c in 0..oc {
+            out[c] = clut.data[o0 + c].to_f64() * w0 + clut.data[o1 + c].to_f64() * f0
+        }
+        return
+    }
+    if clut.in_ch == 3 {
+        let g0 = clut.grid[0]
+        let g1 = clut.grid[1]
+        let g2 = clut.grid[2]
+        let x0 = clamp01(inp[0]) * (g0 - 1).to_f64()
+        let x1 = clamp01(inp[1]) * (g1 - 1).to_f64()
+        let x2 = clamp01(inp[2]) * (g2 - 1).to_f64()
+        let i0 = x0.to_u64()
+        let i1 = x1.to_u64()
+        let i2 = x2.to_u64()
+        let j0 = if i0 + 1 < g0 { i0 + 1 } else { i0 }
+        let j1 = if i1 + 1 < g1 { i1 + 1 } else { i1 }
+        let j2 = if i2 + 1 < g2 { i2 + 1 } else { i2 }
+        let f0 = x0 - i0.to_f64()
+        let f1 = x1 - i1.to_f64()
+        let f2 = x2 - i2.to_f64()
+        let s1 = g2 * oc
+        let s0 = g1 * s1
+        let o000 = i0 * s0 + i1 * s1 + i2 * oc
+        let o001 = i0 * s0 + i1 * s1 + j2 * oc
+        let o010 = i0 * s0 + j1 * s1 + i2 * oc
+        let o011 = i0 * s0 + j1 * s1 + j2 * oc
+        let o100 = j0 * s0 + i1 * s1 + i2 * oc
+        let o101 = j0 * s0 + i1 * s1 + j2 * oc
+        let o110 = j0 * s0 + j1 * s1 + i2 * oc
+        let o111 = j0 * s0 + j1 * s1 + j2 * oc
+        let w0 = 1.0 - f0
+        let w1 = 1.0 - f1
+        let w2 = 1.0 - f2
+        for c in 0..oc {
+            let c00 = clut.data[o000 + c].to_f64() * w2 + clut.data[o001 + c].to_f64() * f2
+            let c01 = clut.data[o010 + c].to_f64() * w2 + clut.data[o011 + c].to_f64() * f2
+            let c10 = clut.data[o100 + c].to_f64() * w2 + clut.data[o101 + c].to_f64() * f2
+            let c11 = clut.data[o110 + c].to_f64() * w2 + clut.data[o111 + c].to_f64() * f2
+            let c0 = c00 * w1 + c01 * f1
+            let c1 = c10 * w1 + c11 * f1
+            out[c] = c0 * w0 + c1 * f0
+        }
+        return
+    }
+    if clut.in_ch == 4 {
+        let g0 = clut.grid[0]
+        let g1 = clut.grid[1]
+        let g2 = clut.grid[2]
+        let g3 = clut.grid[3]
+        let x0 = clamp01(inp[0]) * (g0 - 1).to_f64()
+        let x1 = clamp01(inp[1]) * (g1 - 1).to_f64()
+        let x2 = clamp01(inp[2]) * (g2 - 1).to_f64()
+        let x3 = clamp01(inp[3]) * (g3 - 1).to_f64()
+        let i0 = x0.to_u64()
+        let i1 = x1.to_u64()
+        let i2 = x2.to_u64()
+        let i3 = x3.to_u64()
+        let j0 = if i0 + 1 < g0 { i0 + 1 } else { i0 }
+        let j1 = if i1 + 1 < g1 { i1 + 1 } else { i1 }
+        let j2 = if i2 + 1 < g2 { i2 + 1 } else { i2 }
+        let j3 = if i3 + 1 < g3 { i3 + 1 } else { i3 }
+        let f0 = x0 - i0.to_f64()
+        let f1 = x1 - i1.to_f64()
+        let f2 = x2 - i2.to_f64()
+        let f3 = x3 - i3.to_f64()
+        let s2 = g3 * oc
+        let s1 = g2 * s2
+        let s0 = g1 * s1
+        let idx0: [u64; 2] = [i0 * s0, j0 * s0]
+        let idx1: [u64; 2] = [i1 * s1, j1 * s1]
+        let idx2: [u64; 2] = [i2 * s2, j2 * s2]
+        let idx3: [u64; 2] = [i3 * oc, j3 * oc]
+        let w0: [f64; 2] = [1.0 - f0, f0]
+        let w1: [f64; 2] = [1.0 - f1, f1]
+        let w2: [f64; 2] = [1.0 - f2, f2]
+        let w3: [f64; 2] = [1.0 - f3, f3]
+        for c in 0..oc { out[c] = 0.0 }
+        for b0 in 0..2 {
+            for b1 in 0..2 {
+                let w01 = w0[b0] * w1[b1]
+                let base01 = idx0[b0] + idx1[b1]
+                for b2 in 0..2 {
+                    let w012 = w01 * w2[b2]
+                    let base012 = base01 + idx2[b2]
+                    for b3 in 0..2 {
+                        let w = w012 * w3[b3]
+                        let off = base012 + idx3[b3]
+                        for c in 0..oc {
+                            out[c] += clut.data[off + c].to_f64() * w
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+    for c in 0..oc {
+        out[c] = if c < inp.len() { clamp01(inp[c]) } else { 0.0 }
+    }
+}
+
+/// Multi-stage LUT (`mft1`, `mft2`, `mAB `, or `mBA `).
+pub struct LutStage {
+    pub in_ch: u64,
+    pub out_ch: u64,
+    pub is_v4_btoa: bool,
+    pub is_v4_atob: bool,
+    pub is_v2_lab_pcs: bool,
+    pub matrix: Option<Mat3>,
+    pub matrix_bias: [f64; 3],
+    pub a_curves: Vec<Curve>,
+    pub m_curves: Vec<Curve>,
+    pub b_curves: Vec<Curve>,
+    pub clut: Option<Clut>,
+}
+
+pub fn LutStage.eval(stage: LutStage, inp: [f64], mut out: [f64]) {
+    let buf: [f64; 4] = [0.0; 4]
+    for i in 0..stage.in_ch {
+        buf[i] = clamp01(inp[i])
+    }
+
+    if stage.is_v4_atob {
+        // mAB: A-curves -> CLUT -> M-curves -> Matrix+Bias -> B-curves
+        if stage.a_curves.len() == stage.in_ch {
+            for i in 0..stage.in_ch { buf[i] = stage.a_curves[i].eval(buf[i]) }
+        }
+        if stage.clut is .Some(clut) {
+            let tmp: [f64; 4] = [0.0; 4]
+            clut.eval(buf[0..stage.in_ch], mut tmp[0..stage.out_ch])
+            for i in 0..stage.out_ch { buf[i] = tmp[i] }
+        }
+        if stage.m_curves.len() == stage.out_ch {
+            for i in 0..stage.out_ch { buf[i] = stage.m_curves[i].eval(buf[i]) }
+        }
+        if stage.matrix is .Some(mat) && stage.out_ch == 3 {
+            let v = mat.mul_vec(buf[0], buf[1], buf[2])
+            buf[0] = clamp01(v.0 + stage.matrix_bias[0])
+            buf[1] = clamp01(v.1 + stage.matrix_bias[1])
+            buf[2] = clamp01(v.2 + stage.matrix_bias[2])
+        }
+        if stage.b_curves.len() == stage.out_ch {
+            for i in 0..stage.out_ch { buf[i] = stage.b_curves[i].eval(buf[i]) }
+        }
+        for i in 0..stage.out_ch { out[i] = buf[i] }
+        return
+    }
+
+    if stage.is_v4_btoa {
+        // mBA: B-curves -> Matrix+Bias -> M-curves -> CLUT -> A-curves
+        if stage.b_curves.len() == stage.in_ch {
+            for i in 0..stage.in_ch { buf[i] = stage.b_curves[i].eval(buf[i]) }
+        }
+        if stage.matrix is .Some(mat) && stage.in_ch == 3 {
+            let v = mat.mul_vec(buf[0], buf[1], buf[2])
+            buf[0] = clamp01(v.0 + stage.matrix_bias[0])
+            buf[1] = clamp01(v.1 + stage.matrix_bias[1])
+            buf[2] = clamp01(v.2 + stage.matrix_bias[2])
+        }
+        if stage.m_curves.len() == stage.in_ch {
+            for i in 0..stage.in_ch { buf[i] = stage.m_curves[i].eval(buf[i]) }
+        }
+        if stage.clut is .Some(clut) {
+            let tmp: [f64; 4] = [0.0; 4]
+            clut.eval(buf[0..stage.in_ch], mut tmp[0..stage.out_ch])
+            for i in 0..stage.out_ch { buf[i] = tmp[i] }
+        }
+        if stage.a_curves.len() == stage.out_ch {
+            for i in 0..stage.out_ch { buf[i] = stage.a_curves[i].eval(buf[i]) }
+        }
+        for i in 0..stage.out_ch { out[i] = buf[i] }
+        return
+    }
+
+    // mft1 / mft2: optional 3x3 matrix (only when input is 3-ch) -> in_curves (a_curves) -> CLUT -> out_curves (b_curves)
+    if stage.matrix is .Some(mat) && stage.in_ch == 3 {
+        let v = mat.mul_vec(buf[0], buf[1], buf[2])
+        buf[0] = clamp01(v.0)
+        buf[1] = clamp01(v.1)
+        buf[2] = clamp01(v.2)
+    }
+    if stage.a_curves.len() == stage.in_ch {
+        for i in 0..stage.in_ch { buf[i] = stage.a_curves[i].eval(buf[i]) }
+    }
+    if stage.clut is .Some(clut) {
+        let tmp: [f64; 4] = [0.0; 4]
+        clut.eval(buf[0..stage.in_ch], mut tmp[0..stage.out_ch])
+        for i in 0..stage.out_ch { buf[i] = tmp[i] }
+    }
+    if stage.b_curves.len() == stage.out_ch {
+        for i in 0..stage.out_ch { buf[i] = stage.b_curves[i].eval(buf[i]) }
+    }
+    for i in 0..stage.out_ch { out[i] = buf[i] }
+}
+
+/// Parsed ICC v2 / v4 profile.
+pub struct Profile {
+    pub version_major: u8,
+    pub version_minor: u8,
+    pub color_space: ColorSpace,
+    pub pcs: Pcs,
+    pub intent: Intent,
+    pub description: str,
+    pub white_point: Xyz,
+    pub chad: Option<Mat3>,
+    pub r_xyz: Option<Xyz>,
+    pub g_xyz: Option<Xyz>,
+    pub b_xyz: Option<Xyz>,
+    pub r_trc: Option<Curve>,
+    pub g_trc: Option<Curve>,
+    pub b_trc: Option<Curve>,
+    pub k_trc: Option<Curve>,
+    /// Intent-indexed A2B LUTs: [Perceptual, RelativeColorimetric, Saturation].
+    pub a2b: [Option<LutStage>; 3],
+    /// Intent-indexed B2A LUTs: [Perceptual, RelativeColorimetric, Saturation].
+    pub b2a: [Option<LutStage>; 3],
+}
