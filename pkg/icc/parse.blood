@@ -128,7 +128,7 @@ priv fn parse_curve_at(d: [u8], off: u64, max_end: u64) -> (Curve, u64) fails { 
     fail .Unsupported
 }
 
-priv fn parse_mft1_tag(d: [u8], off: u64, size: u64, is_lab_pcs: bool) -> LutStage fails { Error } {
+priv fn parse_mft1_tag(d: [u8], off: u64, size: u64) -> LutStage fails { Error } {
     if size < 48 || off + size > d.len() { fail .Malformed }
     let in_ch = d[off + 8].to_u64()
     let out_ch = d[off + 9].to_u64()
@@ -182,7 +182,7 @@ priv fn parse_mft1_tag(d: [u8], off: u64, size: u64, is_lab_pcs: bool) -> LutSta
         out_ch: out_ch,
         is_v4_btoa: false,
         is_v4_atob: false,
-        is_v2_lab_pcs: is_lab_pcs,
+        is_v2_lab_pcs: false,
         matrix: if is_id || in_ch != 3 { .None } else { .Some(Mat3 { m: m }) },
         matrix_bias: [0.0, 0.0, 0.0],
         a_curves: in_curves,
@@ -360,7 +360,7 @@ priv fn parse_mab_mba_tag(d: [u8], off: u64, size: u64, is_btoa: bool) -> LutSta
 priv fn parse_lut_tag(d: [u8], off: u64, size: u64, is_lab_pcs: bool) -> LutStage fails { Error } {
     if size < 12 || off + size > d.len() { fail .Malformed }
     let kind = read_u32_be(d, off)?
-    if kind == sig4('m', 'f', 't', '1') { return parse_mft1_tag(d, off, size, is_lab_pcs)? }
+    if kind == sig4('m', 'f', 't', '1') { return parse_mft1_tag(d, off, size)? }
     if kind == sig4('m', 'f', 't', '2') { return parse_mft2_tag(d, off, size, is_lab_pcs)? }
     if kind == sig4('m', 'A', 'B', ' ') { return parse_mab_mba_tag(d, off, size, false)? }
     if kind == sig4('m', 'B', 'A', ' ') { return parse_mab_mba_tag(d, off, size, true)? }
