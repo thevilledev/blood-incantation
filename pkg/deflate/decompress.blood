@@ -393,6 +393,7 @@ priv fn decode_fast_chunk(
     lit_tbl: [u32],
     dist_tbl: [u32],
     base_len: u64,
+    max_window: u64,
     chunk: u64,
     mut br: BitReader,
     mut out: Vec<u8>,
@@ -493,7 +494,7 @@ priv fn decode_fast_chunk(
                     lacc >>= dex
                     lnb -= dcb + dex
 
-                    if dist == 0 || dist > w.total_len() - base_len {
+                    if dist == 0 || dist > max_window || dist > w.total_len() - base_len {
                         lstatus = 2
                         break
                     }
@@ -535,6 +536,7 @@ priv fn decode_huffman_block(
     dist_tbl: [u32],
     base_len: u64,
     max_out: u64,
+    max_window: u64,
     mut out: Vec<u8>,
 ) fails { Error } {
     let n = input.len()
@@ -551,7 +553,7 @@ priv fn decode_huffman_block(
         let avail_out = max_out - written
         let chunk = std.num.min(avail_out, 262_144)
         if chunk >= 264 && br.pos + 16 <= n {
-            let st = decode_fast_chunk(input, lit_tbl, dist_tbl, base_len, chunk, mut br, mut out)
+            let st = decode_fast_chunk(input, lit_tbl, dist_tbl, base_len, max_window, chunk, mut br, mut out)
             if st == 1 { break }
             if st == 2 { fail .Malformed }
             if br.pos + 16 <= n && (out.len() - base_len) + 264 <= max_out {
@@ -581,7 +583,7 @@ priv fn decode_huffman_block(
             let dist = dbase + dextra
 
             let cur_written = out.len() - base_len
-            if dist == 0 || dist > cur_written { fail .Malformed }
+            if dist == 0 || dist > max_window || dist > cur_written { fail .Malformed }
             if cur_written + mlen > max_out { fail .OutputTooLarge }
 
             let _ = out.write_spare_u8(mlen) { w =>
@@ -598,6 +600,7 @@ priv fn decompress_raw_inner(
     input: [u8],
     options: Options,
     base_len: u64,
+    max_window: u64,
     mut scratch: InflateScratch,
     mut out: Vec<u8>,
 ) -> InflatedInto fails { Error } {
@@ -641,13 +644,13 @@ priv fn decompress_raw_inner(
             build_decode_table(fdl, 32, DIST_ROOT_BITS, .Dist, mut scratch.dist_table)?
             decode_huffman_block(
                 mut br, input, scratch.lit_table.view_of(), scratch.dist_table.view_of(),
-                base_len, options.max_out, mut out,
+                base_len, options.max_out, max_window, mut out,
             )?
         } else if btype == 2 {
             parse_dynamic_tables(mut br, input, mut scratch)?
             decode_huffman_block(
                 mut br, input, scratch.lit_table.view_of(), scratch.dist_table.view_of(),
-                base_len, options.max_out, mut out,
+                base_len, options.max_out, max_window, mut out,
             )?
         } else {
             fail .Malformed
@@ -673,7 +676,7 @@ pub fn decompress_consumed_with_scratch_into(
     mut out: Vec<u8>,
 ) -> InflatedInto fails { Error } {
     let base_len = out.len()
-    match try decompress_raw_inner(input, options, base_len, mut scratch, mut out) {
+    match try decompress_raw_inner(input, options, base_len, WINDOW_SIZE, mut scratch, mut out) {
         .Ok(res) => res
         .Err(e) => {
             out.truncate(base_len)
@@ -745,9 +748,16 @@ pub fn decompress_zlib_with_scratch_into(
     if cm != 8 || cinfo > 7 { fail .Malformed }
     if (flg & 0x20) != 0 { fail .UnsupportedDictionary }
 
+    let max_window: u64 = 1u64 << (cinfo.to_u64() + 8)
     let base_len = out.len()
     let payload = input[2..input.len() - 4]
-    let res = decompress_consumed_with_scratch_into(payload, options, mut scratch, mut out)?
+    let res = match try decompress_raw_inner(payload, options, base_len, max_window, mut scratch, mut out) {
+        .Ok(r) => r
+        .Err(e) => {
+            out.truncate(base_len)
+            fail e
+        }
+    }
     let trailer_at = 2 + res.consumed
     if trailer_at + 4 > input.len() {
         out.truncate(base_len)

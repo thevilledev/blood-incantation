@@ -266,3 +266,36 @@ test "failed decompression rolls back partial output" {
     assert buf.len() == 2
     assert buf[0] == 0xAA && buf[1] == 0xBB
 }
+
+test "zlib enforces advertised cinfo window limit" {
+    // Construct a payload whose compressed DEFLATE stream contains a back-reference
+    // at distance > 256 (300 unique bytes followed by a repeat of the first 32 bytes).
+    let raw: Vec<u8> = []
+    let x: u64 = 0x1234_5678_9ABC_DEF0
+    for _: u64 in 0..300 {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        raw.push(((x >> 33) & 0xFF).to_u8())
+    }
+    for i: u64 in 0..32 {
+        raw.push(raw[i])
+    }
+    let deflate_bytes = compress_level(raw, 6)
+    // Raw DEFLATE (32 KiB window) decodes cleanly.
+    let raw_out = decompress(deflate_bytes, Options.default())?
+    assert raw_out.view_of() == raw.view_of()
+
+    // Wrap the same DEFLATE payload in a zlib header with CINFO=0 (256-byte window):
+    // CMF = 0x08 (CM=8, CINFO=0). FCHECK: (0x0800 + flg) % 31 == 0 -> flg = 0x1D (2048 + 29 = 2077 = 67 * 31).
+    let z: Vec<u8> = [0x08, 0x1D]
+    for i: u64 in 0..deflate_bytes.len() { z.push(deflate_bytes[i]) }
+    let sum = adler32(raw)
+    z.push(((sum >> 24) & 0xFF).to_u8())
+    z.push(((sum >> 16) & 0xFF).to_u8())
+    z.push(((sum >> 8) & 0xFF).to_u8())
+    z.push((sum & 0xFF).to_u8())
+
+    let buf: Vec<u8> = [0x55]
+    let res = try decompress_zlib_into(z, Options.default(), mut buf)
+    assert res == .Err(.Malformed)
+    assert buf.len() == 1 && buf[0] == 0x55
+}
