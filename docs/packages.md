@@ -66,6 +66,7 @@ All 44 libraries under `pkg/` are standalone pure Blood 0.0.25 packages with `ca
 | [deflate](../pkg/deflate) | Compress and decompress RFC 1951 raw DEFLATE and RFC 1950 zlib streams with SIMD match comparison, dynamic Huffman encoding and reusable scratch buffers |
 | [erasure](../pkg/erasure) | Encode and repair Reed–Solomon shards with SIMD (up to 256 shards). Store a checksum per shard to identify corruption. |
 | [hash](../pkg/hash) | Heap-free one-shot XXH3, streaming XXH3 and MurmurHash3. All variants are unsafe against chosen keys. |
+| [jpeg](../pkg/jpeg) | Decode baseline and progressive JPEGs (4:4:4, 4:2:2, 4:2:0, grayscale) with SIMD IDCT, SIMD YCbCr conversion, restart markers, 1/8–8/8 IDCT scaling, RGB/RGBA/f32 output and `std.tasks.Tasks` parallelism |
 | [qr](../pkg/qr) | Encode Model 2 QR codes at all four correction levels. [Terminal example](qr.md) |
 
 ## Analysis & codegen

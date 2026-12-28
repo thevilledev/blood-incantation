@@ -1,0 +1,178 @@
+namespace incantation.jpeg
+
+@derive(Copy, Eq)
+pub enum Error {
+    Malformed,
+    Unsupported,
+    LimitExceeded,
+    InvalidScale,
+}
+
+@derive(Copy, Eq)
+pub enum ColorSpace {
+    Gray,
+    YCbCr,
+    Rgb,
+    Cmyk,
+    Ycck,
+}
+
+@derive(Copy, Eq)
+pub enum Subsampling {
+    Gray,
+    S444,
+    S422,
+    S420,
+    Other,
+}
+
+@derive(Copy, Eq)
+pub enum PixelFormat {
+    Rgb8,
+    Rgba8,
+    Gray8,
+}
+
+@derive(Copy, Eq)
+pub struct Header {
+    pub width: u32,
+    pub height: u32,
+    pub components: u8,
+    pub precision: u8,
+    pub progressive: bool,
+    pub color_space: ColorSpace,
+    pub subsampling: Subsampling,
+    pub restart_interval: u16,
+}
+
+@derive(Copy, Eq)
+pub struct Limits {
+    pub max_width: u32 = 16_384,
+    pub max_height: u32 = 16_384,
+    pub max_pixels: u64 = 100_000_000,
+    pub max_scans: u32 = 64,
+}
+
+@derive(Copy, Eq)
+pub struct Options {
+    pub scale: u32 = 8,
+    pub format: PixelFormat = .Rgba8,
+    pub fancy_upsampling: bool = true,
+    pub limits: Limits = Limits {},
+}
+
+pub struct Decoded {
+    pub width: u32,
+    pub height: u32,
+    pub format: PixelFormat,
+    pub pixels: Vec<u8>,
+}
+
+pub struct DecodedF32 {
+    pub width: u32,
+    pub height: u32,
+    pub channels: u32,
+    pub pixels: Vec<f32>,
+}
+
+// Natural (row-major 8x8) index for each zigzag index k in 0..64.
+priv const UNZIGZAG: [u8; 64] = [
+     0,  1,  8, 16,  9,  2,  3, 10,
+    17, 24, 32, 25, 18, 11,  4,  5,
+    12, 19, 26, 33, 40, 48, 41, 34,
+    27, 20, 13,  6,  7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36,
+    29, 22, 15, 23, 30, 37, 44, 51,
+    58, 59, 52, 45, 38, 31, 39, 46,
+    53, 60, 61, 54, 47, 55, 62, 63,
+]
+
+@derive(Copy)
+priv struct ComponentSpec {
+    id: u8,
+    h_samp: u8,
+    v_samp: u8,
+    quant_id: u8,
+}
+
+@derive(Copy)
+priv struct ScanComp {
+    comp_idx: u8,
+    dc_table: u8,
+    ac_table: u8,
+}
+
+@derive(Copy)
+priv struct RestartSpan {
+    start: u64,
+    end: u64,
+}
+
+priv struct RawHuffDef {
+    counts: [u8; 16],
+    symbols: Vec<u8>,
+    defined: bool,
+}
+
+priv struct ScanRecord {
+    comp_count: u8,
+    comps: [ScanComp; 4],
+    ss: u8,
+    se: u8,
+    ah: u8,
+    al: u8,
+    data_start: u64,
+    data_end: u64,
+    restart_interval: u16,
+    // Snapshot of Huffman table definitions active for this scan (indices 0..3).
+    dc_defs: [RawHuffDef; 4],
+    ac_defs: [RawHuffDef; 4],
+    restart_spans: Vec<RestartSpan>,
+}
+
+priv struct ParsedJpeg {
+    header: Header,
+    comps: [ComponentSpec; 4],
+    max_h: u8,
+    max_v: u8,
+    comp_quant: [[u16; 64]; 4],
+    quant_defined: [bool; 4],
+    scans: Vec<ScanRecord>,
+}
+
+priv fn empty_raw_huff() -> RawHuffDef {
+    RawHuffDef {
+        counts: [0; 16],
+        symbols: [],
+        defined: false,
+    }
+}
+
+priv fn clone_raw_huff(src: RawHuffDef) -> RawHuffDef {
+    RawHuffDef {
+        counts: src.counts,
+        symbols: src.symbols.clone(),
+        defined: src.defined,
+    }
+}
+
+priv fn clone_raw_huff4(src: [RawHuffDef; 4]) -> [RawHuffDef; 4] {
+    [
+        clone_raw_huff(src[0]),
+        clone_raw_huff(src[1]),
+        clone_raw_huff(src[2]),
+        clone_raw_huff(src[3]),
+    ]
+}
+
+priv fn scaled_dim(dim: u32, scale: u32) -> u32 {
+    (dim * scale + 7) / 8
+}
+
+priv fn bytes_per_pixel(fmt: PixelFormat) -> u64 {
+    match fmt {
+        .Rgb8 => 3,
+        .Rgba8 => 4,
+        .Gray8 => 1,
+    }
+}

@@ -7,10 +7,10 @@ priv fn report(message: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
 @derive(Copy)
 priv struct UsageError {}
 
-pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { UsageError, std.Malformed, std.sys.IoError, graph.Error, sketch.Error, incantation.bpe.Error, incantation.subword.Error, incantation.deflate.Error, std.compress.deflate.Error, incantation.erasure.Error, incantation.graph.Error, incantation.linalg.Error, std.Overflow, std.NotFound } {
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { UsageError, std.Malformed, std.sys.IoError, graph.Error, image.Error, sketch.Error, incantation.bpe.Error, incantation.subword.Error, incantation.deflate.Error, std.compress.deflate.Error, incantation.erasure.Error, incantation.graph.Error, incantation.jpeg.Error, incantation.linalg.Error, std.Overflow, std.NotFound } {
     let args = std.os.args()
     let suite = if args.len() == 0 { "all" } else { args[0] }
-    let suites: Vec<str> = ["all", "biconnected", "ddsketch", "deflate", "distance", "dominators", "erasure", "faiss", "fft", "geometry", "graph", "min_cost_flow", "personalized", "aho", "bm25", "bpe", "subword", "chunk", "cochange", "consistent", "cores", "dag", "stem", "suffix", "minhash", "natural", "normalize", "phonetic", "qr", "routes", "rtree", "sample", "language", "segment", "spell", "textscore", "textsplit", "translit", "stats", "hash", "heapsnapshot", "hnsw", "iradix", "kdtree", "leiden", "lexicon", "linalg", "linebreak", "hyphen", "matching", "svd"]
+    let suites: Vec<str> = ["all", "biconnected", "ddsketch", "deflate", "distance", "dominators", "erasure", "faiss", "fft", "geometry", "graph", "jpeg", "min_cost_flow", "personalized", "aho", "bm25", "bpe", "subword", "chunk", "cochange", "consistent", "cores", "dag", "stem", "suffix", "minhash", "natural", "normalize", "phonetic", "qr", "routes", "rtree", "sample", "language", "segment", "spell", "textscore", "textsplit", "translit", "stats", "hash", "heapsnapshot", "hnsw", "iradix", "kdtree", "leiden", "lexicon", "linalg", "linebreak", "hyphen", "matching", "svd"]
     if args.len() > 1 || !suites.contains(suite) {
         let usage = "usage: bench [${suites[0]}"
         for i: u64 in 1..suites.len() {
@@ -29,6 +29,11 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { UsageError, std.Malfo
     if suite == "all" || suite == "fft" { run_fft()? }
     if suite == "all" || suite == "geometry" { run_geometry()? }
     if suite == "all" || suite == "graph" { run_graph()? }
+    if suite == "all" || suite == "jpeg" {
+        provide { std.tasks.PoolTasks } {
+            run_jpeg()?
+        }
+    }
     if suite == "all" || suite == "min_cost_flow" { run_min_cost_flow()? }
     if suite == "all" || suite == "biconnected" { run_biconnected()? }
     if suite == "all" || suite == "personalized" { run_personalized()? }

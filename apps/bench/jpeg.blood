@@ -1,0 +1,166 @@
+namespace bench
+
+// Synthesize a realistic 1600x1200 photographic RGBA image with sky gradient,
+// multi-frequency landscape waves, textured detail, and sharp geometric features.
+@overflow(wrap)
+priv fn make_photo_rgba(w: u32, h: u32) -> image.Image {
+    let wu = w.to_u64()
+    let hu = h.to_u64()
+    let pixels: Vec<u8> = Vec.filled(wu * hu * 4, 255u8)
+    for y: u64 in 0..hu {
+        let row_off = y * wu * 4
+        let yf = (y * 255) / hu
+        for x: u64 in 0..wu {
+            let xf = (x * 255) / wu
+            // Deterministic hash texture + smooth multi-scale gradients
+            let h1 = std.hash.mix64((x >> 2) * 1315423911 + (y >> 2) * 2654435761)
+            let tex = ((h1 & 31).to_i32()) - 16
+            let fine = ((std.hash.mix64(x * 73856093 ^ y * 19349663) & 15).to_i32()) - 8
+            let wave = (((x * 3 + y * 5) & 63).to_i32() - 32) / 2
+
+            let r_i: i32 = 0
+            let g_i: i32 = 0
+            let b_i: i32 = 0
+            if y < hu / 2 {
+                // Sky + clouds
+                r_i = 90 + (yf.to_i32() * 2) / 3 + tex + wave / 2
+                g_i = 135 + yf.to_i32() / 2 + tex + wave / 2
+                b_i = 215 - yf.to_i32() / 4 + tex / 2 + fine
+            } else {
+                // Foliage / ground with higher-frequency texture
+                r_i = 45 + xf.to_i32() / 3 + tex * 2 + fine + wave
+                g_i = 85 + (255 - yf.to_i32()) / 2 + tex * 2 + fine - wave / 2
+                b_i = 35 + xf.to_i32() / 4 + tex + fine
+            }
+            let r = std.num.clamp(r_i, 0, 255).to_u8()
+            let g = std.num.clamp(g_i, 0, 255).to_u8()
+            let b = std.num.clamp(b_i, 0, 255).to_u8()
+            let o = row_off + x * 4
+            pixels[o] = r
+            pixels[o + 1] = g
+            pixels[o + 2] = b
+            pixels[o + 3] = 255
+        }
+    }
+    image.Image { w: w, h: h, pixels: move pixels }
+}
+
+priv fn max_abs_diff(a: [u8], b: [u8]) -> u32 {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    let mx: u32 = 0
+    for i: u64 in 0..n {
+        let d = if a[i] >= b[i] { (a[i] - b[i]).to_u32() } else { (b[i] - a[i]).to_u32() }
+        if d > mx { mx = d }
+    }
+    mx
+}
+
+priv fn median_u64(mut xs: Vec<u64>) -> u64 {
+    xs.sort()
+    xs[xs.len() / 2]
+}
+
+priv fn run_jpeg() needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, image.Error, incantation.jpeg.Error } {
+    let w: u32 = 1600
+    let h: u32 = 1200
+    let src = make_photo_rgba(w, h)
+    let jpg_420 = image.jpeg_encode_420(src, 85)?
+    let jpg_444 = image.jpeg_encode(src, 85)?
+    let caps = image.Caps.default()
+    let img_opts = image.JpegOptions { scale: 8, conversion: .Pillow }
+    let our_opts = incantation.jpeg.Options { scale: 8, format: .Rgba8, fancy_upsampling: true }
+
+    // Warmup & accuracy verification on 4:2:0
+    let ref_420 = image.jpeg_decode_with(jpg_420, caps, img_opts)?
+    let ser_420 = incantation.jpeg.decode_with(jpg_420, our_opts)?
+    let par_420 = incantation.jpeg.decode_parallel_with(jpg_420, our_opts)?
+    assert ser_420.width == ref_420.w && ser_420.height == ref_420.h
+    assert ser_420.pixels == par_420.pixels
+    let diff_420 = max_abs_diff(ref_420.pixels, ser_420.pixels)
+    assert diff_420 <= 4
+
+    // Warmup & accuracy verification on 4:4:4
+    let ref_444 = image.jpeg_decode_with(jpg_444, caps, img_opts)?
+    let ser_444 = incantation.jpeg.decode_with(jpg_444, our_opts)?
+    let par_444 = incantation.jpeg.decode_parallel_with(jpg_444, our_opts)?
+    assert ser_444.pixels == par_444.pixels
+    let diff_444 = max_abs_diff(ref_444.pixels, ser_444.pixels)
+    assert diff_444 <= 4
+
+    let runs: u64 = 7
+    let t_ref_420: Vec<u64> = []
+    let t_ser_420: Vec<u64> = []
+    let t_par_420: Vec<u64> = []
+    let t_ref_444: Vec<u64> = []
+    let t_ser_444: Vec<u64> = []
+    let t_par_444: Vec<u64> = []
+    let t_ref_s4: Vec<u64> = []
+    let t_ser_s4: Vec<u64> = []
+    let t_par_s4: Vec<u64> = []
+
+    let out_buf: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4, 0u8)
+    let out_s4: Vec<u8> = Vec.filled((w.to_u64() / 2) * (h.to_u64() / 2) * 4, 0u8)
+    let img_opts_s4 = image.JpegOptions { scale: 4, conversion: .Pillow }
+    let our_opts_s4 = incantation.jpeg.Options { scale: 4, format: .Rgba8, fancy_upsampling: true }
+
+    for _ in 0..runs {
+        let t0 = std.perf.now_ns()
+        let r = image.jpeg_decode_with(jpg_420, caps, img_opts)?
+        t_ref_420.push(std.perf.now_ns() - t0)
+        let _ = r.pixels.len().black_box()
+
+        let t1 = std.perf.now_ns()
+        let _ = incantation.jpeg.decode_into(jpg_420, our_opts, mut out_buf)?
+        t_ser_420.push(std.perf.now_ns() - t1)
+        let _ = out_buf[0].black_box()
+
+        let t2 = std.perf.now_ns()
+        let _ = incantation.jpeg.decode_parallel_into(jpg_420, our_opts, mut out_buf)?
+        t_par_420.push(std.perf.now_ns() - t2)
+        let _ = out_buf[0].black_box()
+
+        let t3 = std.perf.now_ns()
+        let r4 = image.jpeg_decode_with(jpg_444, caps, img_opts)?
+        t_ref_444.push(std.perf.now_ns() - t3)
+        let _ = r4.pixels.len().black_box()
+
+        let t4 = std.perf.now_ns()
+        let _ = incantation.jpeg.decode_into(jpg_444, our_opts, mut out_buf)?
+        t_ser_444.push(std.perf.now_ns() - t4)
+        let _ = out_buf[0].black_box()
+
+        let t5 = std.perf.now_ns()
+        let _ = incantation.jpeg.decode_parallel_into(jpg_444, our_opts, mut out_buf)?
+        t_par_444.push(std.perf.now_ns() - t5)
+        let _ = out_buf[0].black_box()
+
+        let t6 = std.perf.now_ns()
+        let rs4 = image.jpeg_decode_with(jpg_420, caps, img_opts_s4)?
+        t_ref_s4.push(std.perf.now_ns() - t6)
+        let _ = rs4.pixels.len().black_box()
+
+        let t7 = std.perf.now_ns()
+        let _ = incantation.jpeg.decode_into(jpg_420, our_opts_s4, mut out_s4)?
+        t_ser_s4.push(std.perf.now_ns() - t7)
+        let _ = out_s4[0].black_box()
+
+        let t8 = std.perf.now_ns()
+        let _ = incantation.jpeg.decode_parallel_into(jpg_420, our_opts_s4, mut out_s4)?
+        t_par_s4.push(std.perf.now_ns() - t8)
+        let _ = out_s4[0].black_box()
+    }
+
+    let m_ref_420 = median_u64(mut t_ref_420)
+    let m_ser_420 = median_u64(mut t_ser_420)
+    let m_par_420 = median_u64(mut t_par_420)
+    let m_ref_444 = median_u64(mut t_ref_444)
+    let m_ser_444 = median_u64(mut t_ser_444)
+    let m_par_444 = median_u64(mut t_par_444)
+    let m_ref_s4 = median_u64(mut t_ref_s4)
+    let m_ser_s4 = median_u64(mut t_ser_s4)
+    let m_par_s4 = median_u64(mut t_par_s4)
+
+    report("jpeg 1600x1200 4:2:0 bytes=${jpg_420.len()} max_diff=$diff_420 image_ns=$m_ref_420 serial_ns=$m_ser_420 parallel_ns=$m_par_420")?
+    report("jpeg 1600x1200 4:4:4 bytes=${jpg_444.len()} max_diff=$diff_444 image_ns=$m_ref_444 serial_ns=$m_ser_444 parallel_ns=$m_par_444")?
+    report("jpeg 1600x1200 4:2:0 scale=4 image_ns=$m_ref_s4 serial_ns=$m_ser_s4 parallel_ns=$m_par_s4")?
+}
