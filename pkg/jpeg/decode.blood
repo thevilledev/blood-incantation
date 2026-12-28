@@ -1260,7 +1260,7 @@ priv fn decode_all_scans_coeffs(
         if recover {
             // Stop a damaged scan at its first bad block and keep blocks decoded before it.
             let stopped: bool = try {
-                decode_scan(data, parsed, s_idx, mcu_w, mcu_h, comp_bx, mut comp_coeffs)?
+                decode_scan(data, parsed, s_idx, mcu_w, mcu_h, comp_bx, mut comp_coeffs, true)?
                 false
             } catch {
                 Error.Malformed => true
@@ -1268,11 +1268,17 @@ priv fn decode_all_scans_coeffs(
             }
             if stopped { continue }
         } else {
-            decode_scan(data, parsed, s_idx, mcu_w, mcu_h, comp_bx, mut comp_coeffs)?
+            decode_scan(data, parsed, s_idx, mcu_w, mcu_h, comp_bx, mut comp_coeffs, false)?
         }
     }
 
     (comp_coeffs, comp_bx, comp_by)
+}
+
+priv fn zero_block(mut coeffs: [i16], base: u64) {
+    for i: u64 in 0..64 {
+        coeffs[base + i] = 0
+    }
 }
 
 @overflow(wrap)
@@ -1284,6 +1290,7 @@ priv fn decode_scan(
     mcu_h: u64,
     comp_bx: [u64; 4],
     mut comp_coeffs: [Vec<i16>; 4],
+    recover: bool,
 ) fails { Error } {
     let hdr = parsed.header
     let unit_q: [u16; 64] = [1; 64]
@@ -1322,16 +1329,50 @@ priv fn decode_scan(
                 }
                 let base = (by * stride_bx + bx) * 64
                 if !hdr.progressive {
-                    let _ = decode_baseline_block(
-                        data, mut br, dc_tbls[dci], ac_tbls[aci],
-                        unit_q, mut dc_preds[0], mut comp_coeffs[ci], base, false,
-                    )?
+                    if recover {
+                        let bad: bool = try {
+                            let _ = decode_baseline_block(
+                                data, mut br, dc_tbls[dci], ac_tbls[aci],
+                                unit_q, mut dc_preds[0], mut comp_coeffs[ci], base, false,
+                            )?
+                            false
+                        } catch {
+                            Error.Malformed => true
+                            e => { fail e }
+                        }
+                        if bad {
+                            zero_block(mut comp_coeffs[ci], base)
+                            return
+                        }
+                    } else {
+                        let _ = decode_baseline_block(
+                            data, mut br, dc_tbls[dci], ac_tbls[aci],
+                            unit_q, mut dc_preds[0], mut comp_coeffs[ci], base, false,
+                        )?
+                    }
                 } else if scan.ss == 0 {
                     if scan.ah == 0 {
-                        decode_prog_dc_first(
-                            data, mut br, dc_tbls[dci], scan.al.to_u32(),
-                            mut dc_preds[0], mut comp_coeffs[ci], base,
-                        )?
+                        if recover {
+                            let bad: bool = try {
+                                decode_prog_dc_first(
+                                    data, mut br, dc_tbls[dci], scan.al.to_u32(),
+                                    mut dc_preds[0], mut comp_coeffs[ci], base,
+                                )?
+                                false
+                            } catch {
+                                Error.Malformed => true
+                                e => { fail e }
+                            }
+                            if bad {
+                                comp_coeffs[ci][base] = 0
+                                return
+                            }
+                        } else {
+                            decode_prog_dc_first(
+                                data, mut br, dc_tbls[dci], scan.al.to_u32(),
+                                mut dc_preds[0], mut comp_coeffs[ci], base,
+                            )?
+                        }
                     } else {
                         decode_prog_dc_refine(
                             data, mut br, scan.al.to_u32(),
@@ -1387,15 +1428,49 @@ priv fn decode_scan(
                             let bx = mx * hs + h
                             let base = (by * stride_bx + bx) * 64
                             if !hdr.progressive {
-                                let _ = decode_baseline_block(
-                                    data, mut br, dc_tbls[dci], ac_tbls[aci],
-                                    unit_q, mut dc_preds[s], mut comp_coeffs[ci], base, false,
-                                )?
+                                if recover {
+                                    let bad: bool = try {
+                                        let _ = decode_baseline_block(
+                                            data, mut br, dc_tbls[dci], ac_tbls[aci],
+                                            unit_q, mut dc_preds[s], mut comp_coeffs[ci], base, false,
+                                        )?
+                                        false
+                                    } catch {
+                                        Error.Malformed => true
+                                        e => { fail e }
+                                    }
+                                    if bad {
+                                        zero_block(mut comp_coeffs[ci], base)
+                                        return
+                                    }
+                                } else {
+                                    let _ = decode_baseline_block(
+                                        data, mut br, dc_tbls[dci], ac_tbls[aci],
+                                        unit_q, mut dc_preds[s], mut comp_coeffs[ci], base, false,
+                                    )?
+                                }
                             } else if scan.ah == 0 {
-                                decode_prog_dc_first(
-                                    data, mut br, dc_tbls[dci], scan.al.to_u32(),
-                                    mut dc_preds[s], mut comp_coeffs[ci], base,
-                                )?
+                                if recover {
+                                    let bad: bool = try {
+                                        decode_prog_dc_first(
+                                            data, mut br, dc_tbls[dci], scan.al.to_u32(),
+                                            mut dc_preds[s], mut comp_coeffs[ci], base,
+                                        )?
+                                        false
+                                    } catch {
+                                        Error.Malformed => true
+                                        e => { fail e }
+                                    }
+                                    if bad {
+                                        comp_coeffs[ci][base] = 0
+                                        return
+                                    }
+                                } else {
+                                    decode_prog_dc_first(
+                                        data, mut br, dc_tbls[dci], scan.al.to_u32(),
+                                        mut dc_preds[s], mut comp_coeffs[ci], base,
+                                    )?
+                                }
                             } else {
                                 decode_prog_dc_refine(
                                     data, mut br, scan.al.to_u32(),
