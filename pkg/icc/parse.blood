@@ -1,0 +1,700 @@
+/// ICC v2 / v4 profile parser and built-in standard profiles (sRGB, Display P3, Adobe RGB).
+namespace incantation.icc
+
+priv const MAX_CLUT_ENTRIES: u64 = 16_777_216
+
+priv fn read_u16_be(d: [u8], pos: u64) -> u16 fails { Error } {
+    if pos + 2 > d.len() { fail .Malformed }
+    (d[pos].to_u16() << 8) | d[pos + 1].to_u16()
+}
+
+priv fn read_u32_be(d: [u8], pos: u64) -> u32 fails { Error } {
+    if pos + 4 > d.len() { fail .Malformed }
+    (d[pos].to_u32() << 24)
+        | (d[pos + 1].to_u32() << 16)
+        | (d[pos + 2].to_u32() << 8)
+        | d[pos + 3].to_u32()
+}
+
+priv fn read_s15fixed16(d: [u8], pos: u64) -> f64 fails { Error } {
+    let raw = read_u32_be(d, pos)?
+    let signed: i64 = if (raw & 0x8000_0000) != 0 {
+        raw.to_i64() - 4_294_967_296
+    } else {
+        raw.to_i64()
+    }
+    signed.to_f64() / 65536.0
+}
+
+priv fn sig4(a: u8, b: u8, c: u8, d: u8) -> u32 {
+    (a.to_u32() << 24) | (b.to_u32() << 16) | (c.to_u32() << 8) | d.to_u32()
+}
+
+priv fn parse_color_space(sig: u32) -> ColorSpace fails { Error } {
+    if sig == sig4('R', 'G', 'B', ' ') { return .Rgb }
+    if sig == sig4('G', 'R', 'A', 'Y') { return .Gray }
+    if sig == sig4('C', 'M', 'Y', 'K') { return .Cmyk }
+    if sig == sig4('X', 'Y', 'Z', ' ') { return .Xyz }
+    if sig == sig4('L', 'a', 'b', ' ') { return .Lab }
+    fail .Unsupported
+}
+
+priv fn parse_pcs(sig: u32) -> Pcs fails { Error } {
+    if sig == sig4('X', 'Y', 'Z', ' ') { return .Xyz }
+    if sig == sig4('L', 'a', 'b', ' ') { return .Lab }
+    fail .Unsupported
+}
+
+priv fn parse_intent(v: u32) -> Intent {
+    match v & 3 {
+        0 => .Perceptual,
+        1 => .RelativeColorimetric,
+        2 => .Saturation,
+        _ => .AbsoluteColorimetric,
+    }
+}
+
+priv fn parse_xyz_tag(d: [u8], off: u64, size: u64) -> Xyz fails { Error } {
+    if size < 20 || off + size > d.len() { fail .Malformed }
+    if read_u32_be(d, off)? != sig4('X', 'Y', 'Z', ' ') { fail .Malformed }
+    Xyz {
+        x: read_s15fixed16(d, off + 8)?,
+        y: read_s15fixed16(d, off + 12)?,
+        z: read_s15fixed16(d, off + 16)?,
+    }
+}
+
+priv fn parse_chad_tag(d: [u8], off: u64, size: u64) -> Mat3 fails { Error } {
+    if size < 44 || off + size > d.len() { fail .Malformed }
+    if read_u32_be(d, off)? != sig4('s', 'f', '3', '2') { fail .Malformed }
+    let m: [f64; 9] = [0.0; 9]
+    for i in 0..9 {
+        m[i] = read_s15fixed16(d, off + 8 + i * 4)?
+    }
+    Mat3 { m: m }
+}
+
+priv fn parse_curve_at(d: [u8], off: u64, max_end: u64) -> (Curve, u64) fails { Error } {
+    if off + 12 > max_end || off + 12 > d.len() { fail .Malformed }
+    let kind = read_u32_be(d, off)?
+    if kind == sig4('c', 'u', 'r', 'v') {
+        let count = read_u32_be(d, off + 8)?.to_u64()
+        let end = off + 12 + count * 2
+        if end > max_end || end > d.len() { fail .Malformed }
+        let aligned = off + 12 + ((count * 2 + 3) / 4) * 4
+        if count == 0 {
+            return (.Identity, aligned)
+        }
+        if count == 1 {
+            let g = read_u16_be(d, off + 12)?.to_f64() / 256.0
+            return (.Gamma { g: g }, aligned)
+        }
+        let values = Vec.with_capacity<f64>(count)
+        for i in 0..count {
+            values.push(read_u16_be(d, off + 12 + i * 2)?.to_f64() / 65535.0)
+        }
+        return (.Lut { values: values }, aligned)
+    }
+    if kind == sig4('p', 'a', 'r', 'a') {
+        let func_type = read_u16_be(d, off + 8)?
+        let n_params: u64 = match func_type {
+            0 => 1,
+            1 => 3,
+            2 => 4,
+            3 => 5,
+            4 => 7,
+            _ => { fail .Unsupported },
+        }
+        let end = off + 12 + n_params * 4
+        if end > max_end || end > d.len() { fail .Malformed }
+        let p: [f64; 7] = [0.0; 7]
+        for i in 0..n_params {
+            p[i] = read_s15fixed16(d, off + 12 + i * 4)?
+        }
+        return (
+            .Parametric {
+                kind: func_type,
+                g: p[0],
+                a: p[1],
+                b: p[2],
+                c: p[3],
+                d: p[4],
+                e: p[5],
+                f: p[6],
+            },
+            end,
+        )
+    }
+    fail .Unsupported
+}
+
+priv fn parse_mft1_tag(d: [u8], off: u64, size: u64, is_lab_pcs: bool) -> LutStage fails { Error } {
+    if size < 48 || off + size > d.len() { fail .Malformed }
+    let in_ch = d[off + 8].to_u64()
+    let out_ch = d[off + 9].to_u64()
+    let grid_pts = d[off + 10].to_u64()
+    if in_ch == 0 || in_ch > 4 || out_ch == 0 || out_ch > 4 || grid_pts < 2 { fail .Malformed }
+    let m: [f64; 9] = [0.0; 9]
+    let is_id = true
+    for i in 0..9 {
+        m[i] = read_s15fixed16(d, off + 12 + i * 4)?
+        let want = if i % 4 == 0 { 1.0 } else { 0.0 }
+        if (m[i] - want).abs() > 1e-6 { is_id = false }
+    }
+    let pos = off + 48
+    // Input tables: in_ch * 256 bytes
+    if pos + in_ch * 256 > off + size { fail .Malformed }
+    let in_curves: Vec<Curve> = []
+    for _ in 0..in_ch {
+        let vals = Vec.with_capacity<f64>(256)
+        for k in 0..256 {
+            vals.push(d[pos + k].to_f64() / 255.0)
+        }
+        in_curves.push(.Lut { values: vals })
+        pos += 256
+    }
+    // CLUT: grid_pts^in_ch * out_ch bytes
+    let total_pts: u64 = 1
+    for _ in 0..in_ch {
+        total_pts *= grid_pts
+        if total_pts > MAX_CLUT_ENTRIES { fail .Malformed }
+    }
+    let clut_len = total_pts * out_ch
+    if clut_len > MAX_CLUT_ENTRIES || pos + clut_len > off + size { fail .Malformed }
+    let clut_data = Vec.with_capacity<f32>(clut_len)
+    for k in 0..clut_len {
+        clut_data.push((d[pos + k].to_f64() / 255.0).to_f32())
+    }
+    pos += clut_len
+    // Output tables: out_ch * 256 bytes
+    if pos + out_ch * 256 > off + size { fail .Malformed }
+    let out_curves: Vec<Curve> = []
+    for _ in 0..out_ch {
+        let vals = Vec.with_capacity<f64>(256)
+        for k in 0..256 {
+            vals.push(d[pos + k].to_f64() / 255.0)
+        }
+        out_curves.push(.Lut { values: vals })
+        pos += 256
+    }
+    LutStage {
+        in_ch: in_ch,
+        out_ch: out_ch,
+        is_v4_btoa: false,
+        is_v4_atob: false,
+        is_v2_lab_pcs: is_lab_pcs,
+        matrix: if is_id || in_ch != 3 { .None } else { .Some(Mat3 { m: m }) },
+        matrix_bias: [0.0, 0.0, 0.0],
+        a_curves: in_curves,
+        m_curves: [],
+        b_curves: out_curves,
+        clut: .Some(Clut {
+            in_ch: in_ch,
+            out_ch: out_ch,
+            grid: [grid_pts, grid_pts, grid_pts, grid_pts],
+            data: clut_data,
+        }),
+    }
+}
+
+priv fn parse_mft2_tag(d: [u8], off: u64, size: u64, is_lab_pcs: bool) -> LutStage fails { Error } {
+    if size < 52 || off + size > d.len() { fail .Malformed }
+    let in_ch = d[off + 8].to_u64()
+    let out_ch = d[off + 9].to_u64()
+    let grid_pts = d[off + 10].to_u64()
+    if in_ch == 0 || in_ch > 4 || out_ch == 0 || out_ch > 4 || grid_pts < 2 { fail .Malformed }
+    let m: [f64; 9] = [0.0; 9]
+    let is_id = true
+    for i in 0..9 {
+        m[i] = read_s15fixed16(d, off + 12 + i * 4)?
+        let want = if i % 4 == 0 { 1.0 } else { 0.0 }
+        if (m[i] - want).abs() > 1e-6 { is_id = false }
+    }
+    let in_entries = read_u16_be(d, off + 48)?.to_u64()
+    let out_entries = read_u16_be(d, off + 50)?.to_u64()
+    if in_entries < 2 || out_entries < 2 { fail .Malformed }
+    let pos = off + 52
+    if pos + in_ch * in_entries * 2 > off + size { fail .Malformed }
+    let in_curves: Vec<Curve> = []
+    for _ in 0..in_ch {
+        let vals = Vec.with_capacity<f64>(in_entries)
+        for k in 0..in_entries {
+            vals.push(read_u16_be(d, pos + k * 2)?.to_f64() / 65535.0)
+        }
+        in_curves.push(.Lut { values: vals })
+        pos += in_entries * 2
+    }
+    let total_pts: u64 = 1
+    for _ in 0..in_ch {
+        total_pts *= grid_pts
+        if total_pts > MAX_CLUT_ENTRIES { fail .Malformed }
+    }
+    let clut_len = total_pts * out_ch
+    if clut_len > MAX_CLUT_ENTRIES || pos + clut_len * 2 > off + size { fail .Malformed }
+    let clut_data = Vec.with_capacity<f32>(clut_len)
+    for k in 0..clut_len {
+        clut_data.push((read_u16_be(d, pos + k * 2)?.to_f64() / 65535.0).to_f32())
+    }
+    pos += clut_len * 2
+    if pos + out_ch * out_entries * 2 > off + size { fail .Malformed }
+    let out_curves: Vec<Curve> = []
+    for _ in 0..out_ch {
+        let vals = Vec.with_capacity<f64>(out_entries)
+        for k in 0..out_entries {
+            vals.push(read_u16_be(d, pos + k * 2)?.to_f64() / 65535.0)
+        }
+        out_curves.push(.Lut { values: vals })
+        pos += out_entries * 2
+    }
+    LutStage {
+        in_ch: in_ch,
+        out_ch: out_ch,
+        is_v4_btoa: false,
+        is_v4_atob: false,
+        is_v2_lab_pcs: is_lab_pcs,
+        matrix: if is_id || in_ch != 3 { .None } else { .Some(Mat3 { m: m }) },
+        matrix_bias: [0.0, 0.0, 0.0],
+        a_curves: in_curves,
+        m_curves: [],
+        b_curves: out_curves,
+        clut: .Some(Clut {
+            in_ch: in_ch,
+            out_ch: out_ch,
+            grid: [grid_pts, grid_pts, grid_pts, grid_pts],
+            data: clut_data,
+        }),
+    }
+}
+
+priv fn parse_curve_seq(d: [u8], base: u64, rel: u64, count: u64, max_end: u64) -> Vec<Curve> fails { Error } {
+    if rel == 0 { return [] }
+    let pos = base + rel
+    let out: Vec<Curve> = []
+    for _ in 0..count {
+        let parsed = parse_curve_at(d, pos, max_end)?
+        out.push(parsed.0)
+        pos = parsed.1
+    }
+    out
+}
+
+priv fn parse_mab_mba_tag(d: [u8], off: u64, size: u64, is_btoa: bool) -> LutStage fails { Error } {
+    if size < 32 || off + size > d.len() { fail .Malformed }
+    let in_ch = d[off + 8].to_u64()
+    let out_ch = d[off + 9].to_u64()
+    if in_ch == 0 || in_ch > 4 || out_ch == 0 || out_ch > 4 { fail .Malformed }
+    let b_off = read_u32_be(d, off + 12)?.to_u64()
+    let mat_off = read_u32_be(d, off + 16)?.to_u64()
+    let m_off = read_u32_be(d, off + 20)?.to_u64()
+    let clut_off = read_u32_be(d, off + 24)?.to_u64()
+    let a_off = read_u32_be(d, off + 28)?.to_u64()
+    let max_end = off + size
+
+    let b_count = if is_btoa { in_ch } else { out_ch }
+    let a_count = if is_btoa { out_ch } else { in_ch }
+    let b_curves = parse_curve_seq(d, off, b_off, b_count, max_end)?
+    let m_curves = parse_curve_seq(d, off, m_off, b_count, max_end)?
+    let a_curves = parse_curve_seq(d, off, a_off, a_count, max_end)?
+
+    let matrix: Option<Mat3> = .None
+    let bias: [f64; 3] = [0.0, 0.0, 0.0]
+    if mat_off != 0 {
+        let mp = off + mat_off
+        if mp + 48 > max_end { fail .Malformed }
+        let m: [f64; 9] = [0.0; 9]
+        for i in 0..9 { m[i] = read_s15fixed16(d, mp + i * 4)? }
+        bias[0] = read_s15fixed16(d, mp + 36)?
+        bias[1] = read_s15fixed16(d, mp + 40)?
+        bias[2] = read_s15fixed16(d, mp + 44)?
+        matrix = .Some(Mat3 { m: m })
+    }
+
+    let clut: Option<Clut> = .None
+    if clut_off != 0 {
+        let cp = off + clut_off
+        if cp + 20 > max_end { fail .Malformed }
+        let grid: [u64; 4] = [1, 1, 1, 1]
+        let total_pts: u64 = 1
+        for i in 0..in_ch {
+            let g = d[cp + i].to_u64()
+            if g < 2 { fail .Malformed }
+            grid[i] = g
+            total_pts *= g
+            if total_pts > MAX_CLUT_ENTRIES { fail .Malformed }
+        }
+        let prec = d[cp + 16]
+        if prec != 1 && prec != 2 { fail .Malformed }
+        let clut_len = total_pts * out_ch
+        if clut_len > MAX_CLUT_ENTRIES { fail .Malformed }
+        let data_pos = cp + 20
+        let byte_len = clut_len * prec.to_u64()
+        if data_pos + byte_len > max_end { fail .Malformed }
+        let clut_data = Vec.with_capacity<f32>(clut_len)
+        if prec == 1 {
+            for k in 0..clut_len {
+                clut_data.push((d[data_pos + k].to_f64() / 255.0).to_f32())
+            }
+        } else {
+            for k in 0..clut_len {
+                clut_data.push((read_u16_be(d, data_pos + k * 2)?.to_f64() / 65535.0).to_f32())
+            }
+        }
+        clut = .Some(Clut { in_ch: in_ch, out_ch: out_ch, grid: grid, data: clut_data })
+    }
+
+    LutStage {
+        in_ch: in_ch,
+        out_ch: out_ch,
+        is_v4_btoa: is_btoa,
+        is_v4_atob: !is_btoa,
+        is_v2_lab_pcs: false,
+        matrix: matrix,
+        matrix_bias: bias,
+        a_curves: a_curves,
+        m_curves: m_curves,
+        b_curves: b_curves,
+        clut: clut,
+    }
+}
+
+priv fn parse_lut_tag(d: [u8], off: u64, size: u64, is_lab_pcs: bool) -> LutStage fails { Error } {
+    if size < 12 || off + size > d.len() { fail .Malformed }
+    let kind = read_u32_be(d, off)?
+    if kind == sig4('m', 'f', 't', '1') { return parse_mft1_tag(d, off, size, is_lab_pcs)? }
+    if kind == sig4('m', 'f', 't', '2') { return parse_mft2_tag(d, off, size, is_lab_pcs)? }
+    if kind == sig4('m', 'A', 'B', ' ') { return parse_mab_mba_tag(d, off, size, false)? }
+    if kind == sig4('m', 'B', 'A', ' ') { return parse_mab_mba_tag(d, off, size, true)? }
+    fail .Unsupported
+}
+
+priv fn u32_be(d: [u8], pos: u64) -> u32 {
+    (d[pos].to_u32() << 24)
+        | (d[pos + 1].to_u32() << 16)
+        | (d[pos + 2].to_u32() << 8)
+        | d[pos + 3].to_u32()
+}
+
+priv fn parse_desc_tag(d: [u8], off: u64, size: u64) -> str {
+    if size < 12 || off + size > d.len() { return "" }
+    let kind = u32_be(d, off)
+    if kind == sig4('d', 'e', 's', 'c') {
+        let len = u32_be(d, off + 8).to_u64()
+        if len == 0 || 12 + len > size { return "" }
+        let n = if d[off + 12 + len - 1] == 0 { len - 1 } else { len }
+        let out = std.bytes.Bytes.with_capacity(n)
+        for i in 0..n {
+            let b = d[off + 12 + i]
+            if b >= 32 && b < 127 { out.push_byte(b) }
+        }
+        return out.to_str() catch { std.Malformed => "(invalid)" }
+    }
+    if kind == sig4('m', 'l', 'u', 'c') && size >= 28 {
+        let count = u32_be(d, off + 8).to_u64()
+        if count == 0 { return "" }
+        let str_len = u32_be(d, off + 20).to_u64()
+        let str_off = u32_be(d, off + 24).to_u64()
+        if str_off + str_len > size || str_len < 2 { return "" }
+        let out = std.bytes.Bytes.with_capacity(str_len / 2)
+        let i: u64 = 0
+        while i + 1 < str_len {
+            let hi = d[off + str_off + i]
+            let lo = d[off + str_off + i + 1]
+            if hi == 0 && lo >= 32 && lo < 127 { out.push_byte(lo) }
+            i += 2
+        }
+        return out.to_str() catch { std.Malformed => "(invalid)" }
+    }
+    ""
+}
+
+/// Parses an ICC v2 or v4 profile from raw bytes.
+pub fn parse(data: [u8]) -> Profile fails { Error } {
+    if data.len() < 132 { fail .Malformed }
+    if read_u32_be(data, 36)? != sig4('a', 'c', 's', 'p') { fail .Malformed }
+    let declared_size = read_u32_be(data, 0)?.to_u64()
+    if declared_size < 132 || declared_size > data.len() { fail .Malformed }
+
+    let version_major = data[8]
+    let version_minor = data[9] >> 4
+    let color_space = parse_color_space(read_u32_be(data, 16)?)?
+    let pcs = parse_pcs(read_u32_be(data, 20)?)?
+    let intent = parse_intent(read_u32_be(data, 64)?)
+
+    let tag_count = read_u32_be(data, 128)?.to_u64()
+    if tag_count > 4096 || 132 + tag_count * 12 > data.len() { fail .Malformed }
+
+    let prof = Profile {
+        version_major: version_major,
+        version_minor: version_minor,
+        color_space: color_space,
+        pcs: pcs,
+        intent: intent,
+        description: "",
+        white_point: Xyz { x: D50_X, y: D50_Y, z: D50_Z },
+        chad: .None,
+        r_xyz: .None,
+        g_xyz: .None,
+        b_xyz: .None,
+        r_trc: .None,
+        g_trc: .None,
+        b_trc: .None,
+        k_trc: .None,
+        a2b: [.None, .None, .None],
+        b2a: [.None, .None, .None],
+    }
+
+    let is_lab_pcs = pcs == .Lab
+    for i in 0..tag_count {
+        let entry = 132 + i * 12
+        let sig = read_u32_be(data, entry)?
+        let off = read_u32_be(data, entry + 4)?.to_u64()
+        let size = read_u32_be(data, entry + 8)?.to_u64()
+        if off + size > data.len() || size == 0 { fail .Malformed }
+
+        if sig == sig4('r', 'X', 'Y', 'Z') {
+            prof.r_xyz = .Some(parse_xyz_tag(data, off, size)?)
+        } else if sig == sig4('g', 'X', 'Y', 'Z') {
+            prof.g_xyz = .Some(parse_xyz_tag(data, off, size)?)
+        } else if sig == sig4('b', 'X', 'Y', 'Z') {
+            prof.b_xyz = .Some(parse_xyz_tag(data, off, size)?)
+        } else if sig == sig4('w', 't', 'p', 't') {
+            prof.white_point = parse_xyz_tag(data, off, size)?
+        } else if sig == sig4('c', 'h', 'a', 'd') {
+            prof.chad = .Some(parse_chad_tag(data, off, size)?)
+        } else if sig == sig4('r', 'T', 'R', 'C') {
+            prof.r_trc = .Some(parse_curve_at(data, off, off + size)?.0)
+        } else if sig == sig4('g', 'T', 'R', 'C') {
+            prof.g_trc = .Some(parse_curve_at(data, off, off + size)?.0)
+        } else if sig == sig4('b', 'T', 'R', 'C') {
+            prof.b_trc = .Some(parse_curve_at(data, off, off + size)?.0)
+        } else if sig == sig4('k', 'T', 'R', 'C') {
+            prof.k_trc = .Some(parse_curve_at(data, off, off + size)?.0)
+        } else if sig == sig4('A', '2', 'B', '0') {
+            prof.a2b[0] = .Some(parse_lut_tag(data, off, size, is_lab_pcs)?)
+        } else if sig == sig4('A', '2', 'B', '1') {
+            prof.a2b[1] = .Some(parse_lut_tag(data, off, size, is_lab_pcs)?)
+        } else if sig == sig4('A', '2', 'B', '2') {
+            prof.a2b[2] = .Some(parse_lut_tag(data, off, size, is_lab_pcs)?)
+        } else if sig == sig4('B', '2', 'A', '0') {
+            prof.b2a[0] = .Some(parse_lut_tag(data, off, size, is_lab_pcs)?)
+        } else if sig == sig4('B', '2', 'A', '1') {
+            prof.b2a[1] = .Some(parse_lut_tag(data, off, size, is_lab_pcs)?)
+        } else if sig == sig4('B', '2', 'A', '2') {
+            prof.b2a[2] = .Some(parse_lut_tag(data, off, size, is_lab_pcs)?)
+        } else if sig == sig4('d', 'e', 's', 'c') {
+            prof.description = parse_desc_tag(data, off, size)
+        }
+    }
+    prof
+}
+
+priv fn srgb_trc() -> Curve {
+    .Parametric {
+        kind: 3,
+        g: 2.4,
+        a: 1.0 / 1.055,
+        b: 0.055 / 1.055,
+        c: 1.0 / 12.92,
+        d: 0.04045,
+        e: 0.0,
+        f: 0.0,
+    }
+}
+
+/// Built-in IEC 61966-2-1 sRGB profile (D50 Bradford-adapted primaries).
+pub fn Profile.srgb() -> Profile {
+    Profile {
+        version_major: 4,
+        version_minor: 3,
+        color_space: .Rgb,
+        pcs: .Xyz,
+        intent: .Perceptual,
+        description: "sRGB IEC61966-2.1",
+        white_point: Xyz { x: D50_X, y: D50_Y, z: D50_Z },
+        chad: .None,
+        r_xyz: .Some(Xyz { x: 0.43606567, y: 0.22248840, z: 0.01391602 }),
+        g_xyz: .Some(Xyz { x: 0.38514709, y: 0.71687317, z: 0.09707642 }),
+        b_xyz: .Some(Xyz { x: 0.14306641, y: 0.06060791, z: 0.71409607 }),
+        r_trc: .Some(srgb_trc()),
+        g_trc: .Some(srgb_trc()),
+        b_trc: .Some(srgb_trc()),
+        k_trc: .None,
+        a2b: [.None, .None, .None],
+        b2a: [.None, .None, .None],
+    }
+}
+
+/// Built-in Display P3 profile (D50 Bradford-adapted primaries, sRGB TRC).
+pub fn Profile.display_p3() -> Profile {
+    Profile {
+        version_major: 4,
+        version_minor: 3,
+        color_space: .Rgb,
+        pcs: .Xyz,
+        intent: .Perceptual,
+        description: "Display P3",
+        white_point: Xyz { x: D50_X, y: D50_Y, z: D50_Z },
+        chad: .None,
+        r_xyz: .Some(Xyz { x: 0.51512146, y: 0.24119568, z: -0.00105286 }),
+        g_xyz: .Some(Xyz { x: 0.29197693, y: 0.69224548, z: 0.04188538 }),
+        b_xyz: .Some(Xyz { x: 0.15710449, y: 0.06657410, z: 0.78407288 }),
+        r_trc: .Some(srgb_trc()),
+        g_trc: .Some(srgb_trc()),
+        b_trc: .Some(srgb_trc()),
+        k_trc: .None,
+        a2b: [.None, .None, .None],
+        b2a: [.None, .None, .None],
+    }
+}
+
+/// Built-in Adobe RGB (1998) profile (D50 Bradford-adapted primaries, gamma 563/256).
+pub fn Profile.adobe_rgb() -> Profile {
+    let g = 563.0 / 256.0
+    Profile {
+        version_major: 2,
+        version_minor: 1,
+        color_space: .Rgb,
+        pcs: .Xyz,
+        intent: .Perceptual,
+        description: "Adobe RGB (1998)",
+        white_point: Xyz { x: D50_X, y: D50_Y, z: D50_Z },
+        chad: .None,
+        r_xyz: .Some(Xyz { x: 0.60974121, y: 0.31111145, z: 0.01947021 }),
+        g_xyz: .Some(Xyz { x: 0.20527649, y: 0.62567139, z: 0.06086731 }),
+        b_xyz: .Some(Xyz { x: 0.14918518, y: 0.06321716, z: 0.74456787 }),
+        r_trc: .Some(.Gamma { g: g }),
+        g_trc: .Some(.Gamma { g: g }),
+        b_trc: .Some(.Gamma { g: g }),
+        k_trc: .None,
+        a2b: [.None, .None, .None],
+        b2a: [.None, .None, .None],
+    }
+}
+
+priv fn push_s15fixed16(mut b: std.bytes.Bytes, v: f64) {
+    let scaled = std.f64.floor(v * 65536.0 + 0.5).to_i64()
+    let raw: u32 = if scaled < 0 { (scaled + 4_294_967_296).to_u32() } else { scaled.to_u32() }
+    b.push_u32_be(raw)
+}
+
+priv fn push_xyz_tag(mut b: std.bytes.Bytes, xyz: Xyz) {
+    b.push_u32_be(sig4('X', 'Y', 'Z', ' '))
+    b.push_u32_be(0)
+    push_s15fixed16(mut b, xyz.x)
+    push_s15fixed16(mut b, xyz.y)
+    push_s15fixed16(mut b, xyz.z)
+}
+
+priv fn push_para3_srgb(mut b: std.bytes.Bytes) {
+    b.push_u32_be(sig4('p', 'a', 'r', 'a'))
+    b.push_u32_be(0)
+    b.push_u16_be(3)
+    b.push_u16_be(0)
+    push_s15fixed16(mut b, 2.4)
+    push_s15fixed16(mut b, 1.0 / 1.055)
+    push_s15fixed16(mut b, 0.055 / 1.055)
+    push_s15fixed16(mut b, 1.0 / 12.92)
+    push_s15fixed16(mut b, 0.04045)
+}
+
+priv fn push_gamma_tag(mut b: std.bytes.Bytes, gamma: f64) {
+    b.push_u32_be(sig4('c', 'u', 'r', 'v'))
+    b.push_u32_be(0)
+    b.push_u32_be(1)
+    let u = std.f64.floor(gamma * 256.0 + 0.5).to_u16()
+    b.push_u16_be(u)
+    b.push_u16_be(0)
+}
+
+/// Encodes a matrix-TRC RGB profile as a valid ICC v4 binary blob.
+pub fn encode_matrix_rgb_icc(r: Xyz, g: Xyz, b: Xyz, srgb_curve: bool, gamma: f64) -> Vec<u8> {
+    let tags = std.bytes.Bytes.new()
+    // 7 tags: wtpt, rXYZ, gXYZ, bXYZ, rTRC, gTRC, bTRC (TRCs share one payload)
+    let header_and_table: u32 = 128 + 4 + 7 * 12
+
+    let wtpt_off = header_and_table + tags.len().to_u32()
+    push_xyz_tag(mut tags, Xyz { x: D50_X, y: D50_Y, z: D50_Z })
+    let r_off = header_and_table + tags.len().to_u32()
+    push_xyz_tag(mut tags, r)
+    let g_off = header_and_table + tags.len().to_u32()
+    push_xyz_tag(mut tags, g)
+    let b_off = header_and_table + tags.len().to_u32()
+    push_xyz_tag(mut tags, b)
+    let trc_off = header_and_table + tags.len().to_u32()
+    let trc_size: u32 = if srgb_curve {
+        push_para3_srgb(mut tags)
+        32
+    } else {
+        push_gamma_tag(mut tags, gamma)
+        14
+    }
+
+    let total_size = header_and_table + tags.len().to_u32()
+    let out = std.bytes.Bytes.with_capacity(total_size.to_u64())
+    out.push_u32_be(total_size)
+    out.push_u32_be(0) // CMM
+    out.push_byte(4) // major
+    out.push_byte(0x30) // minor 3.0
+    out.push_u16_be(0)
+    out.push_u32_be(sig4('m', 'n', 't', 'r'))
+    out.push_u32_be(sig4('R', 'G', 'B', ' '))
+    out.push_u32_be(sig4('X', 'Y', 'Z', ' '))
+    for _ in 0..12 { out.push_byte(0) } // date/time
+    out.push_u32_be(sig4('a', 'c', 's', 'p'))
+    for _ in 0..28 { out.push_byte(0) } // platform..intent (Perceptual = 0)
+    push_s15fixed16(mut out, D50_X)
+    push_s15fixed16(mut out, D50_Y)
+    push_s15fixed16(mut out, D50_Z)
+    for _ in 0..48 { out.push_byte(0) } // creator..reserved
+
+    // Tag table
+    out.push_u32_be(7)
+    out.push_u32_be(sig4('w', 't', 'p', 't'))
+    out.push_u32_be(wtpt_off)
+    out.push_u32_be(20)
+    out.push_u32_be(sig4('r', 'X', 'Y', 'Z'))
+    out.push_u32_be(r_off)
+    out.push_u32_be(20)
+    out.push_u32_be(sig4('g', 'X', 'Y', 'Z'))
+    out.push_u32_be(g_off)
+    out.push_u32_be(20)
+    out.push_u32_be(sig4('b', 'X', 'Y', 'Z'))
+    out.push_u32_be(b_off)
+    out.push_u32_be(20)
+    out.push_u32_be(sig4('r', 'T', 'R', 'C'))
+    out.push_u32_be(trc_off)
+    out.push_u32_be(trc_size)
+    out.push_u32_be(sig4('g', 'T', 'R', 'C'))
+    out.push_u32_be(trc_off)
+    out.push_u32_be(trc_size)
+    out.push_u32_be(sig4('b', 'T', 'R', 'C'))
+    out.push_u32_be(trc_off)
+    out.push_u32_be(trc_size)
+
+    out.push_bytes(tags.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn encode_srgb_icc() -> Vec<u8> {
+    let p = Profile.srgb()
+    let .Some(r) = p.r_xyz else { return [] }
+    let .Some(g) = p.g_xyz else { return [] }
+    let .Some(b) = p.b_xyz else { return [] }
+    encode_matrix_rgb_icc(r, g, b, true, 0.0)
+}
+
+pub fn encode_display_p3_icc() -> Vec<u8> {
+    let p = Profile.display_p3()
+    let .Some(r) = p.r_xyz else { return [] }
+    let .Some(g) = p.g_xyz else { return [] }
+    let .Some(b) = p.b_xyz else { return [] }
+    encode_matrix_rgb_icc(r, g, b, true, 0.0)
+}
+
+pub fn encode_adobe_rgb_icc() -> Vec<u8> {
+    let p = Profile.adobe_rgb()
+    let .Some(r) = p.r_xyz else { return [] }
+    let .Some(g) = p.g_xyz else { return [] }
+    let .Some(b) = p.b_xyz else { return [] }
+    encode_matrix_rgb_icc(r, g, b, false, 563.0 / 256.0)
+}
