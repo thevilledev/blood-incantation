@@ -288,6 +288,20 @@ pub struct Clut {
 
 pub fn Clut.eval(clut: Clut, inp: [f64], mut out: [f64]) {
     let oc = clut.out_ch
+    if clut.in_ch == 1 {
+        let g0 = clut.grid[0]
+        let x0 = clamp01(inp[0]) * (g0 - 1).to_f64()
+        let i0 = x0.to_u64()
+        let j0 = if i0 + 1 < g0 { i0 + 1 } else { i0 }
+        let f0 = x0 - i0.to_f64()
+        let w0 = 1.0 - f0
+        let o0 = i0 * oc
+        let o1 = j0 * oc
+        for c in 0..oc {
+            out[c] = clut.data[o0 + c].to_f64() * w0 + clut.data[o1 + c].to_f64() * f0
+        }
+        return
+    }
     if clut.in_ch == 3 {
         let g0 = clut.grid[0]
         let g1 = clut.grid[1]
