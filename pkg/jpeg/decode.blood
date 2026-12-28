@@ -1451,8 +1451,8 @@ priv fn render_coeffs_serial(
         }
         planes[c] = move plane
         strides[c] = stride
-        ch[c] = parsed.comps[c].h_samp.to_u32()
-        cv[c] = parsed.comps[c].v_samp.to_u32()
+        ch[c] = if s420_full_chroma { 1 } else { parsed.comps[c].h_samp.to_u32() }
+        cv[c] = if s420_full_chroma { 1 } else { parsed.comps[c].v_samp.to_u32() }
     }
 
     let bpp = bytes_per_pixel(options.format)
@@ -1516,10 +1516,12 @@ priv fn render_coeffs_serial(
             )
         }
     } else {
+        let eff_mh = if s420_full_chroma { 1u32 } else { parsed.max_h.to_u32() }
+        let eff_mv = if s420_full_chroma { 1u32 } else { parsed.max_v.to_u32() }
         for y: u64 in 0..out_h {
             render_generic_row(
                 planes, strides, ch, cv,
-                parsed.max_h.to_u32(), parsed.max_v.to_u32(),
+                eff_mh, eff_mv,
                 hdr.components, hdr.color_space,
                 y, out_w, options.format, mut out, y * row_bytes,
             )
@@ -1581,8 +1583,8 @@ priv fn render_coeffs_parallel(
 
         planes[c] = move plane
         strides[c] = stride
-        ch[c] = parsed.comps[c].h_samp.to_u32()
-        cv[c] = parsed.comps[c].v_samp.to_u32()
+        ch[c] = if s420_full_chroma { 1 } else { parsed.comps[c].h_samp.to_u32() }
+        cv[c] = if s420_full_chroma { 1 } else { parsed.comps[c].v_samp.to_u32() }
     }
 
     let bpp = bytes_per_pixel(options.format)
@@ -1653,10 +1655,12 @@ priv fn render_coeffs_parallel(
         })
         return
     }
+    let eff_mh = if s420_full_chroma { 1u32 } else { parsed.max_h.to_u32() }
+    let eff_mv = if s420_full_chroma { 1u32 } else { parsed.max_v.to_u32() }
     for y: u64 in 0..out_h {
         render_generic_row(
             planes, strides, ch, cv,
-            parsed.max_h.to_u32(), parsed.max_v.to_u32(),
+            eff_mh, eff_mv,
             hdr.components, hdr.color_space,
             y, out_w, fmt, mut out, y * row_bytes,
         )
