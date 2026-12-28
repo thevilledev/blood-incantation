@@ -177,3 +177,64 @@ test "malformed profiles rejected" {
     let bad_magic: Vec<u8> = Vec.filled(200, 0u8)
     assert (try parse(bad_magic)).is_err()
 }
+
+test "adobe rgb deep shadow identity accuracy" {
+    let a1 = Profile.adobe_rgb()
+    let a2 = Profile.adobe_rgb()
+    let t = Transform.new(a1, a2, .RelativeColorimetric)?
+    let level = 4.0 / 255.0
+    let out: [f64; 3] = [0.0; 3]
+    t.convert_pixel([level, level, level], mut out)
+    // Must stay within 0.2/255 of level 4 (not darken to ~2.6)
+    assert approx(out[0] * 255.0, 4.0, 0.2)
+    assert approx(out[1] * 255.0, 4.0, 0.2)
+    assert approx(out[2] * 255.0, 4.0, 0.2)
+}
+
+test "exported icc v4 includes description tag" {
+    let p = parse(encode_srgb_icc())?
+    assert p.description == "sRGB IEC61966-2.1"
+    let p3 = parse(encode_display_p3_icc())?
+    assert p3.description == "Display P3"
+}
+
+test "absolute colorimetric scales by media white point" {
+    let warm = Profile.srgb()
+    warm.white_point = Xyz { x: D50_X * 0.9, y: D50_Y, z: D50_Z * 0.7 }
+    let t_abs = Transform.new(warm, Profile.srgb(), .AbsoluteColorimetric)?
+    let out: [f64; 3] = [0.0; 3]
+    t_abs.convert_pixel([1.0, 1.0, 1.0], mut out)
+    // Blue channel must drop visibly under warm source white point
+    assert out[2] < 0.9
+}
+
+test "grayscale 1d clut and mismatched lut rejection" {
+    let clut = Clut {
+        in_ch: 1,
+        out_ch: 3,
+        grid: [2, 1, 1, 1],
+        data: [0.0, 0.0, 0.0, 0.5, 0.5, 0.5],
+    }
+    let out: [f64; 3] = [0.0; 3]
+    clut.eval([0.5], mut out)
+    assert approx(out[0], 0.25, 0.001)
+    assert approx(out[1], 0.25, 0.001)
+    assert approx(out[2], 0.25, 0.001)
+
+    // Mismatched A2B channel count (RGB profile with 4-in LUT) must fail Transform.new
+    let bad = Profile.srgb()
+    bad.a2b[0] = .Some(LutStage {
+        in_ch: 4,
+        out_ch: 3,
+        is_v4_btoa: false,
+        is_v4_atob: false,
+        is_v2_lab_pcs: false,
+        matrix: .None,
+        matrix_bias: [0.0, 0.0, 0.0],
+        a_curves: [],
+        m_curves: [],
+        b_curves: [],
+        clut: .None,
+    })
+    assert (try Transform.new(bad, Profile.srgb(), .Perceptual)).is_err()
+}
