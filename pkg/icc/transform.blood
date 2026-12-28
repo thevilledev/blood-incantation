@@ -100,6 +100,9 @@ priv struct FastRgbMatrix {
     out_r: Vec<f32>,
     out_g: Vec<f32>,
     out_b: Vec<f32>,
+    out_r_curve: Curve,
+    out_g_curve: Curve,
+    out_b_curve: Curve,
 }
 
 @inline
@@ -109,6 +112,13 @@ priv fn lut_lookup(lut: [f32], x0: f32) -> f32 {
     if i + 1 >= lut.len() { return lut[lut.len() - 1] }
     let t = x - i.to_f32()
     lut[i] + (lut[i + 1] - lut[i]) * t
+}
+
+@inline
+priv fn inv_lut_lookup(lut: [f32], curve: Curve, x0: f32) -> f32 {
+    if !(x0 > 0.0) { return 0.0 }
+    if x0 < 0.002 { return curve.eval_inv(x0.to_f64()).to_f32() }
+    lut_lookup(lut, x0)
 }
 
 /// A compiled color transform between a source and destination ICC profile.
@@ -211,6 +221,9 @@ pub fn Transform.new(src: Profile, dst: Profile, intent: Intent) -> Transform fa
             out_r: dr.build_inv_lut(LUT_SIZE),
             out_g: dg.build_inv_lut(LUT_SIZE),
             out_b: db.build_inv_lut(LUT_SIZE),
+            out_r_curve: dr.clone_curve(),
+            out_g_curve: dg.clone_curve(),
+            out_b_curve: db.clone_curve(),
         })
     } else {
         .None
@@ -347,9 +360,9 @@ pub fn Transform.convert_pixel(t: Transform, inp: [f64], mut out: [f64]) {
         let dr = fr.m[0] * lr + fr.m[1] * lg + fr.m[2] * lb
         let dg = fr.m[3] * lr + fr.m[4] * lg + fr.m[5] * lb
         let db = fr.m[6] * lr + fr.m[7] * lg + fr.m[8] * lb
-        out[0] = lut_lookup(fr.out_r, dr).to_f64()
-        out[1] = lut_lookup(fr.out_g, dg).to_f64()
-        out[2] = lut_lookup(fr.out_b, db).to_f64()
+        out[0] = inv_lut_lookup(fr.out_r, fr.out_r_curve, dr).to_f64()
+        out[1] = inv_lut_lookup(fr.out_g, fr.out_g_curve, dg).to_f64()
+        out[2] = inv_lut_lookup(fr.out_b, fr.out_b_curve, db).to_f64()
         return
     }
     let xyz = to_xyz_d50(t, inp)
@@ -376,9 +389,9 @@ pub fn Transform.apply_interleaved_f32(t: Transform, mut data: [f32], channels: 
             let dr = fr.m[0] * lr + fr.m[1] * lg + fr.m[2] * lb
             let dg = fr.m[3] * lr + fr.m[4] * lg + fr.m[5] * lb
             let db = fr.m[6] * lr + fr.m[7] * lg + fr.m[8] * lb
-            data[o] = lut_lookup(fr.out_r, dr) * scale
-            data[o + 1] = lut_lookup(fr.out_g, dg) * scale
-            data[o + 2] = lut_lookup(fr.out_b, db) * scale
+            data[o] = inv_lut_lookup(fr.out_r, fr.out_r_curve, dr) * scale
+            data[o + 1] = inv_lut_lookup(fr.out_g, fr.out_g_curve, dg) * scale
+            data[o + 2] = inv_lut_lookup(fr.out_b, fr.out_b_curve, db) * scale
         }
         return
     }
