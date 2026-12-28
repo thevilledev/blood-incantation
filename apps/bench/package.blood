@@ -15,6 +15,7 @@ Package {
         Dep { name: "incantation.cochange" },
         Dep { name: "incantation.consistent" },
         Dep { name: "incantation.ddsketch" },
+        Dep { name: "incantation.deflate" },
         Dep { name: "incantation.distance" },
         Dep { name: "incantation.erasure" },
         Dep { name: "incantation.fft" },

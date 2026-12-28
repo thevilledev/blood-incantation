@@ -1,0 +1,209 @@
+namespace incantation.deflate
+
+priv fn make_pseudo_random(n: u64, seed: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(n)
+    let x = seed
+    for _: u64 in 0..n {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        out.push(((x >> 33) & 0xFF).to_u8())
+    }
+    out
+}
+
+priv fn make_png_like(width: u64, height: u64) -> Vec<u8> {
+    let stride = 1 + width * 3
+    let out: Vec<u8> = Vec.with_capacity(stride * height)
+    for y: u64 in 0..height {
+        // Filter byte: Paeth/Sub style
+        out.push((y % 5).to_u8())
+        for x: u64 in 0..width {
+            // Smooth gradients + small residuals + repeating horizontal patterns
+            let r = ((x + y) & 7).to_u8()
+            let g = if (x & 15) < 12 { 0u8 } else { ((x ^ y) & 31).to_u8() }
+            let b = ((y / 8) & 15).to_u8()
+            out.push(r)
+            out.push(g)
+            out.push(b)
+        }
+    }
+    out
+}
+
+test "adler32 reference and simd boundaries" {
+    assert adler32("") == 1
+    assert adler32("a") == 0x0062_0062
+    assert adler32("Wikipedia") == 0x11E6_0398
+
+    let sizes: [u64; 10] = [0, 1, 15, 31, 32, 33, 64, 4096, 5552, 20_000]
+    for sz in sizes {
+        let data = make_pseudo_random(sz, 0x1234 + sz)
+        let got = adler32(data)
+        let expected = std.compress.deflate.adler32(data)
+        assert got == expected
+    }
+
+    // Streaming adler32_from equivalence.
+    let big = make_pseudo_random(12_345, 99)
+    let part1 = adler32_from(1, big.view_of()[0..4111])
+    let part2 = adler32_from(part1, big.view_of()[4111..])
+    assert part2 == adler32(big)
+}
+
+test "raw deflate round-trip all levels and std interop" {
+    let inputs: Vec<Vec<u8>> = []
+    inputs.push([])
+    inputs.push([42])
+    inputs.push(std.bytes.of_str("hello world, hello world, hello world!"))
+    inputs.push(Vec.filled(10_000, 65u8))
+    inputs.push(make_pseudo_random(8_192, 7))
+    inputs.push(make_png_like(256, 64))
+
+    let opts = Options.default()
+    let std_opts = std.compress.deflate.Options.default()
+
+    for idx: u64 in 0..inputs.len() {
+        let data = inputs[idx].view_of()
+        for lvl: u8 in 0..=9 {
+            let compressed = compress_level(data, lvl)
+            let decoded = decompress(compressed, opts)?
+            assert decoded == data
+
+            // std must decode our output.
+            let std_decoded = std.compress.deflate.inflate(compressed, std_opts)?
+            assert std_decoded == data
+        }
+
+        // We must decode std's output across levels.
+        let std_levels: [u8; 4] = [0, 1, 6, 9]
+        for lvl in std_levels {
+            let std_comp = std.compress.deflate.deflate_level(data, lvl)
+            let decoded = decompress(std_comp, opts)?
+            assert decoded == data
+        }
+    }
+}
+
+test "zlib round-trip all levels and std interop" {
+    let data = make_png_like(320, 120)
+    let opts = Options.default()
+    let std_opts = std.compress.deflate.Options.default()
+
+    for lvl: u8 in 0..=9 {
+        let z = compress_zlib_level(data, lvl)
+        let dec = decompress_zlib(z, opts)?
+        assert dec == data
+
+        let std_dec = std.compress.deflate.inflate_zlib(z, std_opts)?
+        assert std_dec == data
+    }
+
+    let std_z = std.compress.deflate.deflate_zlib(data)
+    let dec = decompress_zlib(std_z, opts)?
+    assert dec == data
+}
+
+test "multi-block and scratch reuse" {
+    let cscratch = CompressScratch.new()
+    let iscratch = InflateScratch.new()
+    let opts = Options.default()
+
+    // > 200 KiB to exercise multiple 65536-token blocks.
+    let big = make_png_like(400, 200)
+    let comp: Vec<u8> = []
+    let out: Vec<u8> = []
+
+    let levels: [u8; 4] = [1, 3, 6, 9]
+    for lvl in levels {
+        comp.clear()
+        out.clear()
+        let cw = compress_zlib_with_scratch_into(big, lvl, mut cscratch, mut comp)
+        assert cw == comp.len()
+        let dw = decompress_zlib_with_scratch_into(comp, opts, mut iscratch, mut out)?
+        assert dw == big.len()
+        assert out == big
+    }
+
+    cscratch.reset()
+    iscratch.reset()
+    comp.clear()
+    out.clear()
+    let _ = compress_with_scratch_into("after reset! after reset!", 1, mut cscratch, mut comp)
+    let _ = decompress_with_scratch_into(comp, opts, mut iscratch, mut out)?
+    assert out == std.bytes.of_str("after reset! after reset!")
+}
+
+test "invalid and boundary inputs" {
+    let opts = Options.default()
+
+    // Empty / truncated raw deflate.
+    let r1 = try decompress([], opts)
+    assert r1 == .Err(.Truncated)
+
+    // Invalid BTYPE = 3 (0b111 = 7).
+    let r2 = try decompress([7], opts)
+    assert r2 == .Err(.Malformed)
+
+    // Stored block with bad NLEN.
+    let r3 = try decompress([1, 4, 0, 0, 0, 1, 2, 3, 4], opts)
+    assert r3 == .Err(.Malformed)
+
+    // Truncated zlib.
+    let r4 = try decompress_zlib([0x78, 0x9C, 0x03], opts)
+    assert r4 == .Err(.Truncated)
+
+    // Bad zlib FCHECK.
+    let r5 = try decompress_zlib([0x78, 0x9D, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01], opts)
+    assert r5 == .Err(.Malformed)
+
+    // Zlib FDICT set -> UnsupportedDictionary (0x78 0xBB has FCHECK valid and FDICT=1).
+    let r6 = try decompress_zlib([0x78, 0xBB, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01], opts)
+    assert r6 == .Err(.UnsupportedDictionary)
+
+    // Zlib Adler-32 mismatch.
+    let z = compress_zlib("hello checksum")
+    let bad_z = z.clone()
+    let last = bad_z.len() - 1
+    bad_z[last] = bad_z[last] ^ 0xFF
+    let r7 = try decompress_zlib(bad_z, opts)
+    assert r7 == .Err(.ChecksumMismatch)
+
+    // OutputTooLarge limit.
+    let big_comp = compress("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    let small_opts = Options { max_out: 10, max_blocks: DEFAULT_MAX_BLOCKS, size_hint: 0 }
+    let r8 = try decompress(big_comp, small_opts)
+    assert r8 == .Err(.OutputTooLarge)
+
+    // BlockLimit exceeded.
+    let zero_blocks = Options { max_out: DEFAULT_MAX_OUT, max_blocks: 0, size_hint: 0 }
+    let r9 = try decompress(big_comp, zero_blocks)
+    assert r9 == .Err(.BlockLimit)
+}
+
+test "large png 1600x1200 round-trip" {
+    let width: u64 = 1600
+    let height: u64 = 1200
+    let stride = 1 + width * 3
+    let png: Vec<u8> = Vec.with_capacity(stride * height)
+    let rng: u64 = 0x9E37_79B9_7F4A_7C15
+    for y: u64 in 0..height {
+        png.push(if y == 0 { 1u8 } else { 4u8 })
+        let band = y / 120
+        for x: u64 in 0..width {
+            if (x & 31) < 20 && (band & 1) == 0 {
+                png.push(((x + y) & 3).to_u8())
+                png.push(((x + y + 1) & 3).to_u8())
+                png.push((y & 1).to_u8())
+            } else {
+                rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                png.push((((rng >> 40) & 31).wrapping_sub(16) & 0xFF).to_u8())
+                png.push((((rng >> 48) & 31).wrapping_sub(16) & 0xFF).to_u8())
+                png.push((((rng >> 56) & 31).wrapping_sub(16) & 0xFF).to_u8())
+            }
+        }
+    }
+    let comp = compress_zlib_level(png, 1)
+    let std_dec = std.compress.deflate.inflate_zlib(comp, std.compress.deflate.Options.default())?
+    assert std_dec.len() == png.len()
+    let inc_dec = decompress_zlib(comp, Options.default())?
+    assert inc_dec.len() == png.len()
+}

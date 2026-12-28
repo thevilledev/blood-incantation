@@ -1,0 +1,752 @@
+namespace incantation.deflate
+
+priv const KIND_INVALID: u32 = 0
+priv const KIND_LIT: u32 = 1
+priv const KIND_EOB: u32 = 2
+priv const KIND_LEN: u32 = 3
+priv const KIND_SUB: u32 = 4
+priv const KIND_DIST: u32 = 5
+
+priv const CL_ROOT_BITS: u64 = 7
+priv const CL_ROOT_SIZE: u64 = 128
+priv const CL_ROOT_MASK: u64 = 127
+
+@derive(Copy)
+priv struct BitReader {
+    priv pos: u64
+    priv acc: u64
+    priv nb: u64
+}
+
+@inline
+@overflow(wrap)
+priv fn br_refill(mut br: BitReader, input: [u8]) {
+    let n = input.len()
+    if br.pos + 8 <= n {
+        let word = std.bytes.load_u64_le(input, br.pos)
+        br.acc |= word << br.nb
+        let adv = (63 - br.nb) >> 3
+        br.pos += adv
+        br.nb += adv << 3
+    } else {
+        while br.nb <= 56 && br.pos < n {
+            br.acc |= input[br.pos].to_u64() << br.nb
+            br.pos += 1
+            br.nb += 8
+        }
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn br_read(mut br: BitReader, input: [u8], bits: u64) -> u64 fails { Error } {
+    if br.nb < bits {
+        br_refill(mut br, input)
+        if br.nb < bits { fail .Truncated }
+    }
+    let val = br.acc & ((1u64 << bits) - 1)
+    br.acc >>= bits
+    br.nb -= bits
+    val
+}
+
+@inline
+@overflow(wrap)
+priv fn br_align_byte(mut br: BitReader) {
+    let drop = br.nb & 7
+    br.acc >>= drop
+    br.nb -= drop
+}
+
+@inline
+@overflow(wrap)
+priv fn br_consumed(br: BitReader) -> u64 {
+    br.pos - (br.nb >> 3)
+}
+
+@derive(Copy, Eq)
+priv enum TableKind {
+    CodeLengths,
+    LitLen,
+    Dist,
+}
+
+@inline
+@overflow(wrap)
+priv fn pack_entry(kind: u32, sym: u64, code_bits: u64) -> u32 {
+    if kind == KIND_LIT {
+        (sym.to_u32() << 16) | (KIND_LIT << 8) | code_bits.to_u32()
+    } else if kind == KIND_EOB {
+        (KIND_EOB << 8) | code_bits.to_u32()
+    } else if kind == KIND_LEN {
+        let slot = sym - 257
+        let base = LENGTH_BASE[slot].to_u32()
+        let ex = LENGTH_EXTRA[slot].to_u32()
+        (base << 16) | (ex << 12) | (KIND_LEN << 8) | code_bits.to_u32()
+    } else {
+        let base = DIST_BASE[sym].to_u32()
+        let ex = DIST_EXTRA[sym].to_u32()
+        (base << 16) | (ex << 12) | (KIND_DIST << 8) | code_bits.to_u32()
+    }
+}
+
+@overflow(wrap)
+priv fn build_decode_table(
+    lens: [u8],
+    num_syms: u64,
+    root_bits: u64,
+    tk: TableKind,
+    mut table: Vec<u32>,
+) fails { Error } {
+    let bl_count: [u32; 16] = [0; 16]
+    let max_len: u64 = 0
+    let active: u64 = 0
+    for i: u64 in 0..num_syms {
+        let l = lens[i].to_u64()
+        if l > MAX_BITS { fail .Malformed }
+        if l > 0 {
+            bl_count[l] += 1
+            active += 1
+            if l > max_len { max_len = l }
+        }
+    }
+
+    let root_size: u64 = 1u64 << root_bits
+    if table.len() < root_size {
+        table.reserve(root_size - table.len())
+        while table.len() < root_size { table.push(0u32) }
+    } else {
+        table.truncate(root_size)
+    }
+
+    if active == 0 {
+        if tk == .Dist {
+            let root = table.items.slice_mut(0, root_size)
+            for i: u64 in 0..root_size { root[i] = 0 }
+            return
+        }
+        fail .Malformed
+    }
+
+    let left: i64 = 1
+    for b: u64 in 1..=max_len {
+        left = (left << 1) - bl_count[b].to_i64()
+        if left < 0 { fail .Malformed }
+    }
+    if left > 0 {
+        if active == 1 && bl_count[1] == 1 {
+            // Single-symbol tree of length 1: zero root first so unused slots stay invalid.
+            let root = table.items.slice_mut(0, root_size)
+            for i: u64 in 0..root_size { root[i] = 0 }
+        } else {
+            fail .Malformed
+        }
+    }
+
+    if tk == .LitLen && lens[256] == 0 {
+        fail .Malformed
+    }
+
+    let next_code: [u32; 16] = [0; 16]
+    let code: u32 = 0
+    for b: u64 in 1..=max_len {
+        code = (code + bl_count[b - 1]) << 1
+        next_code[b] = code
+    }
+
+    let offsets: [u32; 16] = [0; 16]
+    let off: u32 = 0
+    for b: u64 in 1..=max_len {
+        offsets[b] = off
+        off += bl_count[b]
+    }
+    let sorted: [u16; 288] = [0; 288]
+    for sym: u64 in 0..num_syms {
+        let l = lens[sym].to_u64()
+        if l > 0 {
+            let idx = offsets[l].to_u64()
+            sorted[idx] = sym.to_u16()
+            offsets[l] += 1
+        }
+    }
+
+    // Fill root table entries for lengths <= root_bits via local slice.
+    let root = table.items.slice_mut(0, root_size)
+    let idx: u64 = 0
+    let root_max = std.num.min(max_len, root_bits)
+    for b: u64 in 1..=root_max {
+        let cnt = bl_count[b].to_u64()
+        let step: u64 = 1u64 << b
+        let k: u64 = 0
+        while k < cnt {
+            let sym = sorted[idx].to_u64()
+            idx += 1
+            let c = next_code[b]
+            next_code[b] = c + 1
+            let rev = reverse_bits16(c, b).to_u64()
+            let entry = make_decode_entry(tk, sym, b)
+            let slot = rev
+            while slot < root_size {
+                root[slot] = entry
+                slot += step
+            }
+            k += 1
+        }
+    }
+
+    if max_len <= root_bits { return }
+
+    // Clear root slots that will hold subtable pointers.
+    let sub_bits_max = max_len - root_bits
+    let sub_size: u64 = 1u64 << sub_bits_max
+    let root_mask = root_size - 1
+    // First mark subtable root slots as 0 so we know which are unallocated.
+    let save_idx = idx
+    let save_nc: [u32; 16] = next_code
+    for b: u64 in (root_bits + 1)..=max_len {
+        let cnt = bl_count[b].to_u64()
+        let k: u64 = 0
+        while k < cnt {
+            let c = next_code[b]
+            next_code[b] = c + 1
+            let rev = reverse_bits16(c, b).to_u64()
+            table[rev & root_mask] = 0
+            k += 1
+        }
+    }
+    idx = save_idx
+    next_code = save_nc
+
+    for b: u64 in (root_bits + 1)..=max_len {
+        let cnt = bl_count[b].to_u64()
+        let sub_b = b - root_bits
+        let step: u64 = 1u64 << sub_b
+        let k: u64 = 0
+        while k < cnt {
+            let sym = sorted[idx].to_u64()
+            idx += 1
+            let c = next_code[b]
+            next_code[b] = c + 1
+            let rev = reverse_bits16(c, b).to_u64()
+            let root_idx = rev & root_mask
+            let sub_idx = rev >> root_bits
+
+            let root_entry = table[root_idx]
+            let sub_off: u64 = 0
+            if ((root_entry >> 8) & 0xF) == KIND_SUB {
+                sub_off = (root_entry >> 16).to_u64()
+            } else {
+                sub_off = table.len()
+                for _: u64 in 0..sub_size { table.push(0u32) }
+                table[root_idx] = (sub_off.to_u32() << 16) | (sub_bits_max.to_u32() << 12) | (KIND_SUB << 8) | root_bits.to_u32()
+            }
+
+            let entry = make_decode_entry(tk, sym, sub_b)
+            let slot = sub_idx
+            while slot < sub_size {
+                table[sub_off + slot] = entry
+                slot += step
+            }
+            k += 1
+        }
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn make_decode_entry(tk: TableKind, sym: u64, bits: u64) -> u32 {
+    if tk == .CodeLengths {
+        pack_entry(KIND_LIT, sym, bits)
+    } else if tk == .Dist {
+        if sym >= 30 { 0u32 } else { pack_entry(KIND_DIST, sym, bits) }
+    } else {
+        if sym < 256 {
+            pack_entry(KIND_LIT, sym, bits)
+        } else if sym == 256 {
+            pack_entry(KIND_EOB, 256, bits)
+        } else if sym <= 285 {
+            pack_entry(KIND_LEN, sym, bits)
+        } else {
+            0u32
+        }
+    }
+}
+
+// Cold helper to resolve a 2nd-level subtable entry, keeping the hot inflate loop tiny.
+@cold
+@overflow(wrap)
+priv fn resolve_sub(table: [u32], entry: u32, acc: u64) -> (u32, u64) {
+    let rbits = (entry & 0xFF).to_u64()
+    let soff = (entry >> 16).to_u64()
+    let sbits = ((entry >> 12) & 0xF).to_u64()
+    let sentry = table[soff + ((acc >> rbits) & ((1u64 << sbits) - 1))]
+    (sentry, rbits + (sentry & 0xFF).to_u64())
+}
+
+@inline
+@overflow(wrap)
+priv fn decode_one(
+    mut br: BitReader,
+    input: [u8],
+    table: [u32],
+    root_mask: u64,
+) -> u32 fails { Error } {
+    if br.nb < 15 { br_refill(mut br, input) }
+    let entry = table[br.acc & root_mask]
+    let kind = (entry >> 8) & 0xF
+    if kind == KIND_SUB {
+        let (sentry, total_b) = resolve_sub(table, entry, br.acc)
+        if ((sentry >> 8) & 0xF) == KIND_INVALID { fail .Malformed }
+        if br.nb < total_b { fail .Truncated }
+        br.acc >>= total_b
+        br.nb -= total_b
+        return sentry
+    }
+    if kind == KIND_INVALID { fail .Malformed }
+    let cb = (entry & 0xFF).to_u64()
+    if br.nb < cb { fail .Truncated }
+    br.acc >>= cb
+    br.nb -= cb
+    entry
+}
+
+@overflow(wrap)
+priv fn parse_dynamic_tables(
+    mut br: BitReader,
+    input: [u8],
+    mut s: InflateScratch,
+) fails { Error } {
+    let hlit = br_read(mut br, input, 5)? + 257
+    let hdist = br_read(mut br, input, 5)? + 1
+    let hclen = br_read(mut br, input, 4)? + 4
+    if hlit > 286 || hdist > 30 { fail .Malformed }
+
+    let cl_lens: [u8; 19] = [0; 19]
+    for i: u64 in 0..hclen {
+        cl_lens[CL_ORDER[i].to_u64()] = br_read(mut br, input, 3)?.to_u8()
+    }
+    build_decode_table(cl_lens, 19, CL_ROOT_BITS, .CodeLengths, mut s.cl_table)?
+
+    let total = hlit + hdist
+    s.code_lens.clear()
+    for _: u64 in 0..total { s.code_lens.push(0u8) }
+
+    let cl_tbl = s.cl_table.view_of()
+    let i: u64 = 0
+    while i < total {
+        let entry = decode_one(mut br, input, cl_tbl, CL_ROOT_MASK)?
+        let sym = (entry >> 16).to_u64()
+        if sym < 16 {
+            s.code_lens[i] = sym.to_u8()
+            i += 1
+        } else if sym == 16 {
+            if i == 0 { fail .Malformed }
+            let rep = br_read(mut br, input, 2)? + 3
+            if i + rep > total { fail .Malformed }
+            let prev = s.code_lens[i - 1]
+            let k: u64 = 0
+            while k < rep {
+                s.code_lens[i] = prev
+                i += 1
+                k += 1
+            }
+        } else if sym == 17 {
+            let rep = br_read(mut br, input, 3)? + 3
+            if i + rep > total { fail .Malformed }
+            let k: u64 = 0
+            while k < rep {
+                s.code_lens[i] = 0
+                i += 1
+                k += 1
+            }
+        } else if sym == 18 {
+            let rep = br_read(mut br, input, 7)? + 11
+            if i + rep > total { fail .Malformed }
+            let k: u64 = 0
+            while k < rep {
+                s.code_lens[i] = 0
+                i += 1
+                k += 1
+            }
+        } else {
+            fail .Malformed
+        }
+    }
+
+    let cl_view = s.code_lens.view_of()
+    build_decode_table(cl_view[0..hlit], hlit, LITLEN_ROOT_BITS, .LitLen, mut s.lit_table)?
+    build_decode_table(cl_view[hlit..total], hdist, DIST_ROOT_BITS, .Dist, mut s.dist_table)?
+}
+
+// Dedicated fast-path chunk decoder. Keeps `lpos`/`lacc`/`lnb` strictly local
+// inside the `write_spare_u8` closure so LLVM keeps them in registers (no closure-capture spills).
+// Returns: 0 = chunk filled / near EOF, 1 = EOB reached, 2 = malformed.
+@inline(never)
+@overflow(wrap)
+priv fn decode_fast_chunk(
+    input: [u8],
+    lit_tbl: [u32],
+    dist_tbl: [u32],
+    base_len: u64,
+    chunk: u64,
+    mut br: BitReader,
+    mut out: Vec<u8>,
+) -> u8 {
+    let status: u8 = 0
+    let fast_limit = input.len() - 16
+    let start_pos = br.pos
+    let start_acc = br.acc
+    let start_nb = br.nb
+    let end_pos = start_pos
+    let end_acc = start_acc
+    let end_nb = start_nb
+
+    let _ = out.write_spare_u8(chunk) { w =>
+        let lpos = start_pos
+        let lacc = start_acc
+        let lnb = start_nb
+        let lstatus: u8 = 0
+
+        while w.remaining() >= 264 && lpos <= fast_limit {
+            let word = std.bytes.load_u64_le(input, lpos)
+            lacc |= word << lnb
+            let adv = (63 - lnb) >> 3
+            lpos += adv
+            lnb += adv << 3
+
+            let entry = lit_tbl[lacc & LITLEN_ROOT_MASK]
+            let kind = (entry >> 8) & 0xF
+
+            if kind == KIND_LIT {
+                let cb1 = (entry & 0xFF).to_u64()
+                lacc >>= cb1
+                lnb -= cb1
+                w.push((entry >> 16).to_u8())
+
+                let e2 = lit_tbl[lacc & LITLEN_ROOT_MASK]
+                let k2 = (e2 >> 8) & 0xF
+                if k2 == KIND_LIT {
+                    let cb2 = (e2 & 0xFF).to_u64()
+                    lacc >>= cb2
+                    lnb -= cb2
+                    w.push((e2 >> 16).to_u8())
+
+                    let e3 = lit_tbl[lacc & LITLEN_ROOT_MASK]
+                    let k3 = (e3 >> 8) & 0xF
+                    if k3 == KIND_LIT {
+                        let cb3 = (e3 & 0xFF).to_u64()
+                        lacc >>= cb3
+                        lnb -= cb3
+                        w.push((e3 >> 16).to_u8())
+
+                        let e4 = lit_tbl[lacc & LITLEN_ROOT_MASK]
+                        if ((e4 >> 8) & 0xF) == KIND_LIT {
+                            let cb4 = (e4 & 0xFF).to_u64()
+                            lacc >>= cb4
+                            lnb -= cb4
+                            w.push((e4 >> 16).to_u8())
+                        }
+                    }
+                }
+            } else {
+                let cur = entry
+                let cur_bits = (entry & 0xFF).to_u64()
+                if kind == KIND_SUB {
+                    let (se, tb) = resolve_sub(lit_tbl, entry, lacc)
+                    cur = se
+                    cur_bits = tb
+                    kind = (se >> 8) & 0xF
+                }
+
+                if kind == KIND_LEN {
+                    let ex = ((cur >> 12) & 0xF).to_u64()
+                    let base = (cur >> 16).to_u64()
+                    lacc >>= cur_bits
+                    let mlen = base + (lacc & ((1u64 << ex) - 1))
+                    lacc >>= ex
+                    lnb -= cur_bits + ex
+
+                    let dentry = dist_tbl[lacc & DIST_ROOT_MASK]
+                    let dkind = (dentry >> 8) & 0xF
+                    let dcur = dentry
+                    let dcb = (dentry & 0xFF).to_u64()
+                    if dkind == KIND_SUB {
+                        let (dse, dtb) = resolve_sub(dist_tbl, dentry, lacc)
+                        dcur = dse
+                        dcb = dtb
+                        dkind = (dse >> 8) & 0xF
+                    }
+                    if dkind != KIND_DIST {
+                        lstatus = 2
+                        break
+                    }
+
+                    let dex = ((dcur >> 12) & 0xF).to_u64()
+                    let dbase = (dcur >> 16).to_u64()
+                    lacc >>= dcb
+                    let dist = dbase + (lacc & ((1u64 << dex) - 1))
+                    lacc >>= dex
+                    lnb -= dcb + dex
+
+                    if dist == 0 || dist > w.total_len() - base_len {
+                        lstatus = 2
+                        break
+                    }
+                    w.copy_within(dist, mlen)
+                } else if kind == KIND_LIT {
+                    lacc >>= cur_bits
+                    lnb -= cur_bits
+                    w.push((cur >> 16).to_u8())
+                } else if kind == KIND_EOB {
+                    lacc >>= cur_bits
+                    lnb -= cur_bits
+                    lstatus = 1
+                    break
+                } else {
+                    lstatus = 2
+                    break
+                }
+            }
+        }
+
+        end_pos = lpos
+        end_acc = lacc
+        end_nb = lnb
+        status = lstatus
+    }
+
+    br.pos = end_pos
+    br.acc = end_acc
+    br.nb = end_nb
+    status
+}
+
+// Fast Huffman block decoder with register-resident bit buffer and unified match path.
+@overflow(wrap)
+priv fn decode_huffman_block(
+    mut br: BitReader,
+    input: [u8],
+    lit_tbl: [u32],
+    dist_tbl: [u32],
+    base_len: u64,
+    max_out: u64,
+    mut out: Vec<u8>,
+) fails { Error } {
+    let n = input.len()
+    let done = false
+
+    while !done {
+        let written = out.len() - base_len
+        if written >= max_out {
+            let entry = decode_one(mut br, input, lit_tbl, LITLEN_ROOT_MASK)?
+            if ((entry >> 8) & 0xF) == KIND_EOB { return }
+            fail .OutputTooLarge
+        }
+
+        let avail_out = max_out - written
+        let chunk = std.num.min(avail_out, 262_144)
+        if chunk >= 264 && br.pos + 16 <= n {
+            let st = decode_fast_chunk(input, lit_tbl, dist_tbl, base_len, chunk, mut br, mut out)
+            if st == 1 { break }
+            if st == 2 { fail .Malformed }
+            if br.pos + 16 <= n && (out.len() - base_len) + 264 <= max_out {
+                continue
+            }
+        }
+
+        // General / near-EOF / near-max_out path.
+        let entry = decode_one(mut br, input, lit_tbl, LITLEN_ROOT_MASK)?
+        let kind = (entry >> 8) & 0xF
+        if kind == KIND_LIT {
+            if out.len() - base_len >= max_out { fail .OutputTooLarge }
+            out.push((entry >> 16).to_u8())
+        } else if kind == KIND_EOB {
+            done = true
+        } else if kind == KIND_LEN {
+            let ex = ((entry >> 12) & 0xF).to_u64()
+            let base = (entry >> 16).to_u64()
+            let extra = if ex > 0 { br_read(mut br, input, ex)? } else { 0 }
+            let mlen = base + extra
+
+            let dentry = decode_one(mut br, input, dist_tbl, DIST_ROOT_MASK)?
+            if ((dentry >> 8) & 0xF) != KIND_DIST { fail .Malformed }
+            let dex = ((dentry >> 12) & 0xF).to_u64()
+            let dbase = (dentry >> 16).to_u64()
+            let dextra = if dex > 0 { br_read(mut br, input, dex)? } else { 0 }
+            let dist = dbase + dextra
+
+            let cur_written = out.len() - base_len
+            if dist == 0 || dist > cur_written { fail .Malformed }
+            if cur_written + mlen > max_out { fail .OutputTooLarge }
+
+            let _ = out.write_spare_u8(mlen) { w =>
+                w.copy_within(dist, mlen)
+            }
+        } else {
+            fail .Malformed
+        }
+    }
+}
+
+/// Decompress raw RFC 1951 DEFLATE bytes into `out` using reusable `scratch`.
+/// Returns bytes written and bytes consumed from `input`.
+@overflow(wrap)
+pub fn decompress_consumed_with_scratch_into(
+    input: [u8],
+    options: Options,
+    mut scratch: InflateScratch,
+    mut out: Vec<u8>,
+) -> InflatedInto fails { Error } {
+    let base_len = out.len()
+    if options.size_hint > 0 {
+        let hint = std.num.min(options.size_hint, options.max_out)
+        out.reserve_u8(hint)
+    }
+
+    let br = BitReader { pos: 0, acc: 0, nb: 0 }
+    let blocks: u64 = 0
+
+    while true {
+        if blocks >= options.max_blocks { fail .BlockLimit }
+        blocks += 1
+
+        let bfinal = br_read(mut br, input, 1)?
+        let btype = br_read(mut br, input, 2)?
+
+        if btype == 0 {
+            br_align_byte(mut br)
+            let len = br_read(mut br, input, 16)?
+            let nlen = br_read(mut br, input, 16)?
+            if ((len ^ 0xFFFF) & 0xFFFF) != nlen { fail .Malformed }
+
+            let cur_written = out.len() - base_len
+            if cur_written + len > options.max_out { fail .OutputTooLarge }
+
+            let raw_pos = br_consumed(br)
+            if raw_pos + len > input.len() { fail .Truncated }
+            if len > 0 {
+                append_slice(mut out, input[raw_pos..raw_pos + len])
+            }
+            br.pos = raw_pos + len
+            br.acc = 0
+            br.nb = 0
+        } else if btype == 1 {
+            let fll: [u8; 288] = [0; 288]
+            let fdl: [u8; 32] = [5; 32]
+            fill_fixed_lit_lens(mut fll)
+            build_decode_table(fll, 288, LITLEN_ROOT_BITS, .LitLen, mut scratch.lit_table)?
+            build_decode_table(fdl, 32, DIST_ROOT_BITS, .Dist, mut scratch.dist_table)?
+            decode_huffman_block(
+                mut br, input, scratch.lit_table.view_of(), scratch.dist_table.view_of(),
+                base_len, options.max_out, mut out,
+            )?
+        } else if btype == 2 {
+            parse_dynamic_tables(mut br, input, mut scratch)?
+            decode_huffman_block(
+                mut br, input, scratch.lit_table.view_of(), scratch.dist_table.view_of(),
+                base_len, options.max_out, mut out,
+            )?
+        } else {
+            fail .Malformed
+        }
+
+        if bfinal == 1 { break }
+    }
+
+    InflatedInto {
+        written: out.len() - base_len,
+        consumed: br_consumed(br),
+    }
+}
+
+/// Decompress raw RFC 1951 DEFLATE bytes into `out` using reusable `scratch`.
+pub fn decompress_with_scratch_into(
+    input: [u8],
+    options: Options,
+    mut scratch: InflateScratch,
+    mut out: Vec<u8>,
+) -> u64 fails { Error } {
+    let res = decompress_consumed_with_scratch_into(input, options, mut scratch, mut out)?
+    res.written
+}
+
+/// Decompress raw RFC 1951 DEFLATE bytes into `out`, returning bytes written and consumed.
+pub fn decompress_consumed_into(
+    input: [u8],
+    options: Options,
+    mut out: Vec<u8>,
+) -> InflatedInto fails { Error } {
+    let scratch = InflateScratch.new()
+    decompress_consumed_with_scratch_into(input, options, mut scratch, mut out)?
+}
+
+/// Decompress raw RFC 1951 DEFLATE bytes, returning bytes and consumed input length.
+pub fn decompress_consumed(input: [u8], options: Options) -> Inflated fails { Error } {
+    let out: Vec<u8> = []
+    let res = decompress_consumed_into(input, options, mut out)?
+    Inflated { bytes: move out, consumed: res.consumed }
+}
+
+/// Decompress raw RFC 1951 DEFLATE bytes into `out`, returning bytes written.
+pub fn decompress_into(
+    input: [u8],
+    options: Options,
+    mut out: Vec<u8>,
+) -> u64 fails { Error } {
+    let scratch = InflateScratch.new()
+    decompress_with_scratch_into(input, options, mut scratch, mut out)?
+}
+
+/// Decompress raw RFC 1951 DEFLATE bytes.
+pub fn decompress(input: [u8], options: Options) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = []
+    let _ = decompress_into(input, options, mut out)?
+    out
+}
+
+/// Decompress an RFC 1950 zlib stream into `out` using reusable `scratch`.
+/// Validates the 2-byte header (including FCHECK and rejecting FDICT) and trailing Adler-32.
+@overflow(wrap)
+pub fn decompress_zlib_with_scratch_into(
+    input: [u8],
+    options: Options,
+    mut scratch: InflateScratch,
+    mut out: Vec<u8>,
+) -> u64 fails { Error } {
+    if input.len() < 6 { fail .Truncated }
+    let cmf = input[0].to_u16()
+    let flg = input[1].to_u16()
+    if ((cmf << 8) | flg) % 31 != 0 { fail .Malformed }
+    let cm = cmf & 0x0F
+    let cinfo = cmf >> 4
+    if cm != 8 || cinfo > 7 { fail .Malformed }
+    if (flg & 0x20) != 0 { fail .UnsupportedDictionary }
+
+    let base_len = out.len()
+    let payload = input[2..input.len() - 4]
+    let res = decompress_consumed_with_scratch_into(payload, options, mut scratch, mut out)?
+    let trailer_at = 2 + res.consumed
+    if trailer_at + 4 > input.len() { fail .Truncated }
+
+    let expected = std.bytes.load_u32_be(input, trailer_at)
+    let actual = adler32(out.view_of()[base_len..])
+    if actual != expected { fail .ChecksumMismatch }
+    res.written
+}
+
+/// Decompress an RFC 1950 zlib stream into `out`, returning bytes written.
+pub fn decompress_zlib_into(
+    input: [u8],
+    options: Options,
+    mut out: Vec<u8>,
+) -> u64 fails { Error } {
+    let scratch = InflateScratch.new()
+    decompress_zlib_with_scratch_into(input, options, mut scratch, mut out)?
+}
+
+/// Decompress an RFC 1950 zlib stream.
+pub fn decompress_zlib(input: [u8], options: Options) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = []
+    let _ = decompress_zlib_into(input, options, mut out)?
+    out
+}

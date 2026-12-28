@@ -1,0 +1,11 @@
+namespace incantation.deflate
+
+/// Compute the RFC 1950 Adler-32 checksum of `bytes`.
+pub fn adler32(bytes: [u8]) -> u32 {
+    std.compress.deflate.adler32(bytes)
+}
+
+/// Continue an RFC 1950 Adler-32 checksum from an existing state `adler`.
+pub fn adler32_from(adler: u32, bytes: [u8]) -> u32 {
+    std.compress.deflate.adler32_from(adler, bytes)
+}

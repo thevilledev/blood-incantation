@@ -1,0 +1,1052 @@
+namespace incantation.deflate
+
+priv const TOKEN_MATCH_FLAG: u32 = 0x8000_0000
+
+@derive(Copy)
+priv struct BitWriter {
+    priv acc: u64
+    priv nb: u64
+}
+
+@inline
+@overflow(wrap)
+priv fn bw_put(mut bw: BitWriter, mut dst: [u8], mut out_pos: u64, bits: u64, count: u64) {
+    bw.acc |= bits << bw.nb
+    bw.nb += count
+    if bw.nb >= 32 {
+        std.bytes.store_u32_le_slice(mut dst, out_pos, bw.acc.to_u32())
+        out_pos += 4
+        bw.acc >>= 32
+        bw.nb -= 32
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn bw_flush_bytes(mut bw: BitWriter, mut dst: [u8], mut out_pos: u64) {
+    while bw.nb >= 8 {
+        dst[out_pos] = (bw.acc & 0xFF).to_u8()
+        out_pos += 1
+        bw.acc >>= 8
+        bw.nb -= 8
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn bw_finish(mut bw: BitWriter, mut dst: [u8], mut out_pos: u64) {
+    bw_flush_bytes(mut bw, mut dst, mut out_pos)
+    if bw.nb > 0 {
+        dst[out_pos] = (bw.acc & 0xFF).to_u8()
+        out_pos += 1
+        bw.acc = 0
+        bw.nb = 0
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn hash4(v: u32) -> u64 {
+    ((v * 0x1E35_A7BDu32) >> (32u32 - HASH_BITS)).to_u64()
+}
+
+// Hybrid 64-bit + AVX2 32-byte SIMD match length comparison.
+// Uses a single 64-bit XOR for short matches, switching to 32-byte SIMD on long matches.
+@inline
+@overflow(wrap)
+priv fn match_len_simd(input: [u8], mpos: u64, pos: u64, max_len: u64) -> u64 {
+    let len: u64 = 0
+    if max_len >= 8 {
+        let diff = std.bytes.load_u64_le(input, mpos) ^ std.bytes.load_u64_le(input, pos)
+        if diff != 0 {
+            return std.u64.trailing_zeros(diff) >> 3
+        }
+        len = 8
+        while len + 32 <= max_len {
+            let va = std.simd.u8x32.load(input, mpos + len)
+            let vb = std.simd.u8x32.load(input, pos + len)
+            let mask = std.simd.boolx32.bitmask(va == vb)
+            if mask != 0xFFFF_FFFFu32 {
+                return len + std.u32.trailing_zeros(mask ^ 0xFFFF_FFFFu32).to_u64()
+            }
+            len += 32
+        }
+        while len + 8 <= max_len {
+            let d = std.bytes.load_u64_le(input, mpos + len) ^ std.bytes.load_u64_le(input, pos + len)
+            if d != 0 {
+                return len + (std.u64.trailing_zeros(d) >> 3)
+            }
+            len += 8
+        }
+    }
+    while len < max_len && input[mpos + len] == input[pos + len] {
+        len += 1
+    }
+    len
+}
+
+priv fn append_slice(mut out: Vec<u8>, src: [u8]) {
+    if src.len() == 0 { return }
+    let _ = out.write_spare_u8(src.len()) { w =>
+        w.push_bytes(src)
+    }
+}
+
+// Emit one or more RFC 1951 stored blocks for `raw`.
+@overflow(wrap)
+priv fn emit_stored_blocks(
+    raw: [u8],
+    is_final_stream: bool,
+    mut bw: BitWriter,
+    mut out: Vec<u8>,
+) {
+    let n = raw.len()
+    let pos: u64 = 0
+    while true {
+        let rem = n - pos
+        let chunk = std.num.min(rem, 65_535)
+        let last = is_final_stream && (pos + chunk == n)
+        let hdr_buf: [u8; 16] = [0; 16]
+        let hpos: u64 = 0
+        let bfinal: u64 = if last { 1 } else { 0 }
+        bw.acc |= bfinal << bw.nb
+        bw.nb += 3
+        if (bw.nb & 7) != 0 {
+            bw.nb = (bw.nb + 7) & 0xFFFF_FFFF_FFFF_FFF8u64
+        }
+        while bw.nb >= 8 {
+            hdr_buf[hpos] = (bw.acc & 0xFF).to_u8()
+            hpos += 1
+            bw.acc >>= 8
+            bw.nb -= 8
+        }
+        let len16 = chunk.to_u16()
+        let nlen16 = len16 ^ 0xFFFFu16
+        hdr_buf[hpos] = (len16 & 0xFF).to_u8()
+        hdr_buf[hpos + 1] = (len16 >> 8).to_u8()
+        hdr_buf[hpos + 2] = (nlen16 & 0xFF).to_u8()
+        hdr_buf[hpos + 3] = (nlen16 >> 8).to_u8()
+        hpos += 4
+
+        let _ = out.write_spare_u8(hpos + chunk) { w =>
+            w.push_bytes(hdr_buf[0..hpos])
+            if chunk > 0 {
+                w.push_bytes(raw[pos..pos + chunk])
+            }
+        }
+        pos += chunk
+        if pos >= n { break }
+    }
+}
+
+@overflow(wrap)
+priv fn encode_code_lengths(
+    lit_lens: [u8],
+    hlit: u64,
+    dist_lens: [u8],
+    hdist: u64,
+    mut cl_syms: Vec<u8>,
+    mut cl_extra: Vec<u8>,
+    mut cl_freq: [u32],
+) {
+    cl_syms.clear()
+    cl_extra.clear()
+    for i: u64 in 0..19 { cl_freq[i] = 0 }
+
+    let total = hlit + hdist
+    let i: u64 = 0
+    while i < total {
+        let cur = if i < hlit { lit_lens[i] } else { dist_lens[i - hlit] }
+        let run: u64 = 1
+        while i + run < total {
+            let nxt = if i + run < hlit { lit_lens[i + run] } else { dist_lens[i + run - hlit] }
+            if nxt != cur { break }
+            run += 1
+        }
+        i += run
+
+        if cur == 0 {
+            while run >= 11 {
+                let c = std.num.min(run, 138)
+                cl_syms.push(18)
+                cl_extra.push((c - 11).to_u8())
+                cl_freq[18] += 1
+                run -= c
+            }
+            if run >= 3 {
+                cl_syms.push(17)
+                cl_extra.push((run - 3).to_u8())
+                cl_freq[17] += 1
+                run = 0
+            }
+            while run > 0 {
+                cl_syms.push(0)
+                cl_extra.push(0)
+                cl_freq[0] += 1
+                run -= 1
+            }
+        } else {
+            cl_syms.push(cur)
+            cl_extra.push(0)
+            cl_freq[cur.to_u64()] += 1
+            run -= 1
+            while run >= 3 {
+                let c = std.num.min(run, 6)
+                cl_syms.push(16)
+                cl_extra.push((c - 3).to_u8())
+                cl_freq[16] += 1
+                run -= c
+            }
+            while run > 0 {
+                cl_syms.push(cur)
+                cl_extra.push(0)
+                cl_freq[cur.to_u64()] += 1
+                run -= 1
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn block_data_bits(lit_freq: [u32], lit_lens: [u8], dist_freq: [u32], dist_lens: [u8]) -> u64 {
+    let bits: u64 = 0
+    for i: u64 in 0..257 {
+        let f = lit_freq[i].to_u64()
+        if f > 0 { bits += f * lit_lens[i].to_u64() }
+    }
+    for i: u64 in 0..29 {
+        let f = lit_freq[257 + i].to_u64()
+        if f > 0 { bits += f * (lit_lens[257 + i].to_u64() + LENGTH_EXTRA[i].to_u64()) }
+    }
+    for i: u64 in 0..30 {
+        let f = dist_freq[i].to_u64()
+        if f > 0 { bits += f * (dist_lens[i].to_u64() + DIST_EXTRA[i].to_u64()) }
+    }
+    bits
+}
+
+@overflow(wrap)
+priv fn fixed_data_bits(lit_freq: [u32], dist_freq: [u32]) -> u64 {
+    let bits: u64 = 0
+    for i: u64 in 0..144 { bits += lit_freq[i].to_u64() * 8 }
+    for i: u64 in 144..256 { bits += lit_freq[i].to_u64() * 9 }
+    bits += lit_freq[256].to_u64() * 7
+    for i: u64 in 0..23 { bits += lit_freq[257 + i].to_u64() * (7 + LENGTH_EXTRA[i].to_u64()) }
+    for i: u64 in 23..29 { bits += lit_freq[257 + i].to_u64() * (8 + LENGTH_EXTRA[i].to_u64()) }
+    for i: u64 in 0..30 { bits += dist_freq[i].to_u64() * (5 + DIST_EXTRA[i].to_u64()) }
+    bits
+}
+
+// Emit tokens using register-resident `acc`/`nb`/`out_pos` and 32-bit LE stores.
+@overflow(wrap)
+priv fn emit_tokens(
+    tokens: [u32],
+    lit_codes: [u32],
+    dist_codes: [u32],
+    mut bw: BitWriter,
+    mut dst: [u8],
+    mut out_pos: u64,
+) {
+    let acc = bw.acc
+    let nb = bw.nb
+    let opos = out_pos
+    let n = tokens.len()
+    let i: u64 = 0
+
+    while i < n {
+        let tok = tokens[i]
+        if (tok & TOKEN_MATCH_FLAG) == 0 {
+            let entry = lit_codes[tok.to_u64()]
+            acc |= (entry & 0xFFFF).to_u64() << nb
+            nb += (entry >> 16).to_u64()
+            if nb >= 32 {
+                std.bytes.store_u32_le_slice(mut dst, opos, acc.to_u32())
+                opos += 4
+                acc >>= 32
+                nb -= 32
+            }
+        } else {
+            let len_m3 = ((tok >> 16) & 0xFF).to_u64()
+            let dist_m1 = (tok & 0x7FFF).to_u64()
+            let lslot = LEN_TO_SLOT[len_m3].to_u64()
+            let lentry = lit_codes[257 + lslot]
+            let lbits = (lentry & 0xFFFF).to_u64()
+            let lcnt = (lentry >> 16).to_u64()
+            let lextra_cnt = LENGTH_EXTRA[lslot].to_u64()
+            let lextra = (len_m3 + 3) - LENGTH_BASE[lslot].to_u64()
+
+            let dslot = dist_slot(dist_m1)
+            let dentry = dist_codes[dslot]
+            let dbits = (dentry & 0xFFFF).to_u64()
+            let dcnt = (dentry >> 16).to_u64()
+            let dextra_cnt = DIST_EXTRA[dslot].to_u64()
+            let dextra = (dist_m1 + 1) - DIST_BASE[dslot].to_u64()
+
+            acc |= (lbits | (lextra << lcnt)) << nb
+            nb += lcnt + lextra_cnt
+            if nb >= 32 {
+                std.bytes.store_u32_le_slice(mut dst, opos, acc.to_u32())
+                opos += 4
+                acc >>= 32
+                nb -= 32
+            }
+
+            acc |= (dbits | (dextra << dcnt)) << nb
+            nb += dcnt + dextra_cnt
+            if nb >= 32 {
+                std.bytes.store_u32_le_slice(mut dst, opos, acc.to_u32())
+                opos += 4
+                acc >>= 32
+                nb -= 32
+            }
+        }
+        i += 1
+    }
+
+    let eob = lit_codes[256]
+    acc |= (eob & 0xFFFF).to_u64() << nb
+    nb += (eob >> 16).to_u64()
+    if nb >= 32 {
+        std.bytes.store_u32_le_slice(mut dst, opos, acc.to_u32())
+        opos += 4
+        acc >>= 32
+        nb -= 32
+    }
+
+    bw.acc = acc
+    bw.nb = nb
+    out_pos = opos
+}
+
+// Flush `tok_len` buffered tokens (choosing optimal Dynamic / Fixed / Stored encoding).
+@overflow(wrap)
+priv fn flush_block(
+    raw: [u8],
+    tok_len: u64,
+    match_count: u64,
+    is_final: bool,
+    mut s: CompressScratch,
+    mut bw: BitWriter,
+    mut out: Vec<u8>,
+) {
+    // Fast path for high-entropy incompressible blocks: skip Huffman tree construction.
+    if raw.len() >= 16_384 && match_count * 64 < raw.len() {
+        let distinct: u64 = 0
+        let lf_check = s.lit_freq.view_of()
+        for i: u64 in 0..256 {
+            if lf_check[i] > 0 { distinct += 1 }
+        }
+        if distinct >= 220 {
+            emit_stored_blocks(raw, is_final, mut bw, mut out)
+            let lf_mut = s.lit_freq.items.slice_mut(0, 288)
+            for i: u64 in 0..288 { lf_mut[i] = 0 }
+            let df_mut = s.dist_freq.items.slice_mut(0, 32)
+            for i: u64 in 0..32 { df_mut[i] = 0 }
+            return
+        }
+    }
+
+    s.lit_freq[256] = 1
+
+    let lf = s.lit_freq.view_of()
+    let df = s.dist_freq.view_of()
+    let ll = s.lit_lens.items.slice_mut(0, 288)
+    let dl = s.dist_lens.items.slice_mut(0, 32)
+    let par = s.parent.items.slice_mut(0, 576)
+    let dep = s.depth.items.slice_mut(0, 576)
+    build_huffman_lengths(lf, 286, MAX_BITS, mut ll, mut s.heap_nodes, mut par, mut dep, mut s.order)
+    build_huffman_lengths(df, 30, MAX_BITS, mut dl, mut s.heap_nodes, mut par, mut dep, mut s.order)
+
+    let hdist: u64 = 30
+    while hdist > 1 && dl[hdist - 1] == 0 { hdist -= 1 }
+    if hdist == 1 && dl[0] == 0 { dl[0] = 1 }
+
+    let hlit: u64 = 286
+    while hlit > 257 && ll[hlit - 1] == 0 { hlit -= 1 }
+
+    let clf = s.cl_freq.items.slice_mut(0, 19)
+    encode_code_lengths(ll, hlit, dl, hdist, mut s.cl_syms, mut s.cl_extra, mut clf)
+
+    let cll = s.cl_lens.items.slice_mut(0, 19)
+    build_huffman_lengths(clf, 19, 7, mut cll, mut s.heap_nodes, mut par, mut dep, mut s.order)
+
+    let hclen: u64 = 19
+    while hclen > 4 && cll[CL_ORDER[hclen - 1].to_u64()] == 0 { hclen -= 1 }
+
+    let cl_bits: u64 = 0
+    for i: u64 in 0..19 {
+        let f = clf[i].to_u64()
+        if f > 0 {
+            let ex: u64 = if i == 16 { 2 } else if i == 17 { 3 } else if i == 18 { 7 } else { 0 }
+            cl_bits += f * (cll[i].to_u64() + ex)
+        }
+    }
+    let dyn_bits = 3 + 5 + 5 + 4 + 3 * hclen + cl_bits + block_data_bits(lf, ll, df, dl)
+    let fixed_bits = 3 + fixed_data_bits(lf, df)
+
+    let num_stored = if raw.len() == 0 { 1 } else { (raw.len() + 65_534) / 65_535 }
+    let pad_bits = (8 - ((bw.nb + 3) & 7)) & 7
+    let stored_bits = pad_bits + num_stored * 40 + raw.len() * 8
+
+    let tok_view = s.tokens.view_of()[0..tok_len]
+
+    if stored_bits <= dyn_bits && stored_bits <= fixed_bits {
+        emit_stored_blocks(raw, is_final, mut bw, mut out)
+    } else if fixed_bits <= dyn_bits {
+        let fixed_ll: [u8; 288] = [0; 288]
+        let fixed_dl: [u8; 32] = [5; 32]
+        fill_fixed_lit_lens(mut fixed_ll)
+        let lc = s.lit_codes.items.slice_mut(0, 288)
+        let dc = s.dist_codes.items.slice_mut(0, 32)
+        build_encode_codes(fixed_ll, 288, mut lc)
+        build_encode_codes(fixed_dl, 32, mut dc)
+
+        let dst = s.block_out.items.slice_mut(0, BLOCK_OUT_CAP)
+        let out_pos: u64 = 0
+        let bfinal: u64 = if is_final { 1 } else { 0 }
+        bw_put(mut bw, mut dst, mut out_pos, bfinal | 2, 3)
+        emit_tokens(tok_view, lc, dc, mut bw, mut dst, mut out_pos)
+        if is_final {
+            bw_finish(mut bw, mut dst, mut out_pos)
+        } else {
+            bw_flush_bytes(mut bw, mut dst, mut out_pos)
+        }
+        append_slice(mut out, dst[0..out_pos])
+    } else {
+        let lc = s.lit_codes.items.slice_mut(0, 288)
+        let dc = s.dist_codes.items.slice_mut(0, 32)
+        let clc = s.cl_codes.items.slice_mut(0, 19)
+        build_encode_codes(ll, hlit, mut lc)
+        build_encode_codes(dl, hdist, mut dc)
+        build_encode_codes(cll, 19, mut clc)
+
+        let dst = s.block_out.items.slice_mut(0, BLOCK_OUT_CAP)
+        let out_pos: u64 = 0
+        let bfinal: u64 = if is_final { 1 } else { 0 }
+        bw_put(mut bw, mut dst, mut out_pos, bfinal | 4, 3)
+        bw_put(mut bw, mut dst, mut out_pos, hlit - 257, 5)
+        bw_put(mut bw, mut dst, mut out_pos, hdist - 1, 5)
+        bw_put(mut bw, mut dst, mut out_pos, hclen - 4, 4)
+
+        for i: u64 in 0..hclen {
+            bw_put(mut bw, mut dst, mut out_pos, cll[CL_ORDER[i].to_u64()].to_u64(), 3)
+        }
+
+        let num_cl = s.cl_syms.len()
+        for i: u64 in 0..num_cl {
+            let sym = s.cl_syms[i].to_u64()
+            let entry = clc[sym]
+            bw_put(mut bw, mut dst, mut out_pos, (entry & 0xFFFF).to_u64(), (entry >> 16).to_u64())
+            if sym == 16 {
+                bw_put(mut bw, mut dst, mut out_pos, s.cl_extra[i].to_u64(), 2)
+            } else if sym == 17 {
+                bw_put(mut bw, mut dst, mut out_pos, s.cl_extra[i].to_u64(), 3)
+            } else if sym == 18 {
+                bw_put(mut bw, mut dst, mut out_pos, s.cl_extra[i].to_u64(), 7)
+            }
+        }
+
+        emit_tokens(tok_view, lc, dc, mut bw, mut dst, mut out_pos)
+        if is_final {
+            bw_finish(mut bw, mut dst, mut out_pos)
+        } else {
+            bw_flush_bytes(mut bw, mut dst, mut out_pos)
+        }
+        append_slice(mut out, dst[0..out_pos])
+    }
+
+    let lf_mut = s.lit_freq.items.slice_mut(0, 288)
+    for i: u64 in 0..288 { lf_mut[i] = 0 }
+    let df_mut = s.dist_freq.items.slice_mut(0, 32)
+    for i: u64 in 0..32 { df_mut[i] = 0 }
+}
+
+@overflow(wrap)
+priv fn prepare_hash_base(mut s: CompressScratch, input_len: u64) -> u32 {
+    if input_len >= 0x7FFF_0000 || s.base.to_u64() + input_len + 2 >= 0xFFFF_0000 {
+        let head = s.head.items.slice_mut(0, HASH_SIZE)
+        let head2 = s.head2.items.slice_mut(0, HASH_SIZE)
+        for i: u64 in 0..HASH_SIZE {
+            head[i] = 0
+            head2[i] = 0
+        }
+        s.base = 1
+    }
+    let base = s.base
+    if input_len < 0x7FFF_0000 {
+        s.base = base + input_len.to_u32() + 1
+    } else {
+        s.base = 0xFFFF_0000
+    }
+    base
+}
+
+// Level 1: Ultra-fast 1-probe greedy LZ77 with local slice buffers, miss-skipping, and SIMD match compare.
+@overflow(wrap)
+priv fn compress_fast_l1(input: [u8], mut s: CompressScratch, mut out: Vec<u8>) {
+    let n = input.len()
+    let bw = BitWriter { acc: 0, nb: 0 }
+
+    if n == 0 {
+        emit_stored_blocks(input, true, mut bw, mut out)
+        return
+    }
+
+    let base = prepare_hash_base(mut s, n)
+    let lf = s.lit_freq.items.slice_mut(0, 288)
+    for i: u64 in 0..288 { lf[i] = 0 }
+    let df = s.dist_freq.items.slice_mut(0, 32)
+    for i: u64 in 0..32 { df[i] = 0 }
+
+    let head = s.head.items.slice_mut(0, HASH_SIZE)
+    let toks = s.tokens.items.slice_mut(0, TOKENS_CAP)
+    let tok_len: u64 = 0
+    let match_count: u64 = 0
+    let pos: u64 = 0
+    let block_start: u64 = 0
+    let limit = if n >= 4 { n - 3 } else { 0 }
+    let miss: u64 = 0
+
+    while pos < limit {
+        let cur4 = std.bytes.load_u32_le(input, pos)
+        let h = hash4(cur4)
+        let cand = head[h]
+        head[h] = base + pos.to_u32()
+
+        let matched = false
+        if cand >= base {
+            let mpos = (cand - base).to_u64()
+            let dist = pos - mpos
+            if dist > 0 && dist <= WINDOW_SIZE && std.bytes.load_u32_le(input, mpos) == cur4 {
+                let max_len = std.num.min(MAX_MATCH, n - pos)
+                let mlen = 4 + match_len_simd(input, mpos + 4, pos + 4, max_len - 4)
+                let len_m3 = mlen - 3
+                let dist_m1 = dist - 1
+                toks[tok_len] = TOKEN_MATCH_FLAG | (len_m3.to_u32() << 16) | dist_m1.to_u32()
+                tok_len += 1
+                match_count += 1
+                lf[257 + LEN_TO_SLOT[len_m3].to_u64()] += 1
+                df[dist_slot(dist_m1)] += 1
+                pos += mlen
+                miss = 0
+                matched = true
+                if pos < limit {
+                    let h2 = hash4(std.bytes.load_u32_le(input, pos - 2))
+                    head[h2] = base + (pos - 2).to_u32()
+                }
+            }
+        }
+
+        if !matched {
+            let b = input[pos]
+            toks[tok_len] = b.to_u32()
+            tok_len += 1
+            lf[b.to_u64()] += 1
+            pos += 1
+            miss += 1
+
+            if miss >= 16 {
+                let skip = std.num.min(miss >> 4, 64)
+                let end_skip = std.num.min(pos + skip, limit)
+                let max_tok = BLOCK_TOKENS
+                while pos + 4 <= end_skip && tok_len + 4 <= max_tok {
+                    let w = std.bytes.load_u32_le(input, pos)
+                    let b0 = w & 0xFF
+                    let b1 = (w >> 8) & 0xFF
+                    let b2 = (w >> 16) & 0xFF
+                    let b3 = w >> 24
+                    toks[tok_len] = b0
+                    toks[tok_len + 1] = b1
+                    toks[tok_len + 2] = b2
+                    toks[tok_len + 3] = b3
+                    tok_len += 4
+                    lf[b0.to_u64()] += 1
+                    lf[b1.to_u64()] += 1
+                    lf[b2.to_u64()] += 1
+                    lf[b3.to_u64()] += 1
+                    pos += 4
+                }
+                while pos < end_skip && tok_len < max_tok {
+                    let sb = input[pos]
+                    toks[tok_len] = sb.to_u32()
+                    tok_len += 1
+                    lf[sb.to_u64()] += 1
+                    pos += 1
+                }
+            }
+        }
+
+        if tok_len >= BLOCK_TOKENS {
+            let is_final = pos >= n
+            flush_block(input[block_start..pos], tok_len, match_count, is_final, mut s, mut bw, mut out)
+            block_start = pos
+            tok_len = 0
+            match_count = 0
+            head = s.head.items.slice_mut(0, HASH_SIZE)
+            toks = s.tokens.items.slice_mut(0, TOKENS_CAP)
+            lf = s.lit_freq.items.slice_mut(0, 288)
+            df = s.dist_freq.items.slice_mut(0, 32)
+        }
+    }
+
+    while pos < n {
+        let b = input[pos]
+        toks[tok_len] = b.to_u32()
+        tok_len += 1
+        lf[b.to_u64()] += 1
+        pos += 1
+    }
+
+    if tok_len > 0 || block_start < n {
+        flush_block(input[block_start..n], tok_len, match_count, true, mut s, mut bw, mut out)
+    }
+}
+
+// Level 2: 2-way direct-mapped hash table (no prev chain), greedy + miss-skipping + SIMD compare.
+@overflow(wrap)
+priv fn compress_fast_l2(input: [u8], mut s: CompressScratch, mut out: Vec<u8>) {
+    let n = input.len()
+    let bw = BitWriter { acc: 0, nb: 0 }
+
+    if n == 0 {
+        emit_stored_blocks(input, true, mut bw, mut out)
+        return
+    }
+
+    let base = prepare_hash_base(mut s, n)
+    let lf = s.lit_freq.items.slice_mut(0, 288)
+    for i: u64 in 0..288 { lf[i] = 0 }
+    let df = s.dist_freq.items.slice_mut(0, 32)
+    for i: u64 in 0..32 { df[i] = 0 }
+
+    let head = s.head.items.slice_mut(0, HASH_SIZE)
+    let head2 = s.head2.items.slice_mut(0, HASH_SIZE)
+    let toks = s.tokens.items.slice_mut(0, TOKENS_CAP)
+    let tok_len: u64 = 0
+    let match_count: u64 = 0
+    let pos: u64 = 0
+    let block_start: u64 = 0
+    let limit = if n >= 4 { n - 3 } else { 0 }
+    let miss: u64 = 0
+
+    while pos < limit {
+        let cur4 = std.bytes.load_u32_le(input, pos)
+        let h = hash4(cur4)
+        let c1 = head[h]
+        let c2 = head2[h]
+        head2[h] = c1
+        head[h] = base + pos.to_u32()
+
+        let best_len: u64 = 3
+        let best_dist: u64 = 0
+        let max_len = std.num.min(MAX_MATCH, n - pos)
+
+        if c1 >= base {
+            let mpos = (c1 - base).to_u64()
+            let dist = pos - mpos
+            if dist > 0 && dist <= WINDOW_SIZE && std.bytes.load_u32_le(input, mpos) == cur4 {
+                best_len = 4 + match_len_simd(input, mpos + 4, pos + 4, max_len - 4)
+                best_dist = dist
+            }
+        }
+        if best_len < 32 && c2 >= base {
+            let mpos = (c2 - base).to_u64()
+            let dist = pos - mpos
+            if dist > 0 && dist <= WINDOW_SIZE && std.bytes.load_u32_le(input, mpos) == cur4 {
+                let mlen = 4 + match_len_simd(input, mpos + 4, pos + 4, max_len - 4)
+                if mlen > best_len {
+                    best_len = mlen
+                    best_dist = dist
+                }
+            }
+        }
+
+        if best_dist > 0 {
+            let len_m3 = best_len - 3
+            let dist_m1 = best_dist - 1
+            toks[tok_len] = TOKEN_MATCH_FLAG | (len_m3.to_u32() << 16) | dist_m1.to_u32()
+            tok_len += 1
+            match_count += 1
+            lf[257 + LEN_TO_SLOT[len_m3].to_u64()] += 1
+            df[dist_slot(dist_m1)] += 1
+            pos += best_len
+            miss = 0
+            if pos < limit {
+                let p2 = pos - 2
+                let h2 = hash4(std.bytes.load_u32_le(input, p2))
+                head2[h2] = head[h2]
+                head[h2] = base + p2.to_u32()
+            }
+        } else {
+            let b = input[pos]
+            toks[tok_len] = b.to_u32()
+            tok_len += 1
+            lf[b.to_u64()] += 1
+            pos += 1
+            miss += 1
+
+            if miss >= 32 {
+                let skip = std.num.min(miss >> 5, 32)
+                let end_skip = std.num.min(pos + skip, limit)
+                while pos < end_skip && tok_len < BLOCK_TOKENS {
+                    let sb = input[pos]
+                    toks[tok_len] = sb.to_u32()
+                    tok_len += 1
+                    lf[sb.to_u64()] += 1
+                    pos += 1
+                }
+            }
+        }
+
+        if tok_len >= BLOCK_TOKENS {
+            let is_final = pos >= n
+            flush_block(input[block_start..pos], tok_len, match_count, is_final, mut s, mut bw, mut out)
+            block_start = pos
+            tok_len = 0
+            match_count = 0
+            head = s.head.items.slice_mut(0, HASH_SIZE)
+            head2 = s.head2.items.slice_mut(0, HASH_SIZE)
+            toks = s.tokens.items.slice_mut(0, TOKENS_CAP)
+            lf = s.lit_freq.items.slice_mut(0, 288)
+            df = s.dist_freq.items.slice_mut(0, 32)
+        }
+    }
+
+    while pos < n {
+        let b = input[pos]
+        toks[tok_len] = b.to_u32()
+        tok_len += 1
+        lf[b.to_u64()] += 1
+        pos += 1
+    }
+
+    if tok_len > 0 || block_start < n {
+        flush_block(input[block_start..n], tok_len, match_count, true, mut s, mut bw, mut out)
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn find_best_match(
+    input: [u8],
+    pos: u64,
+    n: u64,
+    base: u32,
+    first_cand: u32,
+    prev: [u32],
+    max_chain: u64,
+    nice_len: u64,
+    good_len: u64,
+    min_len: u64,
+) -> (u64, u64) {
+    let max_len = std.num.min(MAX_MATCH, n - pos)
+    if min_len >= max_len { return (min_len, 0) }
+    let nice = std.num.min(nice_len, max_len)
+    let best_len = min_len
+    let best_dist: u64 = 0
+    let cur4 = std.bytes.load_u32_le(input, pos)
+    let end_byte = input[pos + best_len]
+    let cand = first_cand
+    let limit_steps = if best_len >= good_len { std.num.max(1, max_chain >> 2) } else { max_chain }
+    let steps: u64 = 0
+
+    while cand >= base && steps < limit_steps {
+        let mpos = (cand - base).to_u64()
+        let dist = pos - mpos
+        if dist == 0 || dist > WINDOW_SIZE { break }
+
+        if input[mpos + best_len] == end_byte && std.bytes.load_u32_le(input, mpos) == cur4 {
+            let mlen = 4 + match_len_simd(input, mpos + 4, pos + 4, max_len - 4)
+            if mlen > best_len {
+                best_len = mlen
+                best_dist = dist
+                if best_len >= nice { break }
+                if best_len >= good_len {
+                    let shrunk = std.num.max(steps + 1, limit_steps >> 2)
+                    if shrunk < limit_steps { limit_steps = shrunk }
+                }
+                end_byte = input[pos + best_len]
+            }
+        }
+        cand = prev[mpos & WINDOW_MASK]
+        steps += 1
+    }
+    (best_len, best_dist)
+}
+
+// Levels 3..=9: Adaptive hash-chain LZ77 with local slices, capped inserts, optional lazy & miss-skipping.
+@overflow(wrap)
+priv fn compress_chain(
+    input: [u8],
+    max_chain: u64,
+    nice_len: u64,
+    good_len: u64,
+    max_insert: u64,
+    lazy_limit: u64,
+    miss_thresh: u64,
+    mut s: CompressScratch,
+    mut out: Vec<u8>,
+) {
+    let n = input.len()
+    let bw = BitWriter { acc: 0, nb: 0 }
+
+    if n == 0 {
+        emit_stored_blocks(input, true, mut bw, mut out)
+        return
+    }
+
+    let base = prepare_hash_base(mut s, n)
+    let lf = s.lit_freq.items.slice_mut(0, 288)
+    for i: u64 in 0..288 { lf[i] = 0 }
+    let df = s.dist_freq.items.slice_mut(0, 32)
+    for i: u64 in 0..32 { df[i] = 0 }
+
+    let head = s.head.items.slice_mut(0, HASH_SIZE)
+    let prev = s.prev.items.slice_mut(0, WINDOW_SIZE)
+    let toks = s.tokens.items.slice_mut(0, TOKENS_CAP)
+    let tok_len: u64 = 0
+    let match_count: u64 = 0
+    let pos: u64 = 0
+    let block_start: u64 = 0
+    let limit = if n >= 4 { n - 3 } else { 0 }
+    let miss: u64 = 0
+
+    while pos < limit {
+        let h = hash4(std.bytes.load_u32_le(input, pos))
+        let cand = head[h]
+        prev[pos & WINDOW_MASK] = cand
+        head[h] = base + pos.to_u32()
+
+        let (mlen, mdist) = if cand >= base {
+            find_best_match(input, pos, n, base, cand, prev, max_chain, nice_len, good_len, 3)
+        } else {
+            (0u64, 0u64)
+        }
+
+        if mdist > 0 {
+            miss = 0
+            let use_lazy = false
+            let lazy_len: u64 = 0
+            let lazy_dist: u64 = 0
+            if lazy_limit > 0 && mlen < lazy_limit && pos + 1 < limit {
+                let h1 = hash4(std.bytes.load_u32_le(input, pos + 1))
+                let cand1 = head[h1]
+                prev[(pos + 1) & WINDOW_MASK] = cand1
+                head[h1] = base + (pos + 1).to_u32()
+                if cand1 >= base {
+                    let (ll, ld) = find_best_match(
+                        input, pos + 1, n, base, cand1, prev,
+                        std.num.max(1, max_chain >> 1), nice_len, good_len, mlen
+                    )
+                    if ld > 0 && ll > mlen {
+                        use_lazy = true
+                        lazy_len = ll
+                        lazy_dist = ld
+                    }
+                }
+            }
+
+            if use_lazy {
+                let b = input[pos]
+                toks[tok_len] = b.to_u32()
+                tok_len += 1
+                lf[b.to_u64()] += 1
+                pos += 1
+
+                let len_m3 = lazy_len - 3
+                let dist_m1 = lazy_dist - 1
+                toks[tok_len] = TOKEN_MATCH_FLAG | (len_m3.to_u32() << 16) | dist_m1.to_u32()
+                tok_len += 1
+                match_count += 1
+                lf[257 + LEN_TO_SLOT[len_m3].to_u64()] += 1
+                df[dist_slot(dist_m1)] += 1
+
+                let ins_end = std.num.min(pos + lazy_len, limit)
+                let ins_cap = std.num.min(ins_end, pos + max_insert)
+                let p = pos + 1
+                while p < ins_cap {
+                    let hp = hash4(std.bytes.load_u32_le(input, p))
+                    prev[p & WINDOW_MASK] = head[hp]
+                    head[hp] = base + p.to_u32()
+                    p += 1
+                }
+                pos += lazy_len
+            } else {
+                let len_m3 = mlen - 3
+                let dist_m1 = mdist - 1
+                toks[tok_len] = TOKEN_MATCH_FLAG | (len_m3.to_u32() << 16) | dist_m1.to_u32()
+                tok_len += 1
+                match_count += 1
+                lf[257 + LEN_TO_SLOT[len_m3].to_u64()] += 1
+                df[dist_slot(dist_m1)] += 1
+
+                let start_ins = if lazy_limit > 0 && mlen < lazy_limit && pos + 1 < limit { pos + 2 } else { pos + 1 }
+                let ins_end = std.num.min(pos + mlen, limit)
+                let ins_cap = std.num.min(ins_end, pos + max_insert)
+                let p = start_ins
+                while p < ins_cap {
+                    let hp = hash4(std.bytes.load_u32_le(input, p))
+                    prev[p & WINDOW_MASK] = head[hp]
+                    head[hp] = base + p.to_u32()
+                    p += 1
+                }
+                pos += mlen
+            }
+        } else {
+            let b = input[pos]
+            toks[tok_len] = b.to_u32()
+            tok_len += 1
+            lf[b.to_u64()] += 1
+            pos += 1
+            miss += 1
+
+            if miss_thresh > 0 && miss >= miss_thresh {
+                let skip = std.num.min(miss >> 5, 16)
+                let end_skip = std.num.min(pos + skip, limit)
+                while pos < end_skip && tok_len < BLOCK_TOKENS - 1 {
+                    let sb = input[pos]
+                    toks[tok_len] = sb.to_u32()
+                    tok_len += 1
+                    lf[sb.to_u64()] += 1
+                    pos += 1
+                }
+            }
+        }
+
+        if tok_len >= BLOCK_TOKENS - 1 {
+            let is_final = pos >= n
+            flush_block(input[block_start..pos], tok_len, match_count, is_final, mut s, mut bw, mut out)
+            block_start = pos
+            tok_len = 0
+            match_count = 0
+            head = s.head.items.slice_mut(0, HASH_SIZE)
+            prev = s.prev.items.slice_mut(0, WINDOW_SIZE)
+            toks = s.tokens.items.slice_mut(0, TOKENS_CAP)
+            lf = s.lit_freq.items.slice_mut(0, 288)
+            df = s.dist_freq.items.slice_mut(0, 32)
+        }
+    }
+
+    while pos < n {
+        let b = input[pos]
+        toks[tok_len] = b.to_u32()
+        tok_len += 1
+        lf[b.to_u64()] += 1
+        pos += 1
+    }
+
+    if tok_len > 0 || block_start < n {
+        flush_block(input[block_start..n], tok_len, match_count, true, mut s, mut bw, mut out)
+    }
+}
+
+/// Compress `input` into raw RFC 1951 DEFLATE bytes, appending to `out`, using reusable `scratch`.
+/// Levels: 0 = stored, 1 = fastest, 2..=5 = fast/balanced, 6 = default, 7..=9 = high compression.
+/// Returns the number of bytes appended to `out`.
+pub fn compress_with_scratch_into(
+    input: [u8],
+    level: u8,
+    mut scratch: CompressScratch,
+    mut out: Vec<u8>,
+) -> u64 {
+    let start = out.len()
+    if level == 0 {
+        let bw = BitWriter { acc: 0, nb: 0 }
+        emit_stored_blocks(input, true, mut bw, mut out)
+    } else if level == 1 {
+        compress_fast_l1(input, mut scratch, mut out)
+    } else if level == 2 {
+        compress_fast_l2(input, mut scratch, mut out)
+    } else if level == 3 {
+        compress_chain(input, 4, 24, 12, 4, 0, 32, mut scratch, mut out)
+    } else if level == 4 {
+        compress_chain(input, 8, 32, 16, 6, 10, 48, mut scratch, mut out)
+    } else if level == 5 {
+        compress_chain(input, 12, 48, 16, 8, 12, 64, mut scratch, mut out)
+    } else if level == 6 {
+        compress_chain(input, 16, 64, 16, 8, 16, 64, mut scratch, mut out)
+    } else if level == 7 {
+        compress_chain(input, 32, 128, 32, 16, 32, 0, mut scratch, mut out)
+    } else if level == 8 {
+        compress_chain(input, 64, 258, 32, 24, 48, 0, mut scratch, mut out)
+    } else {
+        compress_chain(input, 128, 258, 64, 32, 64, 0, mut scratch, mut out)
+    }
+    out.len() - start
+}
+
+/// Compress `input` into raw RFC 1951 DEFLATE bytes at `level`, appending to `out`.
+pub fn compress_level_into(input: [u8], level: u8, mut out: Vec<u8>) -> u64 {
+    let scratch = CompressScratch.new()
+    compress_with_scratch_into(input, level, mut scratch, mut out)
+}
+
+/// Compress `input` into raw RFC 1951 DEFLATE bytes at the default level (6), appending to `out`.
+pub fn compress_into(input: [u8], mut out: Vec<u8>) -> u64 {
+    compress_level_into(input, 6, mut out)
+}
+
+/// Compress `input` into raw RFC 1951 DEFLATE bytes at `level`.
+pub fn compress_level(input: [u8], level: u8) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(std.num.max(64, input.len() / 2))
+    let _ = compress_level_into(input, level, mut out)
+    out
+}
+
+/// Compress `input` into raw RFC 1951 DEFLATE bytes at the default level (6).
+pub fn compress(input: [u8]) -> Vec<u8> {
+    compress_level(input, 6)
+}
+
+/// Compress `input` into an RFC 1950 zlib stream at `level`, appending to `out`, using reusable `scratch`.
+/// Returns the number of bytes appended to `out`.
+pub fn compress_zlib_with_scratch_into(
+    input: [u8],
+    level: u8,
+    mut scratch: CompressScratch,
+    mut out: Vec<u8>,
+) -> u64 {
+    let start = out.len()
+    let flevel: u16 = if level <= 1 { 0 } else if level <= 5 { 1 } else if level == 6 { 2 } else { 3 }
+    let cmf: u16 = 0x78
+    let flg_base: u16 = flevel << 6
+    let check: u16 = (31 - (((cmf << 8) | flg_base) % 31)) % 31
+    let flg: u8 = (flg_base | check).to_u8()
+
+    out.push(0x78)
+    out.push(flg)
+    let _ = compress_with_scratch_into(input, level, mut scratch, mut out)
+
+    let sum = adler32(input)
+    let trailer: [u8; 4] = [
+        ((sum >> 24) & 0xFF).to_u8(),
+        ((sum >> 16) & 0xFF).to_u8(),
+        ((sum >> 8) & 0xFF).to_u8(),
+        (sum & 0xFF).to_u8(),
+    ]
+    append_slice(mut out, trailer)
+    out.len() - start
+}
+
+/// Compress `input` into an RFC 1950 zlib stream at `level`, appending to `out`.
+pub fn compress_zlib_level_into(input: [u8], level: u8, mut out: Vec<u8>) -> u64 {
+    let scratch = CompressScratch.new()
+    compress_zlib_with_scratch_into(input, level, mut scratch, mut out)
+}
+
+/// Compress `input` into an RFC 1950 zlib stream at the default level (6), appending to `out`.
+pub fn compress_zlib_into(input: [u8], mut out: Vec<u8>) -> u64 {
+    compress_zlib_level_into(input, 6, mut out)
+}
+
+/// Compress `input` into an RFC 1950 zlib stream at `level`.
+pub fn compress_zlib_level(input: [u8], level: u8) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(std.num.max(64, input.len() / 2 + 6))
+    let _ = compress_zlib_level_into(input, level, mut out)
+    out
+}
+
+/// Compress `input` into an RFC 1950 zlib stream at the default level (6).
+pub fn compress_zlib(input: [u8]) -> Vec<u8> {
+    compress_zlib_level(input, 6)
+}
