@@ -104,3 +104,5 @@ from a spatial index to `Sample.consider`.
 [Ellipsoid coordinates and geodesics](ellipsoid.md)
 
 [Interpolation and scalar roots](numerics.md)
+
+[Sample trajectories and find encounters](tracks.md)
