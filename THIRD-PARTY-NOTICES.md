@@ -214,13 +214,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## blood-geometry
+## Geometry references
 
-The geometry algorithms and tests in [triangulation](pkg/triangulation/LICENSE)
-and [bvh](pkg/bvh/LICENSE) come from blood-geometry. Each package carries its
-original MIT license.
-
-The code is written from published descriptions, not ported from other implementations:
+The triangulation and BVH packages implement algorithms from these publications.
 
 - Exact predicates: J. R. Shewchuk, "Adaptive Precision Floating-Point Arithmetic and Fast Robust
   Geometric Predicates", Discrete & Computational Geometry 18(3), 1997.
