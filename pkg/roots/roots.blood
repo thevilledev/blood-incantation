@@ -1,0 +1,46 @@
+namespace incantation.roots
+
+/// Bisection with safeguarded Newton steps. Supply zero for an unknown
+/// derivative. A continuous function and an enclosing bracket are required.
+pub fn solve(lo: f64, hi: f64, tol: f64, evaluate: (f64) -> (f64,f64)) -> Option<f64> {
+    if !lo.is_finite() || !hi.is_finite() || lo > hi || !(tol.is_finite() && tol > 0.0) { return .None }
+    let (a,_) = evaluate(lo)
+    let (b,_) = evaluate(hi)
+    if !a.is_finite() || !b.is_finite() { return .None }
+    if a == 0.0 { return .Some(lo) }
+    if b == 0.0 { return .Some(hi) }
+    if (a < 0.0) == (b < 0.0) { return .None }
+    let left = lo
+    let right = hi
+    let x = 0.5*lo + 0.5*hi
+    for _ in 0..192 {
+        let (y,d) = evaluate(x)
+        if !y.is_finite() { return .None }
+        if y == 0.0 { return .Some(x) }
+        if (y < 0.0) == (a < 0.0) { left = x } else { right = x }
+        let mid = 0.5*left + 0.5*right
+        if right-left <= 2.0*tol || mid == left || mid == right { return .Some(mid) }
+        let next = if d == 0.0 { mid } else { x-y/d }
+        let guard = 0.1*(right-left)
+        x = if next > left+guard && next < right-guard { next } else { mid }
+    }
+    .None
+}
+
+pub fn bisect(lo: f64, hi: f64, tol: f64, f: (f64) -> f64) -> Option<f64> {
+    solve(lo,hi,tol) { x => (f(x),0.0) }
+}
+
+/// Coefficients in decreasing order, evaluated with the derivative in one pass.
+pub fn polynomial(coefficients: [f64], lo: f64, hi: f64, tol: f64) -> Option<f64> {
+    if coefficients.len() < 2 { return .None }
+    solve(lo,hi,tol) { x =>
+        let y = coefficients[0]
+        let d = 0.0
+        for i: u64 in 1..coefficients.len() {
+            d = d*x+y
+            y = y*x+coefficients[i]
+        }
+        (y,d)
+    }
+}

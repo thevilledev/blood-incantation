@@ -1,0 +1,8 @@
+namespace incantation.roots
+
+test "bracket, endpoint and zero derivative" {
+    let .Some(x) = (bisect(0.0,2.0,1e-14) { v => v*v-2.0 }) else { assert false; return }
+    assert (x-2.0f64.sqrt()).abs() < 2e-14
+    assert polynomial([1.0,0.0,1.0],-1.0,1.0,1e-12) is .None
+    assert (polynomial([1.0,0.0],0.0,1.0,1e-12) ?? 5.0) == 0.0
+}
