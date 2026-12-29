@@ -1,0 +1,114 @@
+/// Piecewise-linear Cartesian tracks on strictly increasing time axes.
+namespace incantation.trajectory
+
+priv fn valid(t: [f64], p: [f64], dim: u64) -> bool {
+    if (dim != 2 && dim != 3) || p.len()%dim != 0 || p.len()/dim != t.len() ||
+            !incantation.interpolation.increasing(t) { return false }
+    for x in p { if !(x.abs() <= 1e60) { return false } }
+    for x in t { if !(x.abs() <= 1e60) { return false } }
+    true
+}
+
+priv fn sample(t: [f64], p: [f64], dim: u64, i: u64, x: f64, k: u64) -> f64 {
+    let fraction = (x-t[i])/(t[i+1]-t[i])
+    incantation.interpolation.linear(p[i*dim+k],p[(i+1)*dim+k],fraction)
+}
+
+pub fn resample(t: [f64], p: [f64], dim: u64, queries: [f64]) -> Option<Vec<f64>> {
+    if !valid(t,p,dim) || queries.len() > std.u64.MAX/dim { return .None }
+    let out: Vec<f64> = Vec.with_capacity(queries.len()*dim)
+    for x in queries {
+        let .Some(i) = incantation.interpolation.interval(t,x) else { return .None }
+        for k: u64 in 0..dim { out.push(sample(t,p,dim,i,x,k)) }
+    }
+    .Some(move out)
+}
+
+/// Derivatives of the local three-sample quadratic at each timestamp.
+/// Endpoints use the first or last triple. Two samples define a line.
+pub fn derivatives(t: [f64], p: [f64], dim: u64) -> Option<Vec<f64>> {
+    if !valid(t,p,dim) { return .None }
+    let out: Vec<f64> = Vec.with_capacity(p.len()*2)
+    for j: u64 in 0..t.len() {
+        let i: u64 = if t.len() == 2 || j == 0 { 0 } else { std.num.min(j-1,t.len()-3) }
+        let h = t[i+1]-t[i]
+        for order: u64 in 0..2 {
+            for k: u64 in 0..dim {
+                let v = (p[(i+1)*dim+k]-p[i*dim+k])/h
+                let a = 0.0
+                if t.len() > 2 {
+                    let w = (p[(i+2)*dim+k]-p[(i+1)*dim+k])/(t[i+2]-t[i+1])
+                    a = 2.0*(w-v)/(t[i+2]-t[i])
+                }
+                let value = if order == 0 { v+a*((t[j]-t[i])-0.5*h) } else { a }
+                if !value.is_finite() { return .None }
+                out.push(value)
+            }
+        }
+    }
+    .Some(move out)
+}
+
+pub struct Encounters {
+    pub time: f64
+    pub distance: f64
+    pub intervals: Vec<f64>
+}
+
+priv fn append_interval(mut pairs: Vec<f64>, a: f64, b: f64) {
+    let n = pairs.len()
+    if n > 0 && pairs[n-1] >= a { pairs[n-1] = std.num.max(pairs[n-1],b) }
+    else { pairs.push(a); pairs.push(b) }
+}
+
+/// Sweep both knot arrays in time order. Relative motion on each shared
+/// interval is a segment. Project the origin onto its supporting line
+/// and intersect the line with the closed radius ball.
+pub fn encounters(t: [f64], p: [f64], s: [f64], q: [f64], dim: u64, radius: f64) -> Option<Encounters> {
+    if !valid(t,p,dim) || !valid(s,q,dim) || !(radius >= 0.0 && radius <= 1e60) { return .None }
+    let lo = std.num.max(t[0],s[0])
+    let stop = std.num.min(t[t.len()-1],s[s.len()-1])
+    if lo > stop { return .None }
+    let .Some(i) = incantation.interpolation.interval(t,lo) else { return .None }
+    let .Some(j) = incantation.interpolation.interval(s,lo) else { return .None }
+    let best = Encounters { time: lo, distance: std.f64.INFINITY, intervals: [] }
+    let u: Vec<f64> = Vec.filled(dim,0.0)
+    let v: Vec<f64> = Vec.filled(dim,0.0)
+    loop {
+        let hi = std.num.min(t[i+1],s[j+1])
+        let length: f64 = 0.0
+        for k: u64 in 0..dim {
+            u[k] = sample(t,p,dim,i,lo,k)-sample(s,q,dim,j,lo,k)
+            v[k] = sample(t,p,dim,i,hi,k)-sample(s,q,dim,j,hi,k)-u[k]
+            length = length.hypot(v[k])
+        }
+        let centre: f64 = 0.0
+        if length > 0.0 {
+            for k: u64 in 0..dim { centre -= u[k]*(v[k]/length) }
+        }
+        let fraction = if length == 0.0 { 0.0 } else { std.num.clamp(centre/length,0.0,1.0) }
+        let dist: f64 = 0.0
+        let gap: f64 = 0.0
+        for k: u64 in 0..dim {
+            dist = dist.hypot(u[k]+fraction*v[k])
+            let perp = if length == 0.0 { u[k] } else { u[k]+centre*(v[k]/length) }
+            gap = gap.hypot(perp)
+        }
+        if dist < best.distance {
+            best.distance = dist
+            best.time = incantation.interpolation.linear(lo,hi,fraction)
+        }
+        if dist <= radius {
+            let half = ((radius-std.num.min(gap,radius))*(radius+gap)).sqrt()
+            let a = if length == 0.0 { 0.0 } else { std.num.clamp((centre-half)/length,0.0,1.0) }
+            let b = if length == 0.0 { 1.0 } else { std.num.clamp((centre+half)/length,0.0,1.0) }
+            append_interval(mut best.intervals,incantation.interpolation.linear(lo,hi,a),
+                incantation.interpolation.linear(lo,hi,b))
+        }
+        if hi >= stop { break }
+        if t[i+1] == hi { i += 1 }
+        if s[j+1] == hi { j += 1 }
+        lo = hi
+    }
+    .Some(move best)
+}
