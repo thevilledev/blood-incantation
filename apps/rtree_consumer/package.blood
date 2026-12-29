@@ -1,0 +1,6 @@
+Package {
+    name: "rtree_consumer"
+    src: "."
+    caps: []
+    deps: [Dep { name: "incantation.rtree", caps: [] }]
+}

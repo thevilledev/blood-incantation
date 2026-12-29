@@ -1,0 +1,26 @@
+namespace rtree_consumer
+
+// Only public APIs. Check layout independently of the builder and validator.
+test "caller-owned R-tree round trip" {
+    let items: Vec<f64> = [3.0, 0.0, 4.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 2.0, 1.0]
+    let .Some(size) = incantation.rtree.packed_size(3, 2) else { assert false; return }
+    // Three leaves, two parents, one root. Six minimum IDs and three ranges.
+    assert size.boxes == 24 && size.links == 12
+    let boxes: Vec<f64> = Vec.filled(size.boxes, 0.0)
+    let links: Vec<u64> = Vec.filled(size.links, 0)
+    assert incantation.rtree.packed_build(items, 2, mut boxes, mut links)
+    for i: u64 in 0..3 {
+        for j: u64 in 0..4 { assert boxes[4 * i + j] == items[4 * links[i] + j] }
+    }
+    let ranges: Vec<u64> = [0, 2, 2, 3, 3, 5]
+    assert links.slice(6, 12) == ranges && links[5] == 0
+    assert boxes[20] == 0.0 && boxes[21] == 0.0 && boxes[22] == 4.0 && boxes[23] == 1.0
+    let copy_boxes = boxes.clone()
+    let copy_links = links.clone()
+    assert incantation.rtree.packed_valid(3, 2, copy_boxes, copy_links)
+    let query = incantation.rtree.Rect { min_x: 1.0, min_y: 1.0, max_x: 1.0, max_y: 1.0 }
+    let .Some(n) = incantation.rtree.packed_count(3, copy_boxes, copy_links, query) else { assert false; return }
+    let ids: Vec<u64> = Vec.filled(n, 0)
+    assert incantation.rtree.packed_intersecting(3, copy_boxes, copy_links, query, mut ids) == .Some(2)
+    assert n == 2 && ids[0] == 1 && ids[1] == 2
+}
