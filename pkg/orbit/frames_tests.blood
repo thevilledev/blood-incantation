@@ -73,3 +73,16 @@ test "rotation grid matches fresh rows for either direction and different rates"
     assert prepare_rotation([],mut grid[0..0])
     assert try_rotation([],[],[],1.0,true,mut out[0..0])
 }
+
+test "rotation grid detects nonfinite values in each interleaved lane" {
+    let a: Vec<f64> = [0.0,0.2]
+    let states: Vec<f64> = Vec.filled(12,1.0)
+    let grid: Vec<f64> = Vec.filled(6,0.0)
+    let out: Vec<f64> = Vec.filled(12,0.0)
+    assert prepare_rotation(a,mut grid)
+    for i: u64 in 0..12 {
+        states[i] = std.f64.INFINITY
+        assert !try_rotation(states,a,grid,0.0,false,mut out)
+        states[i] = 1.0
+    }
+}
