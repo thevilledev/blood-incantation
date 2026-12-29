@@ -1,6 +1,7 @@
 # Package catalog
 
-All 52 libraries under `pkg/` are standalone pure Blood 0.0.25 packages with `caps: []`.
+Each of the 52 libraries under `pkg/` is a standalone Blood 0.0.25 package.
+All declare `caps: []` except `incantation.jpeg`, which declares `caps: [.Scheduler]`.
 
 ## Search & indexing
 
@@ -40,18 +41,25 @@ All 52 libraries under `pkg/` are standalone pure Blood 0.0.25 packages with `ca
 
 | Package | Use it for |
 | --- | --- |
-| [bvh](../pkg/bvh) | Build a 3D triangle hierarchy for ray casts, closest points and signed distances. Use a closed, consistently oriented mesh for signed distance. |
+| [bvh](../pkg/bvh) | Cast rays, find closest points, [test occlusion and refit moving meshes](rays.md). Use a closed, consistently oriented mesh for signed distance. |
 | [disjoint_set](../pkg/disjoint_set) | Union–find and Kruskal minimum spanning forests |
 | [geodesy](../pkg/geodesy) | [Web Mercator, XYZ tiles, date-line splitting and WGS84 scene coordinates](geodesy.md) |
-| [geometry](../pkg/geometry) | Classify planar turns and batches of points against a ring or [a polygon with holes](polygons.md), compute convex hulls and signed areas, and simplify polylines to points or source indices |
+| [geometry](../pkg/geometry) | Classify planar turns and points against a ring or [a polygon with holes](polygons.md), compute hulls and signed areas, intersect and clip segments, and simplify polylines to points or source indices |
 | [graph](graph.md) | Uniform and personalized PageRank, betweenness, all-pairs distances, minimum spanning forests, max flow, minimum-cost flow, k shortest simple routes, Leiden communities, Lengauer–Tarjan dominator trees, core numbers, triangle counts, transitivity, bridges, cut vertices, biconnected blocks, transitive reduction and critical paths |
-| [kdtree](kdtree.md) | Find exact nearest and radius neighbors and cluster points with DBSCAN |
+| [kdtree](kdtree.md) | Find exact nearest and radius neighbors and cluster points with DBSCAN using an owned tree or caller-owned buffers |
 | [matching](../pkg/matching) | Find a maximum bipartite matching and minimum vertex cover or minimize rectangular assignment cost. Use large finite penalties for forbidden pairs. Check for selected penalties and loss of precision at extreme cost ranges. |
 | [mesh](mesh.md) | Diagnose triangle connectivity, trace boundary loops and compute area-weighted vertex normals |
 | [point_cloud](planes.md) | Fit a plane with PCA and estimate local normals from nearest neighbors |
 | [rtree](rtree.md) | Search closed rectangles for intersections and nearest boxes. Build and query a packed Hilbert R-tree in caller-owned buffers. |
 | [spatial_join](polygons.md) | Find every polygon covering each point with an R-tree and exact ring tests, distinguishing boundaries from interiors |
-| [triangulation](../pkg/triangulation) | Compute exact orientation and in-circle signs, indexed convex hulls, and Delaunay triangulations with optional constraints. Pass interleaved x/y pairs. Check for an even length, at most `MAX_POINTS` pairs and `first_bad_coord(xy) == xy.len()` (zero or magnitudes from 1e-60 to 1e60). Duplicate positions use the lowest index. Use `neighbors(false)` for the rows of `triangles()` and `neighbors(true)` for `interior()`. Sample indexed faces with `locate_batch`, or feed candidates from a spatial index to `Sample.consider`. |
+| [triangulation](../pkg/triangulation) | Compute exact orientation and in-circle signs, indexed hulls and Delaunay triangulations with optional constraints. Sample terrain, extract contours and clip Voronoi cells to a rectangle. |
+
+For `triangulation`, pass interleaved x/y pairs. Check for an even length,
+at most `MAX_POINTS` pairs and `first_bad_coord(xy) == xy.len()` (zero or
+magnitudes from 1e-60 to 1e60). Duplicate positions use the lowest index.
+Use `neighbors(false)` for the rows of `triangles()` and `neighbors(true)`
+for `interior()`. Sample indexed faces with `locate_batch`, or feed candidates
+from a spatial index to `Sample.consider`.
 
 ## Math, signals & stats
 
@@ -72,8 +80,14 @@ All 52 libraries under `pkg/` are standalone pure Blood 0.0.25 packages with `ca
 | [deflate](../pkg/deflate) | Compress and decompress RFC 1951 raw DEFLATE and RFC 1950 zlib streams with SIMD match comparison, dynamic Huffman encoding and reusable scratch buffers |
 | [erasure](../pkg/erasure) | Encode and repair Reed–Solomon shards with SIMD (up to 256 shards). Store a checksum per shard to identify corruption. |
 | [hash](../pkg/hash) | Heap-free one-shot XXH3, streaming XXH3 and MurmurHash3. All variants are unsafe against chosen keys. |
-| [jpeg](../pkg/jpeg) | Decode baseline and progressive JPEGs (4:4:4, 4:2:2, 4:2:0, grayscale) with SIMD IDCT, SIMD YCbCr conversion, restart markers, 1/8–8/8 IDCT scaling, RGB/RGBA/f32 output and `std.tasks.Tasks` parallelism |
 | [qr](../pkg/qr) | Encode Model 2 QR codes at all four correction levels. [Terminal example](qr.md) |
+
+## Imaging & color
+
+| Package | Use it for |
+| --- | --- |
+| [icc](../pkg/icc) | Parse ICC v2 and v4 profiles, build color transforms with optional black-point compensation and convert interleaved pixels. Includes sRGB, Display P3 and Adobe RGB profiles. |
+| [jpeg](../pkg/jpeg) | Decode baseline and progressive JPEGs with SIMD and optional parallelism. Scale from 1/8 to full size, output grayscale, RGB, RGBA or CMYK and recover partial images with `decode_recovered`. Requires `.Scheduler`. |
 
 ## Analysis & codegen
 

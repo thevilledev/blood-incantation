@@ -1,5 +1,6 @@
 Package {
     name: "cochange"
+    version: "0.2.0"
     src: "."
     entry: "cochange.main"
     caps: [.Stdio, .Env, .Fs]

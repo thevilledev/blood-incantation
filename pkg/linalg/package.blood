@@ -1,5 +1,6 @@
 Package {
     name: "incantation.linalg"
+    version: "0.2.0"
     src: "."
     caps: []
 }

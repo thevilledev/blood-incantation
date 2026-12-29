@@ -1,11 +1,13 @@
 # blood-incantation
 
-Pure [Blood](https://github.com/anomalyco/blood) 0.0.25 libraries and CLI tools.
-Every library under `pkg/` is a separate pure Blood package with `caps: []`.
+Libraries and CLI tools written in [Blood](https://github.com/anomalyco/blood) 0.0.25.
+See the [changelog](CHANGELOG.md) for release notes and upgrade guidance.
 
 ## Libraries
 
-52 standalone packages across six areas. See the [package catalog](docs/packages.md) for per-package descriptions and caveats.
+The [package catalog](docs/packages.md) covers 52 standalone libraries.
+Only `incantation.jpeg` requires `.Scheduler` for parallel decoding.
+The other 51 libraries declare `caps: []`.
 
 | Area | Packages |
 | --- | --- |
@@ -13,7 +15,8 @@ Every library under `pkg/` is a separate pure Blood package with `caps: []`.
 | Text, Unicode & NLP | [bpe](pkg/bpe), [distance](pkg/distance), [hyphen](docs/hyphen.md), [language](pkg/language), [lexicon](pkg/lexicon), [linebreak](pkg/linebreak), [natural](pkg/natural), [normalize](pkg/normalize), [phonetic](pkg/phonetic), [segment](pkg/segment), [spell](pkg/spell), [stem](pkg/stem), [subword](pkg/subword), [textscore](pkg/textscore), [textsplit](pkg/textsplit), [translit](pkg/translit) |
 | Graphs & geometry | [bvh](pkg/bvh), [disjoint_set](pkg/disjoint_set), [geodesy](docs/geodesy.md), [geometry](pkg/geometry), [graph](docs/graph.md), [kdtree](pkg/kdtree), [matching](pkg/matching), [mesh](docs/mesh.md), [point_cloud](docs/planes.md), [rtree](pkg/rtree), [spatial_join](docs/polygons.md), [triangulation](pkg/triangulation) |
 | Math, signals & stats | [ddsketch](pkg/ddsketch), [fft](pkg/fft), [linalg](pkg/linalg), [sample](pkg/sample), [stats](pkg/stats) |
-| Compression, hashing & encoding | [chunk](pkg/chunk), [consistent](docs/consistent.md), [deflate](pkg/deflate), [erasure](pkg/erasure), [hash](pkg/hash), [jpeg](pkg/jpeg), [qr](docs/qr.md) |
+| Compression, hashing & encoding | [chunk](pkg/chunk), [consistent](docs/consistent.md), [deflate](pkg/deflate), [erasure](pkg/erasure), [hash](pkg/hash), [qr](docs/qr.md) |
+| Imaging & color | [icc](pkg/icc), [jpeg](pkg/jpeg) |
 | Analysis & codegen | [cochange](docs/cochange.md), [heapsnapshot](docs/heapsnapshot.md), [ptx](docs/ptx.md) |
 
 ## CLI tools
@@ -40,8 +43,11 @@ blood pkg add https://github.com/thevilledev/blood-incantation.git \
   --branch main --path pkg/aho_corasick --name incantation.aho_corasick
 ```
 
-Commit the resulting `package.lock` to pin the revision. This example finds both
-`she` and `he` across a chunk boundary.
+To install a [published release](https://github.com/thevilledev/blood-incantation/releases),
+replace `--branch main` with its tag, for example `--tag v0.1.1`.
+Commit the resulting `package.lock` to pin the revision.
+
+This example finds both `she` and `he` across a chunk boundary.
 
 ```blood
 test "streaming matches" {
