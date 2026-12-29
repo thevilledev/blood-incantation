@@ -20,8 +20,12 @@ pub fn visible(a: incantation.geometry3d.V, b: incantation.geometry3d.V,
     let p = unit_body(a,axes)
     let q = unit_body(b,axes)
     if !valid(p) || !valid(q) { return .None }
+    .Some(visible_normalized(p,q))
+}
+
+priv fn visible_normalized(p: incantation.geometry3d.V, q: incantation.geometry3d.V) -> bool {
     let near = incantation.geometry3d.closest_segment(p.sub(p),p,q)
-    .Some(near.norm() >= 1.0-2e-15)
+    near.norm() >= 1.0-2e-15
 }
 
 /// Azimuth clockwise from north, elevation above the local horizon (both

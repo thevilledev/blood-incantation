@@ -1,0 +1,34 @@
+namespace incantation.visibility
+
+test "visibility filter agrees with scalar decisions around contact" {
+    let a = incantation.geometry3d.V { x: 1.0, y: 1.0, z: 1.0 }
+    let start = incantation.geometry3d.V { x: -2.0, y: 1.0, z: 0.0 }
+    let targets: Vec<f64> = []
+    for eps in [-1e-8f64,-1e-10,-1e-14,-4e-15,-2e-15,0.0,2e-15,1e-10,1e-8] {
+        targets.push(2.0)
+        targets.push(1.0+eps)
+        targets.push(0.0)
+    }
+    let out: Vec<u8> = Vec.filled(targets.len()/3,0)
+    assert visible_batch(start,targets,a,mut out)
+    assert out[0] == 0 && out[5] == 1
+    for i: u64 in 0..out.len() {
+        let q = incantation.geometry3d.V.read(targets[3*i..])
+        let .Some(expected) = visible(start,q,a) else { assert false; return }
+        assert (out[i] == 1) == expected
+    }
+}
+
+test "visibility handles coincident, extreme and invalid inputs" {
+    let p = incantation.geometry3d.V { x: 2.0, y: 0.0, z: 0.0 }
+    let axes = incantation.geometry3d.V { x: 2.0, y: 4.0, z: 3.0 }
+    let out: Vec<u8> = Vec.filled(5,2)
+    assert visible_batch(p,[2.0,0.0,0.0, 0.0,0.0,0.0, 1e15,0.0,0.0,
+        4.0,0.0,0.0, -4.0,0.0,0.0],axes,mut out)
+    assert out[0] == 1 && out[1] == 0 && out[2] == 1 && out[3] == 1 && out[4] == 0
+    assert !visible_batch(p,[1.0],axes,mut out[0..1])
+    assert !visible_batch(p,[1.0,1.0,1.0],axes,mut out)
+    assert !visible_batch(p,[1.0,1.0,1.0],p,mut out[0..1])
+    assert !visible_batch(p,[1.0,1.0,std.f64.NAN],axes,mut out[0..1])
+    assert !visible_batch(p,[1e200,0.0,0.0],axes.scale(1e-200),mut out[0..1])
+}

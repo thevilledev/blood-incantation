@@ -1,0 +1,33 @@
+namespace incantation.visibility
+
+/// Classify interleaved target positions from one observer. Each output
+/// byte is one for visible or zero for blocked. Discard output on failure.
+pub fn visible_batch(start: incantation.geometry3d.V, targets: [f64],
+        axes: incantation.geometry3d.V, mut out: [u8]) -> bool {
+    if targets.len()%3 != 0 || out.len() != targets.len()/3 ||
+        !body(axes) || !valid(start) { return false }
+    let p = unit_body(start,axes)
+    if !valid(p) { return false }
+    let pp = p.dot(p)
+    for i: u64 in 0..out.len() {
+        let q = unit_body(incantation.geometry3d.V.read(targets[3*i..3*i+3]),axes)
+        if !valid(q) { return false }
+        let d = q.sub(p)
+        let dd = d.dot(d)
+        if pp <= 4096.0 && dd >= 1e-20 && dd <= 4096.0 {
+            // At the closest point p + t*d, t = clamp(-p.d/dd,0,1).
+            // Compare squared radius with 1 after multiplying through by
+            // dd. Keep the scalar computation near contact or at extremes.
+            let pd = p.dot(d)
+            let forward = if pd < 0.0 { -pd } else { 0.0 }
+            let u = if forward < dd { forward } else { dd }
+            let gap = (pp-1.0)*dd + u*(2.0*pd+u)
+            if gap.abs() > 1e-9*dd {
+                out[i] = if gap > 0.0 { 1 } else { 0 }
+                continue
+            }
+        }
+        out[i] = if visible_normalized(p,q) { 1 } else { 0 }
+    }
+    true
+}
