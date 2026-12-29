@@ -1,0 +1,90 @@
+namespace incantation.geometry
+
+@derive(Copy)
+pub struct Segment { pub a: Point, pub b: Point }
+
+@derive(Copy)
+pub enum Intersection { Disjoint, Touch(Point), Overlap(Segment) }
+
+priv fn on_segment(a: Point, b: Point, p: Point) -> bool {
+    between(p.x, a.x, b.x) && between(p.y, a.y, b.y)
+}
+
+priv fn before(a: Point, b: Point) -> bool {
+    a.x < b.x || (a.x == b.x && a.y < b.y)
+}
+
+priv fn ordered(a: Point, b: Point) -> Segment {
+    if before(a, b) { Segment { a, b } } else { Segment { a: b, b: a } }
+}
+
+priv fn straddles(a: f64, b: f64) -> bool {
+    (a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0)
+}
+
+// Express the result as an offset from the closer endpoint.
+priv fn blend(a: f64, b: f64, da: f64, db: f64) -> f64 {
+    if da <= db { (b - a).fma(da / (da + db), a) }
+    else { (a - b).fma(db / (da + db), b) }
+}
+
+/// Classify two closed segments using exact orientation signs. The point
+/// of a proper crossing is approximate. Overlaps are lexicographically ordered.
+pub fn segment_intersection(s: Segment, t: Segment) -> Option<Intersection> {
+    let a = s.a
+    let b = s.b
+    let c = t.a
+    let d = t.b
+    if !accepted(a) || !accepted(b) || !accepted(c) || !accepted(d) { return .None }
+    let ac = determinant(a, b, c)
+    let ad = determinant(a, b, d)
+    let ca = determinant(c, d, a)
+    let cb = determinant(c, d, b)
+    if ac == 0.0 && ad == 0.0 && ca == 0.0 && cb == 0.0 {
+        let u = ordered(a, b)
+        let v = ordered(c, d)
+        let lo = if before(u.a, v.a) { v.a } else { u.a }
+        let hi = if before(u.b, v.b) { u.b } else { v.b }
+        if before(hi, lo) { return .Some(.Disjoint) }
+        if before(lo, hi) { return .Some(.Overlap(Segment { a: lo, b: hi })) }
+        return .Some(.Touch(lo))
+    }
+    if ac == 0.0 && on_segment(a, b, c) { return .Some(.Touch(c)) }
+    if ad == 0.0 && on_segment(a, b, d) { return .Some(.Touch(d)) }
+    if ca == 0.0 && on_segment(c, d, a) { return .Some(.Touch(a)) }
+    if cb == 0.0 && on_segment(c, d, b) { return .Some(.Touch(b)) }
+    if !straddles(ac, ad) || !straddles(ca, cb) { return .Some(.Disjoint) }
+    .Some(.Touch(Point {
+        x: blend(a.x, b.x, ca.abs(), cb.abs())
+        y: blend(a.y, b.y, ca.abs(), cb.abs())
+    }))
+}
+
+priv fn clip_side(s: Segment, x_axis: bool, bound: f64, lower: bool) -> Option<Segment> {
+    let a = if x_axis { s.a.x } else { s.a.y }
+    let b = if x_axis { s.b.x } else { s.b.y }
+    let out_a = if lower { a < bound } else { a > bound }
+    let out_b = if lower { b < bound } else { b > bound }
+    if out_a && out_b { return .None }
+    if !out_a && !out_b { return .Some(s) }
+    let da = (bound - a).abs()
+    let db = (bound - b).abs()
+    let p = if x_axis {
+        Point { x: bound, y: blend(s.a.y, s.b.y, da, db) }
+    } else {
+        Point { x: blend(s.a.x, s.b.x, da, db), y: bound }
+    }
+    if out_a { .Some(Segment { a: p, b: s.b }) } else { .Some(Segment { a: s.a, b: p }) }
+}
+
+/// Clip against the closed rectangle [lo, hi], preserving direction.
+/// Invalid coordinates or inverted bounds give None. A corner touch
+/// returns two identical endpoints and a miss returns Some(None).
+pub fn clip_segment(s: Segment, lo: Point, hi: Point) -> Option<Option<Segment>> {
+    if !accepted(s.a) || !accepted(s.b) || !accepted(lo) || !accepted(hi) ||
+        lo.x > hi.x || lo.y > hi.y { return .None }
+    let .Some(a) = clip_side(s, true, lo.x, true) else { return .Some(.None) }
+    let .Some(b) = clip_side(a, true, hi.x, false) else { return .Some(.None) }
+    let .Some(c) = clip_side(b, false, lo.y, true) else { return .Some(.None) }
+    .Some(clip_side(c, false, hi.y, false))
+}

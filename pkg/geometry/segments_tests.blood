@@ -1,0 +1,30 @@
+namespace incantation.geometry
+
+test "intersections include zero length and reversed collinear overlap" {
+    let a = pt(0.0, 0.0)
+    let b = pt(2.0, 2.0)
+    let s = Segment { a, b }
+    let t = Segment { a: pt(2.0, 0.0), b: pt(0.0, 2.0) }
+    let .Some(.Touch(p)) = segment_intersection(s, t) else { assert false; return }
+    assert p.x == 1.0 && p.y == 1.0
+    let u = Segment { a: pt(3.0, 3.0), b: p }
+    let .Some(.Overlap(v)) = segment_intersection(s, u) else { assert false; return }
+    assert v.a.x == 1.0 && v.b.x == 2.0
+    assert segment_intersection(s, Segment { a: b, b }) is .Some(.Touch(_))
+    assert segment_intersection(s, Segment { a: t.a, b: t.a }) is .Some(.Disjoint)
+    assert segment_intersection(s, Segment { a: pt(0.0, std.f64.NAN), b }) is .None
+}
+
+test "clip directed segments, parallel edges, corner contact and inverted bounds" {
+    let lo = pt(0.0, 0.0)
+    let hi = pt(2.0, 2.0)
+    let s = Segment { a: pt(3.0, 2.0), b: pt(-1.0, 2.0) }
+    let .Some(.Some(r)) = clip_segment(s, lo, hi) else { assert false; return }
+    assert r.a.x == 2.0 && r.a.y == 2.0 && r.b.x == 0.0 && r.b.y == 2.0
+    let touch = Segment { a: pt(-1.0, 1.0), b: pt(1.0, -1.0) }
+    let .Some(.Some(p)) = clip_segment(touch, lo, hi) else { assert false; return }
+    assert p.a.x == 0.0 && p.a.y == 0.0 && p.b.x == 0.0 && p.b.y == 0.0
+    assert clip_segment(s, hi, lo) is .None
+    assert clip_segment(Segment { a: s.a, b: s.a }, lo, hi) is .Some(.None)
+    assert clip_segment(Segment { a: lo, b: lo }, lo, hi) is .Some(.Some(_))
+}
