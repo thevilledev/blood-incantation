@@ -98,3 +98,5 @@ from a spatial index to `Sample.consider`.
 | [ptx](ptx.md) | Generate packed f32 projection and single-token transformer PTX |
 
 [Affine transforms and rotations](transforms.md)
+
+[Analytic intersections and distances](primitives.md)

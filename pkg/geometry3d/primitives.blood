@@ -1,0 +1,116 @@
+/// Cartesian primitives in a common length unit. Rays are o + t*d.
+namespace incantation.geometry3d
+
+@derive(Copy)
+pub struct V { pub x: f64, pub y: f64, pub z: f64 }
+
+pub fn V.add(a: V, b: V) -> V { V { x: a.x+b.x, y: a.y+b.y, z: a.z+b.z } }
+pub fn V.sub(a: V, b: V) -> V { V { x: a.x-b.x, y: a.y-b.y, z: a.z-b.z } }
+pub fn V.scale(a: V, s: f64) -> V { V { x: a.x*s, y: a.y*s, z: a.z*s } }
+pub fn V.dot(a: V, b: V) -> f64 { a.x*b.x + a.y*b.y + a.z*b.z }
+pub fn V.cross(a: V, b: V) -> V {
+    V { x: a.y*b.z-a.z*b.y, y: a.z*b.x-a.x*b.z, z: a.x*b.y-a.y*b.x }
+}
+pub fn V.norm(a: V) -> f64 { a.x.hypot(a.y).hypot(a.z) }
+pub fn V.read(row: [f64]) -> V requires row.len() >= 3 {
+    V { x: row[0], y: row[1], z: row[2] }
+}
+pub fn V.write(a: V, mut row: [f64]) requires row.len() >= 3 {
+    row[0] = a.x
+    row[1] = a.y
+    row[2] = a.z
+}
+
+pub fn closest_segment(p: V, a: V, b: V) -> V {
+    let edge = b.sub(a)
+    let n = edge.norm()
+    if n == 0.0 { return a }
+    let unit = edge.scale(1.0/n)
+    a.add(unit.scale(std.num.clamp(p.sub(a).dot(unit), 0.0, n)))
+}
+
+/// Ordered intersections with the infinite line, before clipping to a ray.
+/// Evaluate the discriminant via the perpendicular distance to avoid
+/// subtracting the squared range from the squared projection.
+pub fn sphere(o: V, d: V, center: V, radius: f64) -> Option<(f64,f64)> {
+    let n = d.norm()
+    if n == 0.0 || !(radius > 0.0 && radius.is_finite()) { return .None }
+    let u = d.scale(1.0/n)
+    let v = center.sub(o)
+    let t = u.dot(v)
+    let h = u.cross(v).norm()
+    if !(h <= radius) { return .None }
+    let delta = ((radius-h)*(radius+h)).sqrt()
+    .Some(((t-delta)/n,(t+delta)/n))
+}
+
+priv fn divide(p: V, axes: V) -> V {
+    V { x: p.x/axes.x, y: p.y/axes.y, z: p.z/axes.z }
+}
+
+pub fn ellipsoid(o: V, d: V, center: V, axes: V) -> Option<(f64,f64)> {
+    if !(axes.x > 0.0 && axes.y > 0.0 && axes.z > 0.0) { return .None }
+    sphere(divide(o.sub(center),axes),divide(d,axes),V { x: 0.0,y: 0.0,z: 0.0 },1.0)
+}
+
+pub fn plane(o: V, d: V, point: V, normal: V) -> Option<f64> {
+    let den = d.dot(normal)
+    if den == 0.0 { return .None }
+    .Some(point.sub(o).dot(normal)/den)
+}
+
+pub fn box_interval(o: [f64], d: [f64], lo: [f64], hi: [f64]) -> Option<(f64,f64)> {
+    if o.len() != 3 || d.len() != 3 || lo.len() != 3 || hi.len() != 3 { return .None }
+    let start = -std.f64.INFINITY
+    let end = std.f64.INFINITY
+    for i: u64 in 0..3 {
+        if lo[i] > hi[i] { return .None }
+        if d[i] == 0.0 {
+            if o[i] < lo[i] || o[i] > hi[i] { return .None }
+        } else {
+            let a = (lo[i]-o[i])/d[i]
+            let b = (hi[i]-o[i])/d[i]
+            start = std.num.max(start,std.num.min(a,b))
+            end = std.num.min(end,std.num.max(a,b))
+        }
+    }
+    if start <= end && start.is_finite() { .Some((start,end)) } else { .None }
+}
+
+/// Restrict cylinder roots to the spine and sphere roots to their end caps.
+pub fn capsule(o: V, d: V, a: V, b: V, radius: f64) -> Option<(f64,f64)> {
+    let axis = b.sub(a)
+    let n = axis.norm()
+    if n == 0.0 { return sphere(o,d,a,radius) }
+    let u = axis.scale(1.0/n)
+    let p = o.sub(a)
+    let h = p.dot(u)
+    let v = d.dot(u)
+    let lo = std.f64.INFINITY
+    let hi = -std.f64.INFINITY
+    for part: u64 in 0..3 {
+        let pair = if part == 0 { sphere(o,d,a,radius) }
+            else if part == 1 { sphere(o,d,b,radius) }
+            else { sphere(p.sub(u.scale(h)),d.sub(u.scale(v)),a.sub(a),radius) }
+        let .Some((s,t)) = pair else { continue }
+        for j: u64 in 0..2 {
+            let x = if j == 0 { s } else { t }
+            let z = h+x*v
+            if (part == 0 && z <= 0.0) || (part == 1 && z >= n) ||
+                    (part == 2 && z >= 0.0 && z <= n) {
+                lo = std.num.min(lo,x)
+                hi = std.num.max(hi,x)
+            }
+        }
+    }
+    if lo <= hi { .Some((lo,hi)) } else { .None }
+}
+
+/// Signed gap to a box. The interior has negative distance.
+pub fn box_distance(p: V, lo: V, hi: V) -> f64 {
+    let x = std.num.max(lo.x-p.x,p.x-hi.x)
+    let y = std.num.max(lo.y-p.y,p.y-hi.y)
+    let z = std.num.max(lo.z-p.z,p.z-hi.z)
+    let inside = std.num.min(0.0,std.num.max(x,std.num.max(y,z)))
+    inside + std.num.max(x,0.0).hypot(std.num.max(y,0.0)).hypot(std.num.max(z,0.0))
+}
