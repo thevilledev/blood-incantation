@@ -1,4 +1,4 @@
-/// OpenType Layout for horizontal Latin-script runs. All offsets are relative
+/// OpenType Layout for default script languages. All offsets are relative
 /// to the containing table, and every search has a bounded record count.
 namespace incantation.font
 
@@ -123,13 +123,13 @@ priv fn tagged_record(d: [u8], list: u64, tag: str) -> u64 {
 }
 
 /// Select only features enabled in the default language system for the script.
-priv fn lookups(d: [u8], at: u64, feature: str, kind: u64) -> Vec<u64> fails { Error } {
+priv fn lookups(d: [u8], at: u64, feature: str, kind: u64, script_tag: str = "latn", is_gsub: bool = false) -> Vec<u64> fails { Error } {
     let out: Vec<u64> = []
     if at == 0 || f16(d, at) != 1 { return out }
     let scripts = at + f16(d, at + 4)
     let features = at + f16(d, at + 6)
     let list = at + f16(d, at + 8)
-    let script = tagged_record(d, scripts, "latn")
+    let script = tagged_record(d, scripts, script_tag)
     if script == 0 { script = tagged_record(d, scripts, "DFLT") }
     if script == 0 || f16(d, script) == 0 { return out }
     let lang = script + f16(d, script)
@@ -148,7 +148,7 @@ priv fn lookups(d: [u8], at: u64, feature: str, kind: u64) -> Vec<u64> fails { E
             if k >= f16(d, list) { continue }
             let lookup = list + f16(d, list + 2 + k * 2)
             let ty = f16(d, lookup)
-            let extension: u64 = if feature == "liga" { 7 } else { 9 }
+            let extension: u64 = if is_gsub || feature == "liga" { 7 } else { 9 }
             if ty != kind && ty != extension { continue }
             for q in 0..f16(d, lookup + 4) {
                 visits += 1
@@ -189,6 +189,15 @@ pub fn Font.mark_offset(f: Font, base: u64, mark: u64) -> Option<(f64, f64)> {
         if mark_position(f.d, sub, base, mark) is .Some(offset) {
             return .Some((offset.0 / f.units, -offset.1 / f.units))
         }
+    }
+    .None
+}
+
+priv fn substitute(d: [u8], at: u64, glyph: u64) -> Option<u64> {
+    let .Some(idx) = coverage_index(d, at + f16(d, at + 2), glyph) else { return .None }
+    if f16(d, at) == 1 && at + 6 <= d.len() { return .Some((glyph + f16(d, at + 4)) & 65535) }
+    if f16(d, at) == 2 && idx < f16(d, at + 4) && at + 8 + idx * 2 <= d.len() {
+        return .Some(f16(d, at + 6 + idx * 2))
     }
     .None
 }

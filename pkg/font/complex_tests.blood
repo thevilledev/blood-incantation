@@ -1,0 +1,45 @@
+namespace incantation.font
+
+test "mixed Hebrew runs keep numbers in logical order and mirror punctuation" {
+    let line = visual_order([0x5d0, 40, 49, 50, 41, 0x5d1], true)?
+    assert line.indices == [5, 4, 2, 3, 1, 0]
+    assert line.codes[1] == 41 && line.codes[4] == 40
+    assert (try visual_order([0x2067, 0x5d1], false)).is_err()
+}
+
+test "Arabic joining skips transparent marks and stops after alef" {
+    let forms = joining_forms([0x628, 0x64e, 0x628, 0x627, 0x628])?
+    assert forms == [2, 0, 3, 1, 0]
+}
+
+test "upright glyphs and sideways Latin resolve from Unicode" {
+    assert upright(0x65e5) && !upright(65)
+}
+
+test "single substitutions validate coverage, glyph and table length" {
+    let d = words([2, 8, 1, 13, 1, 1, 42])
+    assert substitute(d, 0, 42) == .Some(13)
+    assert substitute(d[0..11], 0, 42).is_none()
+    assert substitute(d, 0, 43).is_none()
+}
+
+test "bitmap strikes reject truncated directories and out-of-range glyphs" {
+    let bad = words([0, 0, 3, 0, 0, 1, 0, 56, 0, 16, 0, 1])
+    assert bitmap_record(bad, 4, 12, 42).is_none()
+    assert bitmap_record(bad, 0, 0, 0).is_none()
+}
+
+test "layout refuses input exceeding its work and bracket limits" {
+    let long = Vec.filled<u32>(16385, 0x628)
+    assert (try joining_forms(long)).is_err()
+    assert (try visual_order(long, false)).is_err()
+    let nested = Vec.filled<u32>(64, 40)
+    assert (try visual_order(nested, true)).is_err()
+}
+
+test "empty and all-space paragraphs have stable order" {
+    let empty = visual_order([], false)?
+    assert empty.indices.is_empty()
+    let spaces = visual_order([32, 32, 32], true)?
+    assert spaces.indices == [2, 1, 0]
+}

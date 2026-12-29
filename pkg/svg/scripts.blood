@@ -1,0 +1,103 @@
+namespace incantation.svg
+
+/// Shape in logical order, then reorder glyphs into the chunk's coordinate
+/// slots. A run requiring contextual shaping cannot be split across faces.
+priv fn script_order(plan: TextPlan, fonts: [incantation.font.Font], mut ids: Vec<u64>, mut faces: Vec<u64>,
+    select: |u64, u32| -> Option<u64>) -> Vec<u64> fails { TextError } {
+    let source: Vec<u64> = []
+    for i in 0..ids.len() { source.push(i) }
+    let end: u64 = 0
+    while end < ids.len() {
+        let start = end
+        let head = plan.chars[start]
+        let bidi = head.style.rtl
+        let indic = false
+        let arabic = false
+        while end < ids.len() && (end == start || !new_chunk(plan.chars[end])) {
+            let code = plan.chars[end].code
+            bidi = bidi || incantation.font.rtl_char(code)
+            indic = indic || (code >= 0x900 && code <= 0x97f)
+            arabic = arabic || (code >= 0x600 && code <= 0x6ff)
+            end += 1
+        }
+        if !bidi && !indic && !arabic { continue }
+        check_text_limits(plan)?
+        if head.style.vertical || head.style.guide.is_some() { fail .Unsupported("complex vertical text or textPath") }
+        let codes: Vec<u32> = []
+        let glyphs: Vec<u64> = []
+        let family: Vec<u64> = []
+        for j in start..end {
+            let c = plan.chars[j]
+            if c.pos != head.pos || c.angle != head.angle || (j != start && (c.dx != 0.0 || c.dy != 0.0)) {
+                fail .Unsupported("positioned complex text spans")
+            }
+            if indic && faces[j] != faces[start] { fail .Unsupported("mixed faces in Indic text") }
+            codes.push(c.code)
+            glyphs.push(ids[j])
+            family.push(faces[j])
+        }
+        let line = incantation.font.visual_order(codes, head.style.rtl) catch {
+            incantation.font.LayoutError.Limit => { fail .Limit },
+            incantation.font.LayoutError.Unsupported => { fail .Unsupported("bidirectional controls") },
+        }
+        if indic {
+            fonts[family[0]].devanagari(codes, mut glyphs) catch {
+                incantation.font.LayoutError.Limit => { fail .Limit },
+                incantation.font.LayoutError.Unsupported => { fail .Unsupported("Devanagari syllable") },
+            }
+        }
+        if arabic { join_arabic(codes, fonts, family, mut glyphs)? }
+        for j in 0..codes.len() {
+            let k = line.indices[j]
+            let pos = start + j
+            source[pos] = start + k
+            faces[pos] = family[k]
+            ids[pos] = glyphs[k]
+            if codes[k] != line.codes[k] {
+                let .Some(face) = select(head.request, line.codes[k]) else { fail .Unsupported("mirrored glyph") }
+                if face >= fonts.len() { fail .Invalid }
+                faces[pos] = face
+                ids[pos] = fonts[face].glyph(line.codes[k])
+                if ids[pos] == 0 { fail .Unsupported("mirrored glyph") }
+            }
+        }
+        // L3. Put a combining mark back after its base for GPOS.
+        let skip = false
+        for j in start..end {
+            if skip { skip = false; continue }
+            let code = plan.chars[source[j]].code
+            if code < 0x64b || code > 0x65f { continue }
+            if j + 1 >= end || source[j + 1] + 1 != source[j] || faces[j + 1] != faces[j] ||
+                (plan.chars[source[j + 1]].code >= 0x64b && plan.chars[source[j + 1]].code <= 0x65f) {
+                fail .Unsupported("Arabic mark stack")
+            }
+            let at = source[j]
+            let glyph = ids[j]
+            source[j] = source[j + 1]
+            ids[j] = ids[j + 1]
+            skip = true
+            source[j + 1] = at
+            ids[j + 1] = glyph
+        }
+    }
+    source
+}
+
+priv fn join_arabic(codes: [u32], fonts: [incantation.font.Font], faces: [u64], mut ids: Vec<u64>) fails { TextError } {
+    let forms = incantation.font.joining_forms(codes) catch { _ => { fail .Limit } }
+    for i in 0..codes.len() {
+        if codes[i] < 0x600 || codes[i] > 0x6ff || codes[i] == 0x640 { continue }
+        if forms[i] & 1 != 0 && i > 0 && faces[i] != faces[i - 1] { fail .Unsupported("Arabic joining across fonts") }
+        let .Some(id) = fonts[faces[i]].arabic_form(ids[i], forms[i]) else { fail .Unsupported("Arabic joining form") }
+        ids[i] = id
+    }
+    let i: u64 = 0
+    while i + 1 < codes.len() {
+        if codes[i] == 0x644 && (codes[i + 1] == 0x627 || codes[i + 1] == 0x622 || codes[i + 1] == 0x623 || codes[i + 1] == 0x625) {
+            let .Some(hit) = fonts[faces[i]].lam_alef(ids.view_of()[i..i + 2], codes[i + 1], forms[i] & 1 != 0) else { fail .Unsupported("lam-alef ligature") }
+            ids[i + 1] = hit
+            ids[i] = 0
+        }
+        i += 1
+    }
+}

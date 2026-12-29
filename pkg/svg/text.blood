@@ -1,4 +1,4 @@
-/// Horizontal text layout. File selection stays with the caller.
+/// Text layout. File selection stays with the caller.
 namespace incantation.svg
 
 pub enum TextError { Unsupported(str), Missing(str), Invalid, Limit }
@@ -24,6 +24,7 @@ priv struct Typography {
     priv kern: bool = true
     priv ligate: bool = true
     priv rtl: bool = false
+    priv legacy_vertical: bool = false
     priv vertical: bool = false
     priv hidden: bool = false
     priv guide: Option<u64> = .None
@@ -128,7 +129,10 @@ priv fn text_prop(mut f: TextFrame, key: str, value: str, w: f64, h: f64) fails 
         "font-kerning" => { f.style.kern = v != "none" },
         "font-variant-ligatures" => { f.style.ligate = v != "none" },
         "direction" => { f.style.rtl = v == "rtl" },
-        "writing-mode" => { f.style.vertical = v != "horizontal-tb" && v != "lr" && v != "lr-tb" },
+        "writing-mode" => {
+            f.style.legacy_vertical = v == "tb" || v == "tb-rl"
+            f.style.vertical = f.style.legacy_vertical || v == "vertical-lr" || v == "vertical-rl"
+        },
         "display" => { if v == "none" { f.style.hidden = true } },
         "xml:space" => { f.style.preserve = v == "preserve" },
         "text-anchor" => { f.style.anchor = match v { "middle" => 0.5, "end" => 1.0, _ => 0.0 } },
@@ -173,6 +177,9 @@ priv fn text_prop(mut f: TextFrame, key: str, value: str, w: f64, h: f64) fails 
                 if f.target <= 0.0 { fail .Unsupported("nonpositive textLength") }
             } },
         "lengthAdjust" => { f.stretch = v == "spacingAndGlyphs" },
+        "glyph-orientation-vertical" | "text-orientation" => {
+            if v != "auto" && v != "mixed" { fail .Unsupported(key.clone()) }
+        },
         "glyph-orientation-horizontal" => { if v != "0" { fail .Unsupported(key.clone()) } },
         "font" | "font-size-adjust" | "unicode-bidi" | "font-variant" | "kerning" => {
             if v != "normal" && v != "auto" && v != "none" { fail .Unsupported(key.clone()) }
@@ -184,17 +191,24 @@ priv fn text_prop(mut f: TextFrame, key: str, value: str, w: f64, h: f64) fails 
 priv fn collect_letters(mut plan: TextPlan, stack: [TextFrame], text: str, start: u64) fails { TextError } {
     let top = stack[stack.len() - 1]
     if !top.inside || top.style.hidden { return }
-    if top.style.rtl { fail .Unsupported("right-to-left text") }
-    if top.style.vertical { fail .Unsupported("vertical text") }
+    if top.style.vertical && (top.style.guide.is_some() || top.style.rtl) { fail .Unsupported("vertical RTL or textPath") }
     for raw in text.chars() {
         if (raw == 10 || raw == 13) && !top.style.preserve { continue }
         let c: u32 = if raw == 10 || raw == 13 || raw == 9 { 32 } else { raw }
         if !top.style.preserve && c == ' ' && (plan.chars.len() == start || plan.chars[plan.chars.len() - 1].code == ' ') { continue }
-        if (c >= 0x590 && c <= 0x10ff) || (c >= 0x1780 && c <= 0x18af) ||
-            (c >= 0x200c && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) ||
-            (c >= 0x2066 && c <= 0x2069) || (c >= 0xfb1d && c <= 0xfdff) || c >= 0xfe00 {
-            fail .Unsupported("complex, bidirectional or emoji text")
+        if c == 0xfe0f || c == 0x200d {
+            if plan.chars.len() == start || plan.chars[plan.chars.len() - 1].code < 0x1f000 ||
+                plan.chars[plan.chars.len() - 1].pos != top.pos { fail .Unsupported("joiner or variation selector") }
+            if c == 0xfe0f { continue }
         }
+        if (c >= 0x700 && c < 0x900) || (c >= 0x980 && c <= 0x10ff) || (c >= 0x1780 && c <= 0x18af) ||
+            (c >= 0xfb1d && c <= 0xfdff) || (c >= 0xfe00 && (c < 0x1f000 || c > 0x1faff)) {
+            fail .Unsupported("complex script or variation selector")
+        }
+        if (c == 0x200c || c == 0x200e || c == 0x200f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) {
+            fail .Unsupported("bidirectional controls or joiners")
+        }
+        if (c >= 0x1f3fb && c <= 0x1f3ff) || (c >= 0x1f1e6 && c <= 0x1f1ff) { fail .Unsupported("compound emoji") }
         if c >= 0x300 && c <= 0x36f && (plan.chars.len() == start || plan.chars[plan.chars.len() - 1].pos != top.pos) {
             fail .Unsupported("combining mark across text spans")
         }
@@ -215,6 +229,14 @@ priv fn collect_letters(mut plan: TextPlan, stack: [TextFrame], text: str, start
             if i < f.dx.len() { ch.dx = f.dx[i] }
             if i < f.dy.len() { ch.dy = f.dy[i] }
             if !f.angle.is_empty() { ch.angle = f.angle[std.num.min(i, f.angle.len() - 1)] }
+        }
+        if plan.chars.len() > start && (ch.x.is_some() || ch.y.is_some() || ch.dx != 0.0 || ch.dy != 0.0) {
+            let prev = plan.chars[plan.chars.len() - 1].code
+            if c == 0x200d || prev == 0x200d ||
+                (incantation.font.rtl_char(prev) && incantation.font.rtl_char(c)) ||
+                (prev >= 0x900 && prev <= 0x97f && c >= 0x900 && c <= 0x97f) {
+                fail .Unsupported("coordinates inside a complex run")
+            }
         }
         plan.chars.push(ch)
     }

@@ -1,0 +1,155 @@
+/// Default-language OpenType features. Resolve bounded lookup lists once
+/// when the caller opts in to script layout.
+namespace incantation.font
+
+priv struct Scripts {
+    priv forms: Vec<Vec<u64>> = []
+    priv required: Vec<u64> = []
+    priv indic_marks: Vec<u64> = []
+    priv arabic_marks: Vec<u64> = []
+    priv upright: Vec<u64> = []
+    priv syllables: Vec<u64> = []
+    priv halves: Vec<u64> = []
+    priv compose: Vec<u64> = []
+}
+
+priv fn script_tables(d: [u8], gsub: u64, gpos: u64) -> Scripts fails { Error } {
+    let s = Scripts {}
+    for tag in ["isol", "fina", "init", "medi"] {
+        let list = lookups(d, gsub, tag, 1, "arab", true)?
+        // MultipleSubst with a one-glyph sequence also replaces one glyph.
+        for at in lookups(d, gsub, tag, 2, "arab", true)? { list.push(at | 0x1000000000) }
+        s.forms.push(move list)
+    }
+    s.required = lookups(d, gsub, "rlig", 4, "arab", true)?
+    s.arabic_marks = lookups(d, gpos, "mark", 4, "arab")?
+    s.upright = lookups(d, gsub, "vert", 1, "hani", true)?
+    if s.upright.is_empty() { s.upright = lookups(d, gsub, "vert", 1, "kana", true)? }
+    for tag in ["akhn", "rkrf", "cjct"] {
+        for sub in lookups(d, gsub, tag, 4, "dev2", true)? { s.syllables.push(sub) }
+    }
+    for tag in ["abvm", "mark"] {
+        for sub in lookups(d, gpos, tag, 4, "dev2")? { s.indic_marks.push(sub) }
+    }
+    s.halves = lookups(d, gsub, "half", 4, "dev2", true)?
+    s.compose = lookups(d, gsub, "ccmp", 4, "DFLT", true)?
+    s
+}
+
+priv fn replace_single(d: [u8], entry: u64, glyph: u64) -> Option<u64> {
+    if entry < 0x1000000000 { return substitute(d, entry, glyph) }
+    let at = entry - 0x1000000000
+    if f16(d, at) != 1 { return .None }
+    let .Some(idx) = coverage_index(d, at + f16(d, at + 2), glyph) else { return .None }
+    if idx >= f16(d, at + 4) { return .None }
+    let seq = at + f16(d, at + 6 + idx * 2)
+    if f16(d, seq) != 1 || seq + 4 > d.len() { return .None }
+    .Some(f16(d, seq + 2))
+}
+
+pub fn Font.arabic_form(f: Font, glyph: u64, form: u64) -> Option<u64> {
+    if form >= f.scripts.forms.len() { return .None }
+    for entry in f.scripts.forms[form] {
+        if replace_single(f.d, entry, glyph) is .Some(id) {
+            if id != 0 && id < f.glyphs { return .Some(id) }
+        }
+    }
+    if form == 0 { .Some(glyph) } else { .None }
+}
+
+pub fn Font.vertical_form(f: Font, glyph: u64) -> Option<u64> {
+    for sub in f.scripts.upright {
+        if substitute(f.d, sub, glyph) is .Some(id) {
+            if id != 0 && id < f.glyphs { return .Some(id) }
+        }
+    }
+    .None
+}
+
+priv fn replacement(f: Font, look: [u64], glyphs: [u64]) -> Option<(u64, u64)> {
+    for sub in look {
+        if ligature(f.d, sub, glyphs) is .Some(hit) {
+            if hit.0 != 0 && hit.0 < f.glyphs { return .Some(hit) }
+        }
+    }
+    .None
+}
+
+pub fn Font.required_ligature(f: Font, glyphs: [u64]) -> Option<(u64, u64)> {
+    replacement(f, f.scripts.required, glyphs)
+}
+
+pub fn Font.compose(f: Font, glyphs: [u64]) -> Option<(u64, u64)> {
+    replacement(f, f.scripts.compose, glyphs)
+}
+
+pub fn Font.arabic_mark(f: Font, base: u64, mark: u64) -> Option<(f64, f64)> {
+    for sub in f.scripts.arabic_marks {
+        if mark_position(f.d, sub, base, mark) is .Some(offset) {
+            return .Some((offset.0 / f.units, -offset.1 / f.units))
+        }
+    }
+    .None
+}
+
+priv fn consonant(c: u32) -> bool { c >= 0x915 && c <= 0x939 }
+
+/// Devanagari consonant syllables. Apply conjunct and half forms before
+/// moving a pre-base i-matra across the resulting consonant cluster.
+/// Zero entries are consumed source slots. Refuse reph and complex marks.
+pub fn Font.devanagari(f: Font, codes: [u32], mut ids: Vec<u64>) fails { LayoutError } {
+    if codes.len() != ids.len() || ids.len() > 16384 { fail .Limit }
+    let i: u64 = 0
+    while i < ids.len() {
+        let c = codes[i]
+        if c < 0x900 || c > 0x97f || (c >= 0x904 && c <= 0x914) ||
+            (c >= 0x964 && c <= 0x96f) { i += 1; continue }
+        if !consonant(c) { fail .Unsupported }
+        let start = i
+        while i + 1 < ids.len() && codes[i + 1] == 0x94d {
+            if codes[i] == 0x930 || i + 2 >= ids.len() || !consonant(codes[i + 2]) || i - start > 16 { fail .Unsupported }
+            if replacement(f, f.scripts.syllables, ids.view_of()[i..i + 3]) is .Some(hit) && hit.1 == 3 {
+                ids[i] = hit.0
+                ids[i + 1] = 0
+                ids[i + 2] = 0
+                i += 2
+                if i + 1 < ids.len() && codes[i + 1] == 0x94d { fail .Unsupported }
+                break
+            }
+            let .Some(half) = replacement(f, f.scripts.halves, ids.view_of()[i..i + 2]) else { fail .Unsupported }
+            ids[i] = half.0
+            ids[i + 1] = 0
+            i += 2
+        }
+        i += 1
+        if i < ids.len() && codes[i] == 0x93f {
+            let matra = ids[i]
+            let j = i
+            while j > start { ids[j] = ids[j - 1]; j -= 1 }
+            ids[start] = matra
+            i += 1
+        } else if i < ids.len() && (codes[i] == 0x93e || codes[i] == 0x940 || codes[i] == 0x947 || codes[i] == 0x948) { i += 1 }
+    }
+}
+
+pub fn Font.indic_mark(f: Font, base: u64, mark: u64) -> Option<(f64, f64)> {
+    for sub in f.scripts.indic_marks {
+        if mark_position(f.d, sub, base, mark) is .Some(offset) {
+            return .Some((offset.0 / f.units, -offset.1 / f.units))
+        }
+    }
+    .None
+}
+
+/// Prefer an OpenType required ligature. Some older fonts expose the
+/// contextual lam-alef ligature directly through the Unicode character map.
+pub fn Font.lam_alef(f: Font, pair: [u64], alef: u32, connected: bool) -> Option<u64> {
+    if pair.len != 2 { return .None }
+    if f.required_ligature(pair) is .Some(hit) { return .Some(hit.0) }
+    let code: u32 = match alef {
+        0x622 => 0xfef5, 0x623 => 0xfef7, 0x625 => 0xfef9, 0x627 => 0xfefb, _ => { return .None },
+    }
+    if connected { code += 1 }
+    let id = f.glyph(code)
+    if id == 0 || id >= f.glyphs { .None } else { .Some(id) }
+}
