@@ -34,7 +34,8 @@ test "guarded ellipse shortcut preserves the rounded root at both limits" {
                         equation(x,alpha,radial,time)
                     }
                     let .Some(a) = expected else { assert false; return }
-                    let .Some(b) = elliptic_root(edge,value,alpha,radial,time) else { assert false; return }
+                    let first = equation(0.5*edge,alpha,radial,time)
+                    let .Some(b) = elliptic_root(edge,value,alpha,radial,time,first) else { assert false; return }
                     assert a.to_bits() == b.to_bits()
                 }
             }
