@@ -27,6 +27,28 @@ test "srgb identity roundtrip" {
     }
 }
 
+test "interleaved RGB to CMYK matches scalar conversion including alpha and non-unit scale" {
+    let dst = Profile.srgb()
+    dst.color_space = .Cmyk
+    let t = Transform.new(Profile.srgb(), dst, .RelativeColorimetric)?
+    let src: [f32; 8] = [0.0, 0.0, 0.0, 101.0, 113.0, 217.0, 35.0, 239.0]
+    let rgba: [f32; 10] = [0.0; 10]
+    let rgb: [f32; 8] = [0.0; 8]
+    t.convert_interleaved_f32(src, 4, mut rgba, 5, true, 255.0)
+    t.convert_interleaved_f32([0.0f32, 0.0, 0.0, 113.0, 217.0, 35.0], 3, mut rgb, 4, false, 255.0)
+    for i in 0..2u64 {
+        let inp: [f64; 3] = [0.0; 3]
+        let out: [f64; 4] = [0.0; 4]
+        for c in 0..3u64 { inp[c] = src[i * 4 + c].to_f64() * (1.0 / 255.0) }
+        t.convert_pixel(inp, mut out)
+        for c in 0..4u64 {
+            assert rgba[i * 5 + c] == (out[c] * 255.0).to_f32()
+            assert rgb[i * 4 + c] == rgba[i * 5 + c]
+        }
+        assert rgba[i * 5 + 4] == src[i * 4 + 3]
+    }
+}
+
 test "compensation maps a v2 ink floor to black and keeps D50 white" {
     let ink = Profile.srgb()
     ink.version_major = 2

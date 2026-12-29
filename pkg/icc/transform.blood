@@ -432,6 +432,20 @@ pub fn Transform.convert_interleaved_f32(
     let dc = t.dst_space.channels()
     let inv_d = 1.0 / scale.to_f64()
     let sd = scale.to_f64()
+    // RGB to print: select the unadjusted PCS path once, not per pixel.
+    if t.src_space == .Rgb && t.dst_space == .Cmyk && t.bpc.is_none() && t.intent != .AbsoluteColorimetric {
+        let ink: [f64; 4] = [0.0; 4]
+        for p in 0..n_px {
+            let so = p * src_ch
+            let d = p * dst_ch
+            let rgb: [f64; 3] = [src[so].to_f64() * inv_d, src[so + 1].to_f64() * inv_d, src[so + 2].to_f64() * inv_d]
+            let xyz = to_xyz_d50(t, rgb)
+            from_xyz_d50(t, xyz.0, xyz.1, xyz.2, mut ink)
+            for c in 0..4u64 { dst[d + c] = (ink[c] * sd).to_f32() }
+            if alpha { dst[d + 4] = src[so + 3] }
+        }
+        return
+    }
     let inp: [f64; 4] = [0.0; 4]
     let out: [f64; 4] = [0.0; 4]
     for p in 0..n_px {
