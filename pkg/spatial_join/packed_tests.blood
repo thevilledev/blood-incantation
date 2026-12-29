@@ -1,0 +1,15 @@
+namespace incantation.spatial_join
+
+test "packed join preserves boundaries and rejects out of range partitions" {
+    let xy: Vec<f64> = [0.0,0.0,2.0,0.0,0.0,2.0]
+    let r: Vec<u64> = [0,3]
+    let p: Vec<u64> = [0,1]
+    let .Some(size) = incantation.rtree.packed_size(1,16) else { assert false; return }
+    let boxes: Vec<f64> = Vec.filled(size.boxes,0.0)
+    let links: Vec<u64> = Vec.filled(size.links,0)
+    assert packed_build(xy,r,p,16,mut boxes,mut links)
+    let .Some(m) = packed_query(xy,r,p,boxes,links,[0.0,0.0,0.5,0.5,1.9,1.9]) else { assert false; return }
+    assert m.labels.len() == 2 && m.labels[0] == 1 && m.labels[1] == 2
+    assert m.offsets[3] == 2
+    assert packed_query(xy,[0,std.u64.MAX],p,boxes,links,[0.0,0.0]) is .None
+}

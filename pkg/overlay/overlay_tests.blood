@@ -1,0 +1,32 @@
+namespace incantation.overlay
+
+test "partial overlap, shared boundary and hole" {
+    let a: Vec<f64> = [0.0,0.0, 4.0,0.0, 4.0,4.0, 0.0,4.0]
+    let b: Vec<f64> = [1.0,1.0, 1.0,3.0, 3.0,3.0, 3.0,1.0]
+    let r: Vec<u64> = [0,4]
+    let p: Vec<u64> = [0,1]
+    let .Some(hole) = overlay(a,r,p,b,r,p,.Difference) else { assert false; return }
+    assert hole.rings.len() == 3 && hole.polygons.len() == 2
+    let .Some(empty) = overlay(a,r,p,a,r,p,.Difference) else { assert false; return }
+    assert empty.rings.len() == 1 && empty.vertices.is_empty()
+    let c: Vec<f64> = [2.0,-1.0, 5.0,-1.0, 5.0,2.0, 2.0,2.0]
+    let .Some(overlap) = overlay(a,r,p,c,r,p,.Intersection) else { assert false; return }
+    assert overlap.vertices.len() == 8 && overlap.vertices[0] == 2.0 && overlap.vertices[1] == 0.0
+}
+
+test "rational intersections, adjacent sides, point contacts and invalid holes" {
+    let a: Vec<f64> = [0.0,0.0, 1.0,0.0, 1.0,1.0, 0.0,1.0]
+    let r: Vec<u64> = [0,4]
+    let p: Vec<u64> = [0,1]
+    let triangle: Vec<f64> = [0.0,-1.0,1.0,2.0,1.0,-1.0]
+    let .Some(cut) = overlay(a,r,p,triangle,[0,3],p,.Intersection) else { assert false; return }
+    assert cut.vertices[0] == 1.0/3.0
+    let adjacent: Vec<f64> = [1.0,0.0,2.0,0.0,2.0,1.0,1.0,1.0]
+    let .Some(empty) = overlay(a,r,p,adjacent,r,p,.Intersection) else { assert false; return }
+    assert empty.polygons.len() == 1
+    let corner: Vec<f64> = [1.0,1.0,2.0,1.0,2.0,2.0,1.0,2.0]
+    let .Some(pair) = overlay(a,r,p,corner,r,p,.Union) else { assert false; return }
+    assert pair.polygons.len() == 3
+    assert overlay(a,[0,3,4],[0,2],a,r,p,.Union) is .None
+    assert overlay([],[],[],a,r,p,.Union) is .None
+}

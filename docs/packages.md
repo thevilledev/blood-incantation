@@ -1,6 +1,6 @@
 # Package catalog
 
-Each of the 52 libraries under `pkg/` is a standalone Blood 0.0.25 package.
+Each of the 60 libraries under `pkg/` is a standalone Blood 0.0.25 package.
 All declare `caps: []` except `incantation.jpeg`, which declares `caps: [.Scheduler]`.
 
 ## Search & indexing
@@ -43,15 +43,21 @@ All declare `caps: []` except `incantation.jpeg`, which declares `caps: [.Schedu
 | --- | --- |
 | [bvh](../pkg/bvh) | Cast rays, find closest points, [test occlusion and refit moving meshes](rays.md). Use a closed, consistently oriented mesh for signed distance. |
 | [disjoint_set](../pkg/disjoint_set) | Union–find and Kruskal minimum spanning forests |
-| [geodesy](../pkg/geodesy) | [Web Mercator, XYZ tiles, date-line splitting and WGS84 scene coordinates](geodesy.md) |
+| [geodesy](../pkg/geodesy) | [Web Mercator, XYZ tiles, date-line splitting and WGS84 scene coordinates](geodesy.md), plus [inverse frames and geodesics](ellipsoid.md) |
 | [geometry](../pkg/geometry) | Classify planar turns and points against a ring or [a polygon with holes](polygons.md), compute hulls and signed areas, intersect and clip segments, and simplify polylines to points or source indices |
+| [geometry3d](primitives.md) | Intersect lines with analytic bodies, project to segments and measure distances |
 | [graph](graph.md) | Uniform and personalized PageRank, betweenness, all-pairs distances, minimum spanning forests, max flow, minimum-cost flow, k shortest simple routes, Leiden communities, Lengauer–Tarjan dominator trees, core numbers, triangle counts, transitivity, bridges, cut vertices, biconnected blocks, transitive reduction and critical paths |
 | [kdtree](kdtree.md) | Find exact nearest and radius neighbors and cluster points with DBSCAN using an owned tree or caller-owned buffers |
 | [matching](../pkg/matching) | Find a maximum bipartite matching and minimum vertex cover or minimize rectangular assignment cost. Use large finite penalties for forbidden pairs. Check for selected penalties and loss of precision at extreme cost ranges. |
 | [mesh](mesh.md) | Diagnose triangle connectivity, trace boundary loops and compute area-weighted vertex normals |
+| [orbit](orbits.md) | Convert inertial states to elements, propagate conics and change frames |
+| [overlay](polygon-overlay.md) | Compute planar unions, intersections and differences |
 | [point_cloud](planes.md) | Fit a plane with PCA and estimate local normals from nearest neighbors |
 | [rtree](rtree.md) | Search closed rectangles for intersections and nearest boxes. Build and query a packed Hilbert R-tree in caller-owned buffers. |
 | [spatial_join](polygons.md) | Find every polygon covering each point with an R-tree and exact ring tests, distinguishing boundaries from interiors |
+| [trajectory](tracks.md) | Sample movement, estimate derivatives and measure encounters |
+| [transform](transforms.md) | Compose affine transforms and interpolate rotations |
+| [visibility](visibility.md) | Test sight lines and sample sensor footprints |
 | [triangulation](../pkg/triangulation) | Compute exact orientation and in-circle signs, indexed hulls and Delaunay triangulations with optional constraints. Sample terrain, extract contours and clip Voronoi cells to a rectangle. |
 
 For `triangulation`, pass interleaved x/y pairs. Check for an even length,
@@ -67,6 +73,8 @@ from a spatial index to `Sample.consider`.
 | --- | --- |
 | [ddsketch](../pkg/ddsketch) | Merge weighted signed quantiles with relative error bounds and explicit low-magnitude collapse |
 | [fft](../pkg/fft) | Transform real or complex signals of any positive length with reusable double-precision plans and compute linear convolution |
+| [interpolation](numerics.md) | Interpolate linear, cubic Hermite and natural spline data |
+| [roots](numerics.md) | Solve bracketed scalar equations with optional derivatives |
 | [linalg](../pkg/linalg) | Solve dense systems with LU or Cholesky and fit least squares with pivoted QR. Jacobi symmetric eigenvalues, thin SVD and PCA for up to a few hundred columns |
 | [sample](../pkg/sample) | Draw weighted choices, uniform subsets, reservoirs and exponential, gamma, Poisson and binomial variates. Seeded streams differ from NumPy and are unsuitable for secrets. |
 | [stats](../pkg/stats) | Merge running summaries, evaluate distribution tails and normal quantiles, run Welch and KS tests and compute Pearson and Spearman correlations |
@@ -96,17 +104,3 @@ from a spatial index to `Sample.consider`.
 | [cochange](cochange.md) | Rank files that change together and export weighted pairs for clustering |
 | [heapsnapshot](heapsnapshot.md) | Read V8 heap snapshots, compute dominators and retained sizes, trace retaining paths and compare growth |
 | [ptx](ptx.md) | Generate packed f32 projection and single-token transformer PTX |
-
-[Affine transforms and rotations](transforms.md)
-
-[Analytic intersections and distances](primitives.md)
-
-[Ellipsoid coordinates and geodesics](ellipsoid.md)
-
-[Interpolation and scalar roots](numerics.md)
-
-[Sample trajectories and find encounters](tracks.md)
-
-[Two-body orbits and frames](orbits.md)
-
-[Visibility and sensor coverage](visibility.md)

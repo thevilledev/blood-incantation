@@ -1,0 +1,205 @@
+namespace incantation.overlay
+
+@derive(Copy, Eq)
+pub enum Operation { Union, Intersection, Difference }
+
+pub struct ResultPolygons {
+    pub vertices: Vec<f64>
+    pub rings: Vec<u64>
+    pub polygons: Vec<u64>
+}
+
+@derive(Copy, Eq)
+priv struct Link { priv a: u64, priv b: u64 }
+
+priv fn selected(op: Operation,a: bool,b: bool) -> bool {
+    match op {
+        .Union => a || b
+        .Intersection => a && b
+        .Difference => a && !b
+    }
+}
+
+// Evaluate both sides of each atomic edge without an epsilon offset.
+// Its interior is disjoint from every noncoincident boundary. In each
+// polygon, parity therefore applies on both sides unless a boundary
+// contains the midpoint. In that case the source direction determines
+// the two values. Within an operand, combine polygons by union.
+priv fn classify(a: u64,b: u64, nodes: [Node], edges: [Source], split_at: u64, op: Operation) -> Option<Link> {
+    let m = Node {
+        x: nodes[a].x.add(nodes[b].x).mul(number(0.5))
+        y: nodes[a].y.add(nodes[b].y).mul(number(0.5))
+        p: nodes[a].p
+    }
+    let left: [bool; 2] = [false; 2]
+    let right: [bool; 2] = [false; 2]
+    let i: u64 = 0
+    while i < edges.len() {
+        let id = edges[i].polygon
+        let k: u64 = if id < split_at { 0 } else { 1 }
+        let inside = false
+        let contact = false
+        while i < edges.len() && edges[i].polygon == id {
+            let e = edges[i]
+            i += 1
+            if contact { continue }
+            let up = nodes[e.b].y.gt(m.y)
+            let down = nodes[e.a].y.gt(m.y)
+            if up == down && !(nodes[e.a].y.cmp(m.y) == .Equal && nodes[e.b].y.cmp(m.y) == .Equal) {
+                continue
+            }
+            let sign = orientation(nodes[e.a],nodes[e.b],m).signum()
+            if sign == 0 {
+                let x = compare(nodes[e.a],m)
+                let y = compare(nodes[e.b],m)
+                if x != y {
+                    contact = true
+                    if x == .Less { left[k] = true } else { right[k] = true }
+                }
+            } else if up != down && (sign > 0) == up { inside = !inside }
+        }
+        if !contact && inside { left[k] = true; right[k] = true }
+    }
+    let l = selected(op,left[0],left[1])
+    let r = selected(op,right[0],right[1])
+    if l == r { .None } else if l { .Some(Link { a,b }) } else { .Some(Link { a: b,b: a }) }
+}
+
+// First clockwise departure from the reverse incoming ray. A turn of
+// exactly pi lies at the boundary between the two half-planes.
+priv fn sooner(o: Node, back: Node, a: Node, b: Node) -> bool {
+    let u = orientation(o,back,a).is_neg()
+    let v = orientation(o,back,b).is_neg()
+    if u != v { u } else { orientation(o,a,b).is_neg() }
+}
+
+priv fn successor(edge: Link, links: [Link], nodes: [Node]) -> Option<u64> {
+    let best = links.len()
+    for i: u64 in 0..links.len() {
+        if links[i].a != edge.b { continue }
+        if best == links.len() || sooner(nodes[edge.b],nodes[edge.a],nodes[links[i].b],nodes[links[best].b]) {
+            best = i
+        }
+    }
+    if best == links.len() { .None } else { .Some(best) }
+}
+
+priv struct Ring {
+    priv points: Vec<incantation.geometry.Point>
+    priv area: f64
+}
+
+priv fn cycles(links: [Link], nodes: [Node]) -> Option<Vec<Ring>> {
+    let rings: Vec<Ring> = []
+    let used: Vec<bool> = Vec.filled(links.len(),false)
+    for i: u64 in 0..links.len() {
+        if used[i] { continue }
+        let j = i
+        let ids: Vec<u64> = []
+        let first: u64 = 0
+        loop {
+            let edge = links[j]
+            if used[j] || ids.contains(edge.a) { return .None }
+            if !ids.is_empty() && compare(nodes[edge.a],nodes[ids[first]]) == .Less { first = ids.len() }
+            used[j] = true
+            ids.push(edge.a)
+            let .Some(next) = successor(edge,links,nodes) else { return .None }
+            j = next
+            if j == i { break }
+        }
+        let points: Vec<incantation.geometry.Point> = []
+        let exact = rational.Rational.zero()
+        for k: u64 in 0..ids.len() {
+            let a = ids[(first+k)%ids.len()]
+            let b = ids[(first+k+1)%ids.len()]
+            points.push(nodes[a].p)
+            exact = exact.add(nodes[a].x.mul(nodes[b].y).sub(nodes[a].y.mul(nodes[b].x)))
+        }
+        let .Some(area) = incantation.geometry.signed_area(points) else { return .None }
+        if area == 0.0 || exact.is_zero() || (area > 0.0) != exact.is_pos() { return .None }
+        rings.push(Ring { points: move points, area })
+    }
+    .Some(move rings)
+}
+
+priv fn emit(mut result: ResultPolygons,ring: Ring) {
+    for p in ring.points { result.vertices.push(p.x); result.vertices.push(p.y) }
+    result.rings.push(result.vertices.len()/2)
+}
+
+priv fn regroup(rings: [Ring]) -> Option<ResultPolygons> {
+    let order: Vec<u64> = []
+    let owners: Vec<u64> = Vec.filled(rings.len(),rings.len())
+    for i: u64 in 0..rings.len() {
+        order.push(i)
+        if rings[i].area > 0.0 { continue }
+        let area = std.f64.INFINITY
+        for j: u64 in 0..rings.len() {
+            if rings[j].area <= 0.0 || rings[j].area >= area { continue }
+            let .Some(location) = incantation.geometry.locate(rings[j].points,rings[i].points[0])
+                else { return .None }
+            if location == .Inside { owners[i] = j; area = rings[j].area }
+        }
+        if owners[i] == rings.len() { return .None }
+    }
+    order.sort_by { i,j =>
+        let a = rings[i].points[0]
+        let b = rings[j].points[0]
+        if a.x < b.x || (a.x == b.x && a.y < b.y) { .Less }
+        else if a.x == b.x && a.y == b.y { .Equal }
+        else { .Greater }
+    }
+    let result = ResultPolygons { vertices: [], rings: [0], polygons: [0] }
+    for i in order {
+        if rings[i].area < 0.0 { continue }
+        emit(mut result,rings[i])
+        for j in order { if owners[j] == i { emit(mut result,rings[j]) } }
+        result.polygons.push(result.rings.len()-1)
+    }
+    .Some(move result)
+}
+
+/// Operands use projected XY, vertex offsets per ring, and ring offsets
+/// per polygon. Return only two-dimensional regions. Reject invalid rings
+/// and results that lose distinct vertices or orientation on rounding.
+pub fn overlay(ax: [f64], ar: [u64], ap: [u64], bx: [f64], br: [u64], bp: [u64],
+        op: Operation) -> Option<ResultPolygons> {
+    let .Some(a) = incantation.geometry.Polygons.from_xy(ax,ar,ap) else { return .None }
+    let .Some(b) = incantation.geometry.Polygons.from_xy(bx,br,bp) else { return .None }
+    let nodes: Vec<Node> = []
+    let edges: Vec<Source> = []
+    if !source_edges(a,ax,ar,ap,0,mut nodes,mut edges) ||
+        !source_edges(b,bx,br,bp,a.len(),mut nodes,mut edges) { return .None }
+    let .Some(cuts) = split(edges,mut nodes) else { return .None }
+    let links: Vec<Link> = []
+    for ids in mut cuts {
+        ids.sort_by { i,j => compare(nodes[i],nodes[j]) }
+        for k: u64 in 1..ids.len() {
+            if ids[k-1] == ids[k] { continue }
+            if classify(ids[k-1],ids[k],nodes,edges,a.len(),op) is .Some(piece) {
+                if !links.contains(piece) { links.push(piece) }
+            }
+        }
+    }
+    if !representable(links,nodes) { return .None }
+    let .Some(rings) = cycles(links,nodes) else { return .None }
+    regroup(rings)
+}
+
+// A final float conversion can introduce a new touch, crossing or
+// overlap even if distinct exact nodes still have distinct coordinates.
+priv fn representable(links: [Link], nodes: [Node]) -> bool {
+    for i: u64 in 0..links.len() {
+        let a = links[i]
+        let s = incantation.geometry.Segment { a: nodes[a.a].p, b: nodes[a.b].p }
+        for j: u64 in 0..i {
+            let b = links[j]
+            let t = incantation.geometry.Segment { a: nodes[b.a].p, b: nodes[b.b].p }
+            let .Some(contact) = incantation.geometry.segment_intersection(s,t) else { return false }
+            if contact is .Disjoint { continue }
+            if contact is .Overlap(_) { return false }
+            if a.a != b.a && a.a != b.b && a.b != b.a && a.b != b.b { return false }
+        }
+    }
+    true
+}

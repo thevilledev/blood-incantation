@@ -1,0 +1,11 @@
+Package {
+    name: "incantation.overlay"
+    version: "0.2.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "rational", source: .Blood, caps: [] }
+        Dep { name: "incantation.geometry", caps: [] }
+        Dep { name: "incantation.rtree", caps: [] }
+    ]
+}

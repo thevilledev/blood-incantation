@@ -56,6 +56,13 @@ ring tests. The fill pass rechecks the count for every query to avoid staging
 a second copy of all matches. See the [exhaustive comparison](../pkg/spatial_join/join_tests.blood)
 for a working example.
 
-See the [polygon overlay plan](polygon-overlay.md) for the proposed
-segment splitting and ring reconstruction work behind union, intersection
-and difference.
+## Repeated joins
+
+Allocate boxes and links using `incantation.rtree.packed_size`. Call
+`incantation.spatial_join.packed_build` once with the same fanout.
+Keep the vertices, ring offsets, polygon offsets, boxes and links
+unchanged. Pass these five buffers and a fresh batch of points to
+`packed_query`. The result owns offsets, polygon IDs and labels. Only
+candidate rings are read during a query.
+
+For area operations see [polygon overlay](polygon-overlay.md).
