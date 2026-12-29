@@ -1,0 +1,34 @@
+# Bounded rays and moving meshes
+
+Build the hierarchy with `incantation.bvh.bvh_build`. Use the returned node
+count to trim `boxes` to six doubles per node and `links` to two unsigned
+32-bit integers per node. Retain the original faces and the `order` array.
+Call `bvh_valid` on a hierarchy read from storage before using it.
+
+## Occlusion
+
+`bvh_occluded(verts, faces, boxes, links, order, o, d, t_min, t_max, mut todo)`
+returns as soon as a triangle intersects the closed interval of the ray
+`o + t*d`. It uses the two-sided triangle test from `bvh_ray_cast`.
+Reuse a `Vec<u32>` as scratch across rays. A zero direction always misses.
+
+Use finite `t_min >= 0` and `t_max >= t_min`. Positive infinity is a valid
+upper bound. Invalid intervals miss. With `d = target - origin`, the interval
+from zero through one tests a whole segment. A positive lower bound skips
+the starting surface. For unit directions the bounds are ordinary distances.
+
+`bvh_occluded_batch` accepts flat origin and direction triples and one
+lower and upper bound per ray. It writes one byte per ray, 1 for a hit and
+0 for a miss.
+
+## Refit
+
+`bvh_refit(verts, faces, links, order, mut boxes)` recalculates bounds
+after vertex motion in linear time. Keep the vertex numbering, faces,
+links and order unchanged. The output may reuse the old box buffer or
+use a new one of the same length. Invalid topology, lengths or nonfinite
+coordinates return `false` before any writes.
+
+Recompute pseudonormals with `mesh_normals` before querying signed distances
+on the new mesh. If a large deformation makes the boxes overlap heavily,
+a new build can reduce traversal costs.

@@ -1,0 +1,86 @@
+namespace incantation.bvh
+
+priv fn blocked(m: TestMesh, o: Point3, d: Point3, lo: f64, hi: f64) -> bool {
+    let todo: Vec<u32> = []
+    bvh_occluded(m.verts, m.faces, m.boxes, m.links, m.order, o, d, lo, hi, mut todo)
+}
+
+test "occlusion includes both endpoints and can skip the near side" {
+    let m = cube()
+    let o = Point3 { x: 0.0, y: 0.0, z: 3.0 }
+    let d = Point3 { x: 0.0, y: 0.0, z: -2.0 }
+    assert !blocked(m, o, d, 0.0, 0.999)
+    assert blocked(m, o, d, 1.0, 1.0)
+    assert !blocked(m, o, d, 1.001, 1.999)
+    assert blocked(m, o, d, 1.001, 2.0)
+    assert !blocked(m, o, d, 2.001, std.f64.INFINITY)
+    assert !blocked(m, o, d, -1.0, 2.0)
+    assert !blocked(m, o, d, 2.0, 1.0)
+    assert !blocked(m, o, d, 0.0, std.f64.NAN)
+    let empty = with_bvh([], [])
+    assert !blocked(empty, o, d, 0.0, std.f64.INFINITY)
+    let origins: Vec<f64> = [0.0,0.0,3.0, 0.0,0.0,1.0, 0.0,0.0,1.0, 0.0,0.0,0.0]
+    let dirs: Vec<f64> = [0.0,0.0,-2.0, 0.0,0.0,1.0, 0.0,0.0,1.0, 0.0,0.0,0.0]
+    let out: Vec<u8> = Vec.filled(4, 99)
+    bvh_occluded_batch(m.verts, m.faces, m.boxes, m.links, m.order,
+        origins, dirs, [1.5, 0.0, 0.001, 0.0], [2.0, 0.0, 5.0, std.f64.INFINITY], mut out)
+    assert out == [1u8, 1u8, 0u8, 0u8]
+}
+
+test "occlusion agrees with bounded first hits on a random mesh" (seed: u64) {
+    let m = soup(seed + 500, 300, 0.3)
+    let r = std.rand.seeded(seed + 501)
+    for _ in 0..250 {
+        let o = random_point(mut r, 2.0)
+        let d = random_point(mut r, 1.0)
+        let hit = cast(m, o, d)
+        let limit = r.range_f64(0.0, 3.0)
+        assert blocked(m, o, d, 0.0, limit) == (hit.t <= limit)
+        if hit.face != NO_FACE { assert blocked(m, o, d, hit.t, hit.t) }
+    }
+}
+
+test "refitting moved triangles agrees with rebuilding the hierarchy" {
+    let m = soup(605, 500, 0.4)
+    let verts = m.verts.clone()
+    for i in 0..verts.len() / 3 {
+        verts[3 * i] = 1.2 * verts[3 * i] + verts[3 * i + 2]
+        verts[3 * i + 1] += 0.1 * (i % 7).to_f64()
+    }
+    let fresh = with_bvh(verts.clone(), m.faces.clone())
+    let boxes: Vec<f64> = Vec.filled(m.boxes.len(), std.f64.NAN)
+    assert bvh_refit(verts, m.faces, m.links, m.order, mut boxes)
+    assert bvh_valid(verts, m.faces, boxes, m.links, m.order)
+    for k in 0..6 { assert boxes[k] == fresh.boxes[k] }
+    let todo: Vec<u32> = []
+    let r = std.rand.seeded(606)
+    for _ in 0..500 {
+        let o = random_point(mut r, 2.0)
+        let d = random_point(mut r, 1.0)
+        let hit = bvh_ray_cast(verts, m.faces, boxes, m.links, m.order, o, d, mut todo)
+        let expected = cast(fresh, o, d)
+        assert hit.t == expected.t && hit.face == expected.face
+        let actual = bvh_closest(verts, m.faces, boxes, m.links, m.order, o, mut todo)
+        assert actual.dist2 == nearest(fresh, o).dist2
+    }
+}
+
+test "refit rejects malformed topology and nonfinite positions before writing" {
+    let m = cube()
+    let boxes: Vec<f64> = Vec.filled(m.boxes.len(), 99.0)
+    let verts = m.verts.clone()
+    verts[0] = std.f64.NAN
+    assert !bvh_refit(verts, m.faces, m.links, m.order, mut boxes)
+    let order = m.order.clone()
+    order[0] = order[1]
+    assert !bvh_refit(m.verts, m.faces, m.links, order, mut boxes)
+    let links = m.links.clone()
+    links[1] = 0
+    assert !bvh_refit(m.verts, m.faces, links, m.order, mut boxes)
+    let faces = m.faces.clone()
+    faces[0] = std.u32.MAX
+    assert !bvh_refit(m.verts, faces, m.links, m.order, mut boxes)
+    assert !bvh_refit(m.verts, m.faces, m.links, m.order, mut boxes[0..6])
+    for x in boxes { assert x == 99.0 }
+    assert bvh_refit([], [], [], [], mut boxes[0..0])
+}
