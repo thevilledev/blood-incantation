@@ -1,0 +1,65 @@
+/// Coverage in a cropped premultiplied surface, positioned in device pixels.
+namespace incantation.paint
+
+@derive(Copy, Eq)
+pub enum MaskMode { Alpha, Luminance, LinearLuminance }
+
+priv fn linear_channel(value: u8, alpha: u8) -> f64 {
+    let v = value.to_f64() / alpha.to_f64()
+    if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) }
+}
+
+priv fn coverage(src: [u8], i: u64, mode: MaskMode) -> u32 {
+    let a = src[i + 3]
+    if a == 0 || mode == .Alpha { return a.to_u32() }
+    // Premultiplication already includes the alpha factor in sRGB.
+    if mode == .Luminance {
+        return (2125 * src[i].to_u32() + 7154 * src[i + 1].to_u32() + 721 * src[i + 2].to_u32() + 5000) / 10000
+    }
+    let y = 0.2125 * linear_channel(src[i], a) + 0.7154 * linear_channel(src[i + 1], a) + 0.0721 * linear_channel(src[i + 2], a)
+    (y * a.to_f64() + 0.5).to_u32()
+}
+
+/// Multiply an isolated layer by a positioned mask. Pixels outside the mask are transparent.
+pub fn apply_mask(mut dst: Canvas, src: Canvas, x: u64, y: u64, mode: MaskMode) {
+    if dst.width == 0 || dst.height == 0 || dst.width > (dst.pixels.len() / 4) / dst.height { return }
+    if src.height > 0 && src.width > (src.pixels.len() / 4) / src.height { return }
+    for row in 0..dst.height {
+        let start = row * dst.width * 4
+        for col in 0..dst.width {
+            let at = start + col * 4
+            if dst.pixels[at + 3] == 0 { continue }
+            let cov: u32 = if col >= x && row >= y && col - x < src.width && row - y < src.height {
+                coverage(src.pixels, ((row - y) * src.width + col - x) * 4, mode)
+            } else { 0 }
+            if cov != 255 {
+                let px = std.bytes.load_u32_le(dst.pixels.view_of(), at)
+                put_px_buf(mut dst.pixels, at, scale_premul(px, cov))
+            }
+        }
+    }
+}
+
+/// Compute bounds in a different coordinate system, including transformed curve extrema.
+pub fn transformed_bbox(p: PathBuf, tf: Transform) -> BBox {
+    let path = path_buf_new(p.cmds.len())
+    for cmd in p.cmds {
+        match cmd {
+            .Move { x, y } => { let q = tf.apply(x, y); path.move_to(q.x, q.y) },
+            .Line { x, y } => { let q = tf.apply(x, y); path.line_to(q.x, q.y) },
+            .Quad { cx, cy, x, y } => {
+                let a = tf.apply(cx, cy)
+                let q = tf.apply(x, y)
+                path.quad_to(a.x, a.y, q.x, q.y)
+            },
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                let a = tf.apply(c1x, c1y)
+                let b = tf.apply(c2x, c2y)
+                let q = tf.apply(x, y)
+                path.cubic_to(a.x, a.y, b.x, b.y, q.x, q.y)
+            },
+            .Close => path.close(),
+        }
+    }
+    path_bbox(path)
+}

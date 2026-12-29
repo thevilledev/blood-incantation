@@ -21,6 +21,7 @@ pub enum Error {
     CanvasTooLarge { width: u64, height: u64 },
     InvalidDimension,
     LimitExceeded,
+    ReferenceCycle,
 }
 
 pub fn error_message(e: Error) -> str {
@@ -33,6 +34,7 @@ pub fn error_message(e: Error) -> str {
             }
         }
         .InvalidDimension => "invalid or non-finite canvas dimension"
+        .ReferenceCycle => "cyclic layer reference"
         .LimitExceeded => "work limit exceeded"
     }
 }

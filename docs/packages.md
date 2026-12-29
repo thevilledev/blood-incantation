@@ -13,8 +13,12 @@ All declare `caps: []` except `incantation.jpeg`, which declares `caps: [.Schedu
 
 The SVG reader accepts byte slices and does no I/O. It follows Blood 0.0.25's
 subset and skips unsupported elements. Callers requiring strict rejection
-must check for unsupported features first. Text, masks, clip paths, filters,
-patterns and radial gradients are outside this subset. Use
+must check for unsupported features first. Masks and clip paths support local URL references, user or object bounds,
+nested references, group isolation, alpha or luminance masks and per-shape
+clip rules. Mask surfaces are cropped to the transformed region. Missing
+references have no effect. Empty clips and masks are transparent. Cycles
+fail with `ReferenceCycle`. Text, filters, patterns, CSS basic-shape clips
+and radial gradients are outside this subset. Use
 `render_with` for caller limits on pixels, layers, visits and elapsed time.
 
 ## Search & indexing
