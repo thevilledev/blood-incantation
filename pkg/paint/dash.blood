@@ -1,0 +1,79 @@
+namespace incantation.paint
+
+/// Split the flattened stroke centreline, retaining the corner/curve
+/// distinction and restarting the phase at each Move. The initial visible
+/// fragment is deferred so closed seams can be joined before expansion.
+priv fn emit_stroke_runs(mut sc: StrokeScratch, closed: bool, st: StrokeStyle, tol: f64, eps: f64,
+    tf: Transform, mut emitted: u64, mut out: PathBuf, lengths: [f64], offset: f64) {
+    if lengths.len() == 0 || sc.pts.is_empty() {
+        emit_subpath_stroke(mut sc, closed, st, tol, eps, tf, mut emitted, mut out)
+        return
+    }
+    let period = 0.0
+    for v in lengths {
+        if v < 0.0 || !v.is_finite() { return }
+        period += v
+    }
+    if period == 0.0 {
+        emit_subpath_stroke(mut sc, closed, st, tol, eps, tf, mut emitted, mut out)
+        return
+    }
+    if lengths.len() % 2 == 1 { period *= 2.0 }
+    if !period.is_finite() || !offset.is_finite() { return }
+    let phase = offset - std.f64.floor(offset / period) * period
+    let index: u64 = 0
+    while phase > 0.0 && phase >= lengths[index % lengths.len()] && index < lengths.len() * 2 {
+        phase -= lengths[index % lengths.len()]
+        index += 1
+    }
+    let left = lengths[index % lengths.len()] - phase
+    let first = stroke_scratch_new()
+    let run = stroke_scratch_new()
+    let n = sc.pts.len()
+    let end = if closed { n + 1 } else { std.num.max(2u64, n) }
+    let at_start = closed && index % 2 == 0
+    for k in 1..end {
+        let a = sc.pts[k - 1]
+        let b = sc.pts[k % n]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let len = std.f64.sqrt(dx * dx + dy * dy)
+        if !len.is_finite() { emitted = MAX_STROKE_POINTS; return }
+        let done: f64 = 0.0
+        let p = a
+        loop {
+            emitted += 1
+            if emitted >= MAX_STROKE_POINTS { return }
+            let step = std.num.min(std.f64.max(0.0, left), len - done)
+            let next = done + step
+            let q = if next >= len { b } else { Pt { x: a.x + dx * (next / len), y: a.y + dy * (next / len) } }
+            if index % 2 == 0 {
+                if run.pts.is_empty() { push_unique_pt(mut run.pts, mut run.kinds, p.x, p.y, eps, .Corner) }
+                push_unique_pt(mut run.pts, mut run.kinds, q.x, q.y, eps, sc.kinds[k % n])
+            }
+            left -= step
+            if left <= 0.0 {
+                if index % 2 == 0 {
+                    if at_start {
+                        first = std.mem.replace(mut run, stroke_scratch_new())
+                        at_start = false
+                    } else {
+                        emit_subpath_stroke(mut run, false, st, tol, eps, tf, mut emitted, mut out)
+                        clear_stroke_pts(mut run)
+                    }
+                }
+                index += 1
+                left = lengths[index % lengths.len()]
+            }
+            if next >= len { break }
+            p = q
+            done = next
+        }
+    }
+    if !first.pts.is_empty() {
+        for j in 0..first.pts.len() {
+            push_unique_pt(mut run.pts, mut run.kinds, first.pts[j].x, first.pts[j].y, eps, first.kinds[j])
+        }
+    }
+    if !run.pts.is_empty() { emit_subpath_stroke(mut run, at_start, st, tol, eps, tf, mut emitted, mut out) }
+}

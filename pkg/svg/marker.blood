@@ -1,0 +1,122 @@
+namespace incantation.svg
+
+@derive(Copy)
+priv struct Vertex {
+    priv x: f64
+    priv y: f64
+    priv incoming: Option<f64> = .None
+    priv outgoing: Option<f64> = .None
+}
+
+priv fn bearing(x: f64, y: f64) -> Option<f64> {
+    if x == 0.0 && y == 0.0 { return .None }
+    .Some(std.f64.atan2(y, x) * 180.0 / std.f64.PI)
+}
+
+priv fn vertices(path: incantation.paint.PathBuf) -> Vec<Vertex> {
+    let v: Vec<Vertex> = []
+    let first: u64 = 0
+    for cmd in path.cmds {
+        if cmd is .Move { x, y } {
+            first = v.len()
+            v.push(Vertex { x, y })
+            continue
+        }
+        if v.is_empty() { continue }
+        let n = v.len() - 1
+        let a = v[n]
+        let (x, y, bx, by, cx, cy) = match cmd {
+            .Move { .. } => { continue },
+            .Line { x, y } => (x, y, x, y, a.x, a.y),
+            .Quad { cx, cy, x, y } => (x, y, cx, cy, cx, cy),
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => (x, y, c1x, c1y, c2x, c2y),
+            .Close => (v[first].x, v[first].y, v[first].x, v[first].y, a.x, a.y),
+        }
+        let start = bearing(bx - a.x, by - a.y)
+        if start.is_none() { start = bearing(cx - a.x, cy - a.y) }
+        let end = bearing(x - cx, y - cy)
+        if end.is_none() { end = bearing(x - bx, y - by) }
+        if start.is_none() { start = bearing(x - a.x, y - a.y) }
+        if end.is_none() { end = bearing(x - a.x, y - a.y) }
+        v[n].outgoing = start
+        v.push(Vertex { x, y, incoming: end })
+    }
+    v
+}
+
+priv fn marker_angle(data: [u8], attrs: [XmlAttr], v: Vertex, first: bool) -> f64 {
+    let .Some(s) = find_attr(data, attrs, "orient") else { return 0.0 }
+    let raw = trim_span(data, s)
+    let reverse = span_eq(data, raw, "auto-start-reverse")
+    if reverse || span_eq(data, raw, "auto") {
+        let a = v.incoming ?? (v.outgoing ?? 0.0)
+        let b = v.outgoing ?? a
+        let delta = b - a
+        if delta > 180.0 { delta -= 360.0 }
+        if delta < -180.0 { delta += 360.0 }
+        return a + delta * 0.5 + (if reverse && first { 180.0 } else { 0.0 })
+    }
+    let .Some(number) = parse_f64_at(data, raw.start, raw.end) else { return 0.0 }
+    let unit = Span { start: number.1, end: raw.end }
+    if span_eq(data, unit, "rad") { return number.0 * 180.0 / std.f64.PI }
+    if span_eq(data, unit, "grad") { return number.0 * 0.9 }
+    if span_eq(data, unit, "turn") { return number.0 * 360.0 }
+    number.0
+}
+
+priv fn draw_markers(data: [u8], events: [XmlEvent], attrs: [XmlAttr], st: RenderState, vp: Viewport,
+    frame: ViewportFrame, depth: u64, mut canvas: incantation.paint.Canvas, mut ctx: Context) {
+    if ctx.clipping || (st.start_marker.is_empty() && st.mid_marker.is_empty() && st.end_marker.is_empty()) { return }
+    if ctx.path.cmds.len() > 65536 || depth >= MAX_USE_DEPTH { ctx.exceeded = true; return }
+    let points = vertices(ctx.path)
+    let path = std.mem.replace(mut ctx.path, incantation.paint.path_buf_new(16))
+    let stroke = std.mem.replace(mut ctx.stroke_path, incantation.paint.path_buf_new(16))
+    for j in 0..points.len() {
+        let id = if j == 0 { st.start_marker } else if j + 1 == points.len() { st.end_marker } else { st.mid_marker }
+        let .Some(i) = resolve_effect(data, events, id, "marker", ctx) else { continue }
+        if ctx.active_refs.contains(i) { ctx.cycle = true; break }
+        if render_budget_spent(ctx) || ctx.exceeded || ctx.cycle { break }
+        let .Open { attr_start, attr_len: n, self_close, .. } = events[i] else { continue }
+        if self_close { continue }
+        let a = attrs[attr_start..attr_start + n]
+        let w = attr_len(data, a, "markerWidth", vp.ref_w, 3.0)
+        let h = attr_len(data, a, "markerHeight", vp.ref_h, 3.0)
+        let rx = attr_len(data, a, "refX", vp.ref_w, 0.0)
+        let ry = attr_len(data, a, "refY", vp.ref_h, 0.0)
+        let scale = if units_are(data, a, "markerUnits", "userSpaceOnUse") { 1.0 } else { st.stroke_width }
+        if !(scale > 0.0 && w > 0.0 && h > 0.0) { continue }
+        let point = points[j]
+        let angle = marker_angle(data, a, point, j == 0)
+        let tf = incantation.paint.tf_mul(st.transform, incantation.paint.tf_translate(point.x, point.y))
+        tf = incantation.paint.tf_mul(tf, incantation.paint.tf_rotate_deg(angle))
+        tf = incantation.paint.tf_mul(tf, incantation.paint.tf_scale(scale, scale))
+        let view = incantation.paint.tf_identity()
+        let rw = w
+        let rh = h
+        if find_attr(data, a, "viewBox") is .Some(raw) {
+            if parse_viewbox(data, raw) is .Some(b) {
+                rw = b.2
+                rh = b.3
+                view = compute_viewbox_tf(data, find_attr(data, a, "preserveAspectRatio"), b.0, b.1, rw, rh, w, h)
+            }
+        }
+        let ref = view.apply(rx, ry)
+        tf = incantation.paint.tf_mul(tf, incantation.paint.tf_translate(-ref.x, -ref.y))
+        if !tf.is_finite() { ctx.exceeded = true; break }
+        let clip = if units_are(data, a, "overflow", "visible") { frame.clip }
+            else { compute_nested_clip(tf, w, h, frame.clip, canvas.width, canvas.height) }
+        if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 { continue }
+        let base = ctx.definition_styles.get_cloned(i) ?? default_state()
+        base.transform = incantation.paint.tf_mul(tf, view)
+        base.display_none = false
+        ctx.active_refs.push(i)
+        ctx.vp_stack.push(ViewportFrame { depth: ctx.state_stack.len(), ref_w: rw, ref_h: rh, clip })
+        let meta = StateMeta { overflow: .Clip, stroke_width_pct: .None, pushed_layer: false }
+        let size = UseSize { width: .None, height: .None }
+        render_subtree(data, events, attrs, i, true, size, vp, base, meta, depth + 1, mut canvas, mut ctx)
+        ctx.vp_stack.truncate(ctx.vp_stack.len() - 1)
+        ctx.active_refs.truncate(ctx.active_refs.len() - 1)
+    }
+    ctx.path = path
+    ctx.stroke_path = stroke
+}

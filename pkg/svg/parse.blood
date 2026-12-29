@@ -596,3 +596,8 @@ priv fn parse_f64_span(data: [u8], raw: Span, fallback: f64) -> f64 {
     if pair.1 != s.end { return fallback }
     pair.0
 }
+
+priv fn parse_opacity(data: [u8], s: Span, fallback: f64) -> f64 {
+    if !s.is_empty() && data[s.end - 1] == '%' { return parse_length(data, s, 1.0, fallback) }
+    parse_f64_span(data, s, fallback)
+}

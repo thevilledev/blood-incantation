@@ -63,6 +63,9 @@ pub fn parse_color(data: [u8], raw: Span) -> Option<incantation.paint.Rgba8> {
     if slice[0] == '#' {
         return if color.parse_hex(slice) is .Some(bits) { .Some(rgba_from_u32(bits)) } else { .None }
     }
+    if span_starts_with_lower(data, s, "hsl(") || span_starts_with_lower(data, s, "hsla(") {
+        return parse_hsl(data, s)
+    }
     if span_starts_with_lower(data, s, "rgb(") || span_starts_with_lower(data, s, "rgba(") {
         return if color.parse_rgb(slice) is .Some(bits) { .Some(rgba_from_u32(bits)) } else { .None }
     }
@@ -76,4 +79,51 @@ pub fn parse_color(data: [u8], raw: Span) -> Option<incantation.paint.Rgba8> {
 pub fn lookup_named_color(data: [u8], s: Span) -> Option<incantation.paint.Rgba8> {
     if s.is_empty() { return .None }
     if color.lookup_named(data[s.start..s.end]) is .Some(bits) { .Some(rgba_from_u32(bits)) } else { .None }
+}
+
+priv fn hsl_channel(h: f64, chroma: f64, light: f64, phase: f64) -> u8 {
+    let v = h * 12.0 + phase
+    let k = v - 12.0 * std.f64.floor(v / 12.0)
+    let factor = std.f64.max(-1.0, std.f64.min(std.f64.min(k - 3.0, 9.0 - k), 1.0))
+    let c = light - chroma * factor
+    (incantation.paint.clamp_f64(c, 0.0, 1.0) * 255.0 + 0.5).to_u8()
+}
+
+priv fn parse_hsl(data: [u8], s: Span) -> Option<incantation.paint.Rgba8> {
+    if data[s.end - 1] != ')' || s.len() > 512 { return .None }
+    let from = std.bytes.find_byte(data, s.start, s.end, '(') + 1
+    if from >= s.end - 1 { return .None }
+    let args = std.text.ascii_lower_str(std.text.from_utf8_lossy(data[from..s.end - 1]))
+    let values: Vec<f64> = []
+    for arg in args.replace(",", " ").replace("/", " ").replace("\t", " ").replace("\n", " ").split(" ") {
+        if arg.is_empty() { continue }
+        let .Some(n) = parse_f64_at(arg, 0, arg.len()) else { return .None }
+        let unit = arg[n.1..arg.len()]
+        let v = if values.is_empty() {
+            match unit {
+                "" | "deg" => n.0 / 360.0, "rad" => n.0 / (2.0 * std.f64.PI),
+                "grad" => n.0 / 400.0, "turn" => n.0, _ => { return .None },
+            }
+        } else if unit == "%" { n.0 * 0.01 }
+        else if values.len() == 3 && unit.is_empty() { n.0 }
+        else { return .None }
+        if !v.is_finite() || v.abs() > 1e12 { return .None }
+        values.push(v)
+    }
+    if values.len() < 3 || values.len() > 4 { return .None }
+    let h = values[0] - std.f64.floor(values[0])
+    let l = incantation.paint.clamp_f64(values[2], 0.0, 1.0)
+    let c = incantation.paint.clamp_f64(values[1], 0.0, 1.0) * std.f64.min(l, 1.0 - l)
+    let alpha = if values.len() == 4 { incantation.paint.clamp_f64(values[3], 0.0, 1.0) } else { 1.0 }
+    .Some(incantation.paint.Rgba8 { r: hsl_channel(h, c, l, 0.0), g: hsl_channel(h, c, l, 8.0),
+        b: hsl_channel(h, c, l, 4.0), a: (alpha * 255.0 + 0.5).to_u8() })
+}
+
+priv fn paint_fallback(data: [u8], s: Span) -> PaintRef {
+    let close = std.bytes.find_byte(data, s.start, s.end, ')')
+    if close >= s.end { return .None }
+    let tail = trim_span(data, Span { start: close + 1, end: s.end })
+    if span_eq_ascii_lower(data, tail, "currentcolor") { return .CurrentColor }
+    if parse_color(data, tail) is .Some(c) { return .Color(c) }
+    .None
 }

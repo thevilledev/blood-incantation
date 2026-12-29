@@ -1,0 +1,66 @@
+namespace incantation.paint
+
+priv struct Radial {
+    priv inverse: Transform
+    priv fx: f64
+    priv fy: f64
+    priv fr: f64
+    priv dx: f64
+    priv dy: f64
+    priv dr: f64
+    priv quadratic: f64
+}
+
+pub fn prepare_radial(units: GradUnits, spread: SpreadMethod, transform: Transform, ctm: Transform,
+    bbox: BBox, cx: f64, cy: f64, r: f64, fx: f64, fy: f64, fr: f64,
+    last: u32, mut shader: GradShader) -> bool {
+    shader.valid = false
+    shader.degenerate_color = last
+    shader.radial = .None
+    if r < 0.0 || fr < 0.0 { return false }
+    if r == 0.0 { return true }
+    let base = ctm
+    if units is .ObjectBoundingBox {
+        let w = bbox.max_x - bbox.min_x
+        let h = bbox.max_y - bbox.min_y
+        if !bbox.valid || w <= 0.0 || h <= 0.0 { return false }
+        base = tf_mul(ctm, Transform { a: w, b: 0.0, c: 0.0, d: h, e: bbox.min_x, f: bbox.min_y })
+    }
+    let .Some(inverse) = tf_mul(base, transform).invert() else { return true }
+    let dx = cx - fx
+    let dy = cy - fy
+    let dr = r - fr
+    let quadratic = dx * dx + dy * dy - dr * dr
+    if !quadratic.is_finite() || (dx == 0.0 && dy == 0.0 && dr == 0.0) { return true }
+    shader.radial = .Some(Radial { inverse, fx, fy, fr, dx, dy, dr, quadratic })
+    shader.spread = spread
+    shader.gx = 0.0
+    shader.gy = 0.0
+    shader.g0 = 0.0
+    shader.valid = true
+    true
+}
+
+/// Solve |P - F - t(C-F)|² = (fr + t(r-fr))² in gradient coordinates.
+/// The last circle reaching the point wins. Negative radii are excluded.
+priv fn radial_position(r: Radial, x: f64, y: f64) -> f64 {
+    let p = r.inverse.apply(x, y)
+    let u = p.x - r.fx
+    let v = p.y - r.fy
+    let a = r.quadratic
+    let b = u * r.dx + v * r.dy + r.fr * r.dr
+    let c = u * u + v * v - r.fr * r.fr
+    if a == 0.0 {
+        if b == 0.0 { return std.f64.NAN }
+        let t = c / (2.0 * b)
+        return if r.fr + t * r.dr >= 0.0 { t } else { std.f64.NAN }
+    }
+    let disc = b * b - a * c
+    if disc < 0.0 { return std.f64.NAN }
+    let root = std.f64.sqrt(disc)
+    let t = b / a
+    let dt = root / a.abs()
+    if r.fr + (t + dt) * r.dr >= 0.0 { return t + dt }
+    if r.fr + (t - dt) * r.dr >= 0.0 { return t - dt }
+    std.f64.NAN
+}

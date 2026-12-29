@@ -263,3 +263,24 @@ pub fn build_ellipse_path(mut out: PathBuf, cx: f64, cy: f64, rx: f64, ry: f64) 
     out.cubic_to(cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy)
     out.close()
 }
+
+pub fn map_path(mut path: PathBuf, tf: Transform) {
+    for i in 0..path.cmds.len() {
+        path.cmds[i] = match path.cmds[i] {
+            .Move { x, y } => { let p = tf.apply(x, y); .Move { x: p.x, y: p.y } },
+            .Line { x, y } => { let p = tf.apply(x, y); .Line { x: p.x, y: p.y } },
+            .Quad { cx, cy, x, y } => {
+                let p = tf.apply(x, y)
+                let c = tf.apply(cx, cy)
+                .Quad { cx: c.x, cy: c.y, x: p.x, y: p.y }
+            },
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                let p = tf.apply(x, y)
+                let a = tf.apply(c1x, c1y)
+                let b = tf.apply(c2x, c2y)
+                .Cubic { c1x: a.x, c1y: a.y, c2x: b.x, c2y: b.y, x: p.x, y: p.y }
+            },
+            .Close => .Close,
+        }
+    }
+}

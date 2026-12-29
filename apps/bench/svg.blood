@@ -11,6 +11,15 @@ priv fn run_svg() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let elapsed = std.perf.now_ns() - start
     assert sum == 25500
     report("svg size=512x512 count=100 render_ns=$elapsed")?
+    let radial = b"<svg width='128' height='128'><radialGradient id='g'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient><rect width='128' height='128' fill='url(#g)' stroke='green' stroke-dasharray='3 4'/></svg>"
+    let t = std.perf.now_ns()
+    let alpha: u64 = 0
+    for _ in 0..100 {
+        let surface = incantation.svg.render(radial, 128, 128) catch { _ => { assert false; return } }
+        alpha += surface.pixels[(64 * 128 + 64) * 4 + 3].to_u64()
+    }
+    assert alpha == 25500
+    report("svg size=128x128 count=100 radial_and_dashes_ns=${std.perf.now_ns() - t}")?
     let text = b"<svg><text font-size='10' x='0 12 23' y='16'>ABC<tspan dy='3'>def</tspan></text></svg>"
     let begin = std.perf.now_ns()
     let count: u64 = 0

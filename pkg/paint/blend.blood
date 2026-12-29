@@ -1,0 +1,74 @@
+/// Compositing and Blending Level 1, sections 9 and 10.
+namespace incantation.paint
+
+@derive(Copy, Eq)
+pub enum Blend {
+    Normal, Multiply, Screen, Overlay, Darken, Lighten, Dodge, Burn, Hard, Soft,
+    Difference, Exclusion, Hue, Saturation, Color, Luminosity,
+}
+
+priv fn separable(mode: Blend, b: f64, s: f64) -> f64 {
+    match mode {
+        .Multiply => b * s,
+        .Screen => b + s - b * s,
+        .Overlay => if b <= 0.5 { 2.0 * b * s } else { 1.0 - 2.0 * (1.0 - b) * (1.0 - s) },
+        .Hard => if s <= 0.5 { 2.0 * b * s } else { 1.0 - 2.0 * (1.0 - b) * (1.0 - s) },
+        .Darken => std.f64.min(b, s),
+        .Lighten => std.f64.max(b, s),
+        .Dodge => if b <= 0.0 { 0.0 } else if s >= 1.0 { 1.0 } else { std.f64.min(1.0, b / (1.0 - s)) },
+        .Burn => if b >= 1.0 { 1.0 } else if s <= 0.0 { 0.0 } else { 1.0 - std.f64.min(1.0, (1.0 - b) / s) },
+        .Soft => {
+            let d = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { std.f64.sqrt(b) }
+            if s <= 0.5 { b - (1.0 - 2.0 * s) * b * (1.0 - b) } else { b + (2.0 * s - 1.0) * (d - b) }
+        },
+        .Difference => (b - s).abs(),
+        .Exclusion => b + s - 2.0 * b * s,
+        _ => s,
+    }
+}
+
+priv fn lum(c: [f64; 3]) -> f64 { 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2] }
+priv fn low_channel(c: [f64; 3]) -> f64 { std.f64.min(c[0], std.f64.min(c[1], c[2])) }
+priv fn high_channel(c: [f64; 3]) -> f64 { std.f64.max(c[0], std.f64.max(c[1], c[2])) }
+priv fn saturation(c: [f64; 3]) -> f64 { high_channel(c) - low_channel(c) }
+
+priv fn set_saturation(c: [f64; 3], value: f64) -> [f64; 3] {
+    let base = low_channel(c)
+    let diff = high_channel(c) - base
+    if diff <= 0.0 { return [0.0, 0.0, 0.0] }
+    let factor = value / diff
+    [(c[0] - base) * factor, (c[1] - base) * factor, (c[2] - base) * factor]
+}
+
+priv fn set_lum(c: [f64; 3], value: f64) -> [f64; 3] {
+    let d = value - lum(c)
+    let lo = low_channel(c) + d
+    let hi = high_channel(c) + d
+    let f = if lo < 0.0 { value / (value - lo) } else if hi > 1.0 { (1.0 - value) / (hi - value) } else { 1.0 }
+    [value + (c[0] + d - value) * f, value + (c[1] + d - value) * f, value + (c[2] + d - value) * f]
+}
+
+/// Replace the premultiplied source with its blended colour, leaving
+/// source-over compositing and group opacity to the ordinary layer pass.
+pub fn blend_source(mut source: Canvas, backdrop: Canvas, mode: Blend, y0: u64, y1: u64) {
+    if mode is .Normal || source.width != backdrop.width || source.height != backdrop.height { return }
+    for i in y0 * source.width..std.num.min(y1, source.height) * source.width {
+        let p = i * 4
+        let sa = source.pixels[p + 3].to_f64()
+        let ba = backdrop.pixels[p + 3].to_f64()
+        if sa == 0.0 || ba == 0.0 { continue }
+        let s: [f64; 3] = [source.pixels[p].to_f64() / sa, source.pixels[p + 1].to_f64() / sa, source.pixels[p + 2].to_f64() / sa]
+        let b: [f64; 3] = [backdrop.pixels[p].to_f64() / ba, backdrop.pixels[p + 1].to_f64() / ba, backdrop.pixels[p + 2].to_f64() / ba]
+        let c = match mode {
+            .Hue => set_lum(set_saturation(s, saturation(b)), lum(b)),
+            .Saturation => set_lum(set_saturation(b, saturation(s)), lum(b)),
+            .Color => set_lum(s, lum(b)),
+            .Luminosity => set_lum(b, lum(s)),
+            _ => [separable(mode, b[0], s[0]), separable(mode, b[1], s[1]), separable(mode, b[2], s[2])],
+        }
+        for k in 0..3 {
+            let mixed = s[k] + (c[k] - s[k]) * (ba / 255.0)
+            source.pixels[p + k] = (clamp_f64(mixed, 0.0, 1.0) * sa + 0.5).to_u8()
+        }
+    }
+}

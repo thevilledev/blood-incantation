@@ -1,0 +1,278 @@
+/// Cascade a bounded subset of author styles before resource scanning and
+/// layout so all three passes see the same inline declarations.
+namespace incantation.svg
+
+pub enum StyleError { Unsupported(str), Invalid, Limit }
+
+priv struct CssNode {
+    priv selected: bool = false
+    priv name: str
+    priv id: str = ""
+    priv classes: Map<str, bool> = Map.new()
+}
+
+priv struct Selector {
+    priv name: str = ""
+    priv id: str = ""
+    priv classes: Vec<str> = []
+    priv child: bool = false
+}
+
+priv struct CssRule {
+    priv parts: Vec<Selector> = []
+    priv specificity: u64 = 0
+    priv declarations: str
+}
+
+priv fn selector_part(token: str, child: bool, mut score: u64) -> Selector fails { StyleError } {
+    let part = Selector { child }
+    let i: u64 = 0
+    while i < token.len() {
+        let c = token.byte(i)
+        if c == '.' || c == '#' { i += 1 }
+        else if c == '*' && i == 0 { i += 1; continue }
+        else if i > 0 { fail .Unsupported("CSS selector") }
+        let start = i
+        while i < token.len() {
+            let b = token.byte(i)
+            if b == '.' || b == '#' { break }
+            if !(b == '-' || b == '_' || (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') ||
+                 (b >= 'a' && b <= 'z') || b >= 128) { fail .Unsupported("CSS selector") }
+            i += 1
+        }
+        if i == start { fail .Invalid }
+        let text = token[start..i].clone()
+        if c == '.' { part.classes.push(text); score += 65536 }
+        else if c == '#' {
+            if !part.id.is_empty() { fail .Unsupported("multiple id selectors") }
+            part.id = text
+            score += 4294967296
+        } else { part.name = text; score += 1 }
+    }
+    part
+}
+
+priv fn split_rules(sheet: str, mut rules: Vec<CssRule>, mut budget: u64) fails { StyleError } {
+    let stripped = std.bytes.Bytes.new()
+    let css = if strip_css_comments_into(sheet, Span { start: 0, end: sheet.len() }, mut stripped) {
+        std.text.from_utf8_lossy(stripped.view_of())
+    } else { sheet.clone() }
+    if css.contains("@") || css.contains("\\") { fail .Unsupported("CSS at-rule or escape") }
+    for block in css.split("}") {
+        if block.trim().is_empty() { continue }
+        let open = block.find("{") catch { NotFound => { fail .Invalid } }
+        let declarations = block[open + 1..block.len()].trim()
+        if declarations.contains("{") { fail .Unsupported("nested CSS rules") }
+        if declarations.is_empty() { continue }
+        let escaped = declarations.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;").replace("'", "&apos;")
+        for raw in block[0..open].clone().split(",") {
+            if rules.len() >= 4096 || raw.len() > 4096 || escaped.len() > budget { fail .Limit }
+            budget -= escaped.len()
+            let rule = CssRule { declarations: escaped.clone() }
+            let child = false
+            for part in raw.replace(">", " > ").replace("\n", " ").replace("\r", " ").replace("\t", " ").split(" ") {
+                if part.is_empty() { continue }
+                if part == ">" { child = true; continue }
+                if rule.parts.len() >= 64 { fail .Limit }
+                let s = selector_part(part, child, mut rule.specificity)?
+                rule.parts.push(move s)
+                child = false
+            }
+            if child || rule.parts.is_empty() { fail .Invalid }
+            rules.push(move rule)
+        }
+    }
+}
+
+priv fn css_matches(part: Selector, node: CssNode) -> bool {
+    if !part.name.is_empty() && part.name != node.name { return false }
+    if !part.id.is_empty() && part.id != node.id { return false }
+    for c in part.classes { if !node.classes.contains(c) { return false } }
+    true
+}
+
+priv fn rule_matches(rule: CssRule, stack: [CssNode], mut work: u64) -> bool fails { StyleError } {
+    let i = rule.parts.len()
+    let depth = stack.len
+    let direct = true
+    while i > 0 {
+        if depth == 0 { return false }
+        depth -= 1
+        let part = rule.parts[i - 1]
+        work += 1 + part.classes.len()
+        if work > 4000000 { fail .Limit }
+        if css_matches(part, stack[depth]) {
+            direct = part.child
+            i -= 1
+        } else if direct { return false }
+    }
+    true
+}
+
+priv fn css_rules(data: [u8]) -> Vec<CssRule> fails { StyleError } {
+    let scanner = xml.Scanner.with_options(xml_scanner_options())
+    scanner.push(data)
+    scanner.finish()
+    let rules: Vec<CssRule> = []
+    let active = false
+    let sheet = ""
+    let budget: u64 = 4194304
+    loop {
+        let step = scanner.next() catch { _ => { fail .Invalid } }
+        let .Token { token } = step else { break }
+        let buf = scanner.buffer()
+        match token.kind {
+            .StartTag => {
+                if active { fail .Invalid }
+                if span_eq(buf, Span { start: token.local_start, end: token.name_end }, "style") {
+                    active = true
+                    if token.attr_qualified(buf, "type") is .Some(a) && a.value(buf).trim() != "text/css" { active = false }
+                    if token.attr_qualified(buf, "media").is_some() { fail .Unsupported("CSS media queries") }
+                }
+            },
+            .Text | .Cdata => {
+                if active {
+                    let bytes = buf[token.body_start..token.body_end]
+                    if sheet.len() + bytes.len > 1048576 { fail .Limit }
+                    sheet.push(if token.kind is .Text { xml.decode(bytes) } else { std.text.from_utf8_lossy(bytes) })
+                }
+            },
+            .EndTag => {
+                if active {
+                    split_rules(sheet, mut rules, mut budget)?
+                    sheet = ""
+                    active = false
+                }
+            },
+            _ => {},
+        }
+    }
+    rules
+}
+
+/// Produce a new in-memory document with the cascade inserted at the
+/// beginning of each matching style attribute. Inline declarations retain
+/// higher specificity, and the declaration parser resolves !important.
+pub fn apply_styles(data: [u8], options: Options) -> Vec<u8> fails { StyleError } {
+    let start = if options.time_ns == std.u64.MAX { 0 } else { std.perf.now_ns() }
+    let rules = css_rules(data)?
+    let order: Vec<u64> = []
+    for i in 0..rules.len() { order.push(i) }
+    order.sort_by { a, b =>
+        if rules[a].specificity == rules[b].specificity { a.cmp(b) }
+        else { rules[a].specificity.cmp(rules[b].specificity) }
+    }
+    let scanner = xml.Scanner.with_options(xml_scanner_options())
+    scanner.push(data)
+    scanner.finish()
+    let stack: Vec<CssNode> = []
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    let work: u64 = 0
+    let count: u64 = 0
+    let limit = std.num.min(options.max_layer_bytes, 67108864)
+    if data.len > limit { fail .Limit }
+    let budget = limit - data.len
+    loop {
+        let step = scanner.next() catch { _ => { fail .Invalid } }
+        let .Token { token } = step else { break }
+        count += 1
+        if count > options.max_visits || stack.len() > 256 { fail .Limit }
+        if options.time_ns != std.u64.MAX && std.perf.now_ns() - start >= options.time_ns { fail .Limit }
+        let buf = scanner.buffer()
+        match token.kind {
+            .StartTag | .EmptyTag => {
+                let name = std.text.from_utf8_lossy(buf[token.local_start..token.name_end])
+                let hide = !conditional_match(token, buf)
+                if !stack.is_empty() && stack[stack.len() - 1].name == "switch" {
+                    let parent = stack.len() - 1
+                    if stack[parent].selected || !graphical_child(name) { hide = true }
+                    if !hide { stack[parent].selected = true }
+                }
+                let node = CssNode { name }
+                if token.attr_qualified(buf, "id") is .Some(a) { node.id = a.value(buf) }
+                if token.attr_qualified(buf, "class") is .Some(a) {
+                    for c in a.value(buf).replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ") {
+                        if !c.is_empty() { node.classes.insert(c.clone(), true) }
+                    }
+                }
+                stack.push(move node)
+                let inline = token.attr_qualified(buf, "style")
+                let pos = token.name_end
+                if inline is .Some(a) { pos = a.value_start }
+                let wrote = false
+                for i in order {
+                    if rule_matches(rules[i], stack.view_of(), mut work)? {
+                        let needed = rules[i].declarations.len() + 11
+                        if needed > budget { fail .Limit }
+                        budget -= needed
+                        if !wrote {
+                            out.push_bytes(data[at..pos])
+                            at = pos
+                            if inline.is_none() { out.push_str(" style=\"") }
+                        }
+                        out.push_str(rules[i].declarations)
+                        out.push_byte(';')
+                        wrote = true
+                    }
+                }
+                if hide {
+                    if budget < 36 { fail .Limit }
+                    budget -= 36
+                    if !wrote {
+                        out.push_bytes(data[at..pos])
+                        at = pos
+                        if inline.is_none() { out.push_str(" style=\"") }
+                    }
+                    out.push_str("display:none!important;")
+                    wrote = true
+                }
+                if wrote && inline.is_none() { out.push_byte('"') }
+                if token.kind is .EmptyTag { let _ = stack.pop() catch { _ => { fail .Invalid } } }
+            },
+            .EndTag => { let _ = stack.pop() catch { _ => { fail .Invalid } } },
+            .Text | .Cdata => {
+                if !stack.is_empty() && stack[stack.len() - 1].name == "style" {
+                    out.push_bytes(data[at..token.body_start])
+                    at = token.body_end
+                }
+            },
+            _ => {},
+        }
+    }
+    out.push_bytes(data[at..data.len])
+    out.into_vec()
+}
+
+priv fn graphical_child(name: str) -> bool {
+    match name {
+        "g" | "svg" | "switch" | "a" | "text" | "image" | "use" | "foreignObject" |
+        "rect" | "circle" | "ellipse" | "line" | "polygon" | "polyline" | "path" => true,
+        _ => false,
+    }
+}
+
+/// Standalone documents use the default English language preference.
+priv fn conditional_match(token: xml.Token, buf: [u8]) -> bool {
+    if token.attr_qualified(buf, "requiredExtensions").is_some() { return false }
+    if token.attr_qualified(buf, "requiredFeatures") is .Some(a) {
+        for feature in a.value(buf).split(" ") {
+            if feature.is_empty() { continue }
+            match feature {
+                "http://www.w3.org/TR/SVG11/feature#Structure" |
+                "http://www.w3.org/TR/SVG11/feature#Shape" |
+                "http://www.w3.org/TR/SVG11/feature#BasicStructure" |
+                "http://www.w3.org/TR/SVG11/feature#Gradient" => {},
+                _ => { return false },
+            }
+        }
+    }
+    if token.attr_qualified(buf, "systemLanguage") is .Some(a) {
+        for lang in a.value(buf).split(",") {
+            let code = std.text.ascii_lower_str(lang.trim())
+            if code == "en" || code.starts_with("en-") { return true }
+        }
+        return false
+    }
+    true
+}
