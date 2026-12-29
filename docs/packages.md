@@ -108,3 +108,5 @@ from a spatial index to `Sample.consider`.
 [Sample trajectories and find encounters](tracks.md)
 
 [Two-body orbits and frames](orbits.md)
+
+[Visibility and sensor coverage](visibility.md)

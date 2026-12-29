@@ -1,0 +1,10 @@
+Package {
+    name: "incantation.visibility"
+    version: "0.2.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "incantation.geometry3d", caps: [] }
+        Dep { name: "incantation.geodesy", caps: [] }
+    ]
+}

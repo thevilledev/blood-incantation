@@ -1,0 +1,97 @@
+/// Body-fixed, centred, axis-aligned triaxial ellipsoid.
+namespace incantation.visibility
+
+priv fn valid(p: incantation.geometry3d.V) -> bool {
+    p.x.is_finite() && p.y.is_finite() && p.z.is_finite()
+}
+
+priv fn unit_body(p: incantation.geometry3d.V, axes: incantation.geometry3d.V) -> incantation.geometry3d.V {
+    incantation.geometry3d.V { x: p.x/axes.x, y: p.y/axes.y, z: p.z/axes.z }
+}
+
+priv fn body(axes: incantation.geometry3d.V) -> bool {
+    valid(axes) && axes.x > 0.0 && axes.y > 0.0 && axes.z > 0.0
+}
+
+/// A segment tangent to the body is visible. Allow roundoff at surface stations.
+pub fn visible(a: incantation.geometry3d.V, b: incantation.geometry3d.V,
+        axes: incantation.geometry3d.V) -> Option<bool> {
+    if !body(axes) || !valid(a) || !valid(b) { return .None }
+    let p = unit_body(a,axes)
+    let q = unit_body(b,axes)
+    if !valid(p) || !valid(q) { return .None }
+    let near = incantation.geometry3d.closest_segment(p.sub(p),p,q)
+    .Some(near.norm() >= 1.0-2e-15)
+}
+
+/// Azimuth clockwise from north, elevation above the local horizon (both
+/// degrees), and slant range. Azimuth at zenith or nadir is defined as zero.
+pub fn look(frame: incantation.geodesy.Frame, target: incantation.geodesy.XYZ) -> Option<(f64,f64,f64)> {
+    let .Some(v) = frame.to_enu(target) else { return .None }
+    let h = v.x.hypot(v.y)
+    let r = h.hypot(v.z)
+    if r == 0.0 || !r.is_finite() { return .None }
+    let az = if h < r*1e-14 { 0.0 } else { (v.x.atan2(v.y)*57.29577951308232).rem_euclid(360.0) }
+    .Some((az,v.z.atan2(h)*57.29577951308232,r))
+}
+
+pub fn intercept(o: incantation.geometry3d.V, d: incantation.geometry3d.V,
+        axes: incantation.geometry3d.V) -> Option<incantation.geometry3d.V> {
+    let .Some((a,b)) = incantation.geometry3d.ellipsoid(o,d,o.sub(o),axes) else { return .None }
+    if b < 0.0 { return .None }
+    .Some(o.add(d.scale(if a >= 0.0 { a } else { b })))
+}
+
+/// Sample the visible boundary of a circular cone at one clock angle.
+/// A missing edge ray is advanced from the centre to the limb in its
+/// meridian. The centre must intersect and the observer must be exterior.
+pub fn boundary(o: incantation.geometry3d.V, axis: incantation.geometry3d.V,
+        axes: incantation.geometry3d.V, half: f64, clock: f64) -> Option<incantation.geometry3d.V> {
+    if !body(axes) || !valid(o) || !valid(axis) || !clock.is_finite() ||
+        !(half >= 0.0 && half < 1.5707963267948966) || axis.norm() == 0.0 ||
+        unit_body(o,axes).norm() <= 1.0 { return .None }
+    let d = axis.scale(1.0/axis.norm())
+    let .Some(last) = intercept(o,d,axes) else { return .None }
+    let reference = if d.z.abs() < 0.9 { incantation.geometry3d.V { x: 0.0,y: 0.0,z: 1.0 } }
+        else { incantation.geometry3d.V { x: 1.0,y: 0.0,z: 0.0 } }
+    let u = d.cross(reference)
+    let east = u.scale(1.0/u.norm())
+    let edge = east.scale(clock.cos()).add(d.cross(east).scale(clock.sin()))
+    let lo = 0.0
+    let hi = half
+    let angle = half
+    for i: u64 in 0..53 {
+        let ray = d.scale(angle.cos()).add(edge.scale(angle.sin()))
+        if intercept(o,ray,axes) is .Some(p) {
+            if i == 0 { return .Some(p) }
+            last = p
+            lo = angle
+        } else { hi = angle }
+        angle = 0.5*(lo+hi)
+    }
+    .Some(last)
+}
+
+/// Closed intervals at or above a threshold, interpolating sampled values
+/// linearly. A singleton contact produces equal start and end times.
+pub fn windows(times: [f64], values: [f64], threshold: f64) -> Option<Vec<f64>> {
+    if times.len() != values.len() || !threshold.is_finite() { return .None }
+    let out: Vec<f64> = []
+    let active = false
+    for i: u64 in 0..times.len() {
+        let v = values[i]
+        if !v.is_finite() || !times[i].is_finite() || (i > 0 && times[i] <= times[i-1]) { return .None }
+        if (v >= threshold) != active {
+            let time = times[i]
+            if i != 0 {
+                let fraction = (threshold-values[i-1])/(v-values[i-1])
+                time = (1.0-fraction)*times[i-1]+fraction*times[i]
+                if !time.is_finite() { return .None }
+            }
+            out.push(time)
+            active = !active
+        }
+    }
+    if active { out.push(times[times.len()-1]) }
+    .Some(move out)
+}
