@@ -56,9 +56,14 @@ work on sparse grids. Always check the return value of `try_dense`.
 If it returns false, discard the output and use smaller blocks or
 `plan.at`. Use `at` directly for reproducibility across sample groupings.
 
-Each block solves its middle sample independently and evaluates a
-seventh-degree Taylor polynomial within 1/128 of the initial dynamical
-time. The kernel checks all offsets and solves the farthest offset
+Use `plan.dense_prefix(times, mut out)` to shrink a rejected block.
+It returns the number of accepted rows. On zero, solve up to 32 rows
+with `at` before retrying on the remaining times.
+
+Each block solves its middle sample independently. For offsets within
+1/128 of the initial dynamical time, the Taylor polynomial has degree
+seven. For wider blocks up to 0.08 dynamical times it has degree 15.
+The kernel checks all offsets and solves the farthest offset
 independently. A component discrepancy there above 5 × 10⁻¹⁴ times the
 initial radius or characteristic speed triggers a retry. This check is
 a guard at one sample. Errors at every row are tested separately against

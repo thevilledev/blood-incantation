@@ -643,3 +643,67 @@ test "paired box entries match scalar clipping for all octants and closed interv
         }
     }
 }
+
+test "deferred nodes spill and pop in order on a deep imported tree" {
+    // All boxes intersect at the same distance. The left spine misses
+    // and the first two hits tie in the spilled suffix of the stack.
+    let verts: Vec<f64> = [0.0,0.0,0.0, 1.0,0.0,0.0, 0.0,1.0,0.0, 1.0,1.0,0.0]
+    let faces: Vec<u32> = Vec.new()
+    let order: Vec<u32> = Vec.new()
+    let boxes: Vec<f64> = Vec.new()
+    let links: Vec<u32> = Vec.new()
+    for i: u64 in 0..81 {
+        for x in [0.0f64,0.0,0.0,1.0,1.0,0.0] { boxes.push(x) }
+        if i == 0 || (i%2 == 1 && i < 79) {
+            links.push(0)
+            links.push(if i == 0 { 1 } else { (i+2).to_u32() })
+        } else {
+            links.push(1)
+            links.push(order.len().to_u32())
+            order.push(order.len().to_u32())
+            faces.push(if i == 78 || i == 76 { 0 } else { 3 })
+            faces.push(1)
+            faces.push(2)
+        }
+    }
+    assert bvh_valid(verts,faces,boxes,links,order)
+    let o = Point3 { x: 0.25, y: 0.25, z: 1.0 }
+    let d = Point3 { x: 0.0, y: -0.0, z: -1.0 }
+    let todo: Vec<u32> = Vec.new()
+    assert bvh_occluded(verts,faces,boxes,links,order,o,d,1.0,1.0,mut todo)
+    let hit = bvh_ray_cast(verts,faces,boxes,links,order,o,d,mut todo)
+    assert hit.face == 38 && hit.t == 1.0
+    assert hit.w1 == 0.25 && hit.w2 == 0.25
+    assert todo.len() == 0
+}
+
+test "spatial scheduling is a stable permutation including exceptional directions" {
+    let n: u64 = 8192
+    let boxes: Vec<f64> = Vec.filled(6*4096,0.0)
+    boxes[3] = 2.0
+    let origins: Vec<f64> = Vec.filled(3*n,0.0)
+    let dirs: Vec<f64> = Vec.filled(3*n,0.0)
+    for i in 0..n {
+        origins[3*i] = if i%2 == 0 { 2.0 } else { 0.0 }
+        dirs[3*i+2] = 1.0
+    }
+    assert ray_schedule(boxes,origins[0..3],dirs).len() == 0
+    assert ray_schedule(boxes,origins,dirs[0..3]).len() == 0
+    let order = ray_schedule(boxes,origins,dirs)
+    assert order.len() == n
+    for i in 0..n/2 {
+        assert order[i] == (2*i+1).to_u32()
+        assert order[n/2+i] == (2*i).to_u32()
+    }
+    dirs[2] = 0.0
+    dirs[5] = 1e300
+    dirs[8] = 1e-300
+    let perm = ray_schedule(boxes,origins,dirs)
+    let seen: Vec<u8> = Vec.filled(n,0)
+    assert perm.len() == n
+    for i in 0..n {
+        let j = perm[i].to_u64()
+        assert seen[j] == 0
+        seen[j] = 1
+    }
+}

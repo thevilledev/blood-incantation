@@ -5,6 +5,15 @@ count to trim `boxes` to six doubles per node and `links` to two unsigned
 32-bit integers per node. Retain the original faces and the `order` array.
 Call `bvh_valid` on a hierarchy read from storage before using it.
 
+## First hits
+
+`bvh_ray_cast_batch` returns the same rows as individual casts in input order.
+For at least 8,192 rays and 4,096 nodes, `ray_schedule` groups likely nearby
+queries by a Morton key. The approximate contact point affects only execution
+order. It cannot discard a ray or select a face. An empty permutation means
+to use the original order. Sorting uses about eight bytes per ray plus 1 MiB.
+The tree and its serialization stay unchanged.
+
 ## Occlusion
 
 `bvh_occluded(verts, faces, boxes, links, order, o, d, t_min, t_max, mut todo)`
