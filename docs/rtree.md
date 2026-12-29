@@ -37,6 +37,12 @@ demonstrates the public API and checks the layout independently.
    matching IDs in ascending order. Both return `.Some(number_of_hits)`,
    including zero for an empty result. Invalid queries or insufficient space
    give `.None` with no writes. Extra output slots stay unchanged.
+5. To find the closest rectangles to a point, call
+   `packed_nearest(count, boxes, links, x, y, k)`. The result contains
+   `min(k, count)` neighbors ordered by squared distance to the closed
+   rectangle, then original row ID. Inside and boundary points have
+   distance zero. Empty trees and zero k give an empty vector. Nonfinite
+   queries return `.None`. Squared distances may overflow to infinity.
 
 The query routines traverse only candidate subtrees. They rely on prior
 construction or validation. Box matches are candidates for polygon searches.
