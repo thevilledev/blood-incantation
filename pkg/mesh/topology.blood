@@ -1,0 +1,155 @@
+namespace incantation.mesh
+
+/// Edge codes for an ordinary boundary, at least three incident faces,
+/// and two faces traversing their common edge in the same direction.
+pub const BOUNDARY: u8 = 1
+pub const NON_MANIFOLD: u8 = 2
+pub const WINDING_CONFLICT: u8 = 4
+
+/// Undirected edges in lexicographic order, incident face IDs in ascending
+/// order, vertex diagnostics, edge-connected face components and simple loops.
+/// Loop offsets count vertices. The first vertex is not repeated at the end.
+pub struct Topology {
+    pub edges: Vec<u32>
+    pub edge_offsets: Vec<u64>
+    pub edge_faces: Vec<u32>
+    pub edge_flags: Vec<u8>
+    pub vertex_flags: Vec<u8>
+    pub face_components: Vec<u32>
+    pub loop_offsets: Vec<u64>
+    pub loop_vertices: Vec<u32>
+}
+
+@derive(Copy, Eq, Ord)
+priv struct Side { priv a: u32, priv b: u32, priv corner: u64 }
+
+priv fn next_corner(i: u64) -> u64 {
+    if i % 3 == 2 { i - 2 } else { i + 1 }
+}
+
+priv fn valid_faces(n: u64, faces: [u32]) -> bool {
+    if n > std.u32.MAX || faces.len() % 3 != 0 || faces.len() / 3 > std.u32.MAX { return false }
+    for i: u64 in 0..faces.len() {
+        if faces[i].to_u64() >= n || faces[i] == faces[next_corner(i)] { return false }
+    }
+    true
+}
+
+priv fn join(mut sets: incantation.disjoint_set.Sets, a: u64, b: u64) {
+    let _ = sets.union(a, b) catch { std.NotFound {} => { assert false; return } }
+}
+
+priv fn root(mut sets: incantation.disjoint_set.Sets, a: u64) -> u64 {
+    sets.find(a) catch { std.NotFound {} => { assert false; return 0 } }
+}
+
+priv fn components(mut sets: incantation.disjoint_set.Sets, n: u64) -> Vec<u32> {
+    let ids: Vec<u32> = Vec.filled(n, std.u32.MAX)
+    let labels: Vec<u32> = Vec.with_capacity(n)
+    let next: u32 = 0
+    for i: u64 in 0..n {
+        let r = root(mut sets, i)
+        if ids[r] == std.u32.MAX {
+            ids[r] = next
+            next += 1
+        }
+        labels.push(ids[r])
+    }
+    move labels
+}
+
+priv fn adjacent(mut neighbors: [u32], mut degree: [u8], v: u64, to: u32) {
+    if degree[v] < 2 { neighbors[2 * v + degree[v].to_u64()] = to }
+    if degree[v] < 3 { degree[v] += 1 }
+}
+
+// Follow only degree-two boundary components. A branch or open chain
+// cannot define a unique loop. Retain all its edges in the incidence data.
+priv fn loops(mut out: Topology, n: u64) {
+    let degree: Vec<u8> = Vec.filled(n, 0)
+    let neighbors: Vec<u32> = Vec.filled(2 * n, 0)
+    for i: u64 in 0..out.edge_flags.len() {
+        if out.edge_flags[i] != BOUNDARY { continue }
+        let a = out.edges[2 * i]
+        let b = out.edges[2 * i + 1]
+        adjacent(mut neighbors, mut degree, a.to_u64(), b)
+        adjacent(mut neighbors, mut degree, b.to_u64(), a)
+    }
+    let visited: Vec<u8> = Vec.filled(n, 0)
+    for start: u64 in 0..n {
+        if degree[start] != 2 || visited[start] != 0 { continue }
+        let base = out.loop_vertices.len()
+        let previous = start
+        let v = start
+        while degree[v] == 2 && visited[v] == 0 {
+            visited[v] = 1
+            out.loop_vertices.push(v.to_u32())
+            let a = neighbors[2 * v].to_u64()
+            let b = neighbors[2 * v + 1].to_u64()
+            let next = if a == previous { b } else { a }
+            previous = v
+            v = next
+        }
+        if v == start { out.loop_offsets.push(out.loop_vertices.len()) }
+        else { out.loop_vertices.truncate(base) }
+    }
+}
+
+/// Each triangle uses three distinct indices into the vertex table.
+/// Faces sharing an edge are connected even when that edge is non-manifold.
+/// A vertex is non-manifold if it touches such an edge or has disconnected fans.
+pub fn topology(vertex_count: u64, faces: [u32]) -> Option<Topology> {
+    if !valid_faces(vertex_count, faces) { return .None }
+    let sides: Vec<Side> = Vec.with_capacity(faces.len())
+    for i: u64 in 0..faces.len() {
+        let a = faces[i]
+        let b = faces[next_corner(i)]
+        sides.push(Side { a: std.num.min(a, b), b: std.num.max(a, b), corner: i })
+    }
+    sides.sort()
+    let out = Topology {
+        edges: [], edge_offsets: [0], edge_faces: Vec.with_capacity(faces.len()), edge_flags: [],
+        vertex_flags: Vec.filled(vertex_count, 0), face_components: [], loop_offsets: [0], loop_vertices: []
+    }
+    let groups = incantation.disjoint_set.Sets.new(faces.len() / 3)
+    let fans = incantation.disjoint_set.Sets.new(faces.len())
+    let start: u64 = 0
+    while start < sides.len() {
+        let first = sides[start]
+        let i = first.corner
+        let end = start + 1
+        out.edges.push(first.a)
+        out.edges.push(first.b)
+        out.edge_faces.push((i / 3).to_u32())
+        while end < sides.len() && sides[end].a == first.a && sides[end].b == first.b {
+            let j = sides[end].corner
+            out.edge_faces.push((j / 3).to_u32())
+            join(mut groups, i / 3, j / 3)
+            // Link each corner to the same endpoint in the neighboring face.
+            let same = faces[i] == faces[j]
+            join(mut fans, i, if same { j } else { next_corner(j) })
+            join(mut fans, next_corner(i), if same { next_corner(j) } else { j })
+            end += 1
+        }
+        out.edge_offsets.push(end)
+        let flag: u8 = 0
+        if end - start == 1 { flag = BOUNDARY }
+        else if end - start > 2 {
+            flag = NON_MANIFOLD
+            out.vertex_flags[first.a.to_u64()] = NON_MANIFOLD
+            out.vertex_flags[first.b.to_u64()] = NON_MANIFOLD
+        } else if faces[i] == faces[sides[start + 1].corner] { flag = WINDING_CONFLICT }
+        out.edge_flags.push(flag)
+        start = end
+    }
+    let first_fan: Vec<u64> = Vec.filled(vertex_count, std.u64.MAX)
+    for i: u64 in 0..faces.len() {
+        let vertex = faces[i].to_u64()
+        let fan = root(mut fans, i)
+        if first_fan[vertex] == std.u64.MAX { first_fan[vertex] = fan }
+        else if first_fan[vertex] != fan { out.vertex_flags[vertex] = NON_MANIFOLD }
+    }
+    out.face_components = components(mut groups, faces.len() / 3)
+    loops(mut out, vertex_count)
+    .Some(move out)
+}
