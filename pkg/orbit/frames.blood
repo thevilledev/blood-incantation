@@ -139,14 +139,17 @@ pub fn try_rotation(states: [f64], angles: [f64], grid: [f64], rate: f64, invers
     for k: u64 in 0..angles.len()/2 {
         let i = k*2
         let j = 6*i
-        diff |= angles[i].to_bits() ^ grid[6*k+4].to_bits()
-        diff |= angles[i+1].to_bits() ^ grid[6*k+5].to_bits()
-        let s = pair(sign)*std.simd.f64x2.load_slice(grid,6*k)
-        let c = std.simd.f64x2.load_slice(grid,6*k+2)
+        // Check the two-row extents once before accessing individual lanes.
+        let factors = grid[6*k..6*k+6]
+        diff |= angles[i].to_bits() ^ factors[4].to_bits()
+        diff |= angles[i+1].to_bits() ^ factors[5].to_bits()
+        let s = pair(sign)*std.simd.f64x2.load_slice(factors,0)
+        let c = std.simd.f64x2.load_slice(factors,2)
         let ss = std.simd.f64x2.to_array(s)
         let cc = std.simd.f64x2.to_array(c)
-        let first = spin(states,j,ss[0],cc[0],w,mut out)
-        let second = spin(states,j+6,ss[1],cc[1],w,mut out)
+        let rv = states[j..j+12]
+        let first = spin(rv,0,ss[0],cc[0],w,mut out[j..j+12])
+        let second = spin(rv,6,ss[1],cc[1],w,mut out[j..j+12])
         total = total+(first+second)
     }
     let flags = std.simd.f64x2.to_array(total)
@@ -172,9 +175,12 @@ priv fn spin(states: [f64], i: u64, s: f64, c: f64, w: simd<f64, 2>,
     let v = std.simd.f64x2.load_slice(states,i+3)
     let xy = pair(c)*p + scale*swap(p)
     let uv = pair(c)*v + scale*swap(v) + w*swap(xy)
+    // Keep the six interleaved components in three adjacent vector stores.
+    let vv = std.simd.f64x2.to_array(uv)
+    let mid = std.simd.f64x2.from_array([states[i+2],vv[0]])
+    let last = std.simd.f64x2.from_array([vv[1],states[i+5]])
     std.simd.f64x2.store_slice(xy,mut out,i)
-    out[i+2] = states[i+2]
-    std.simd.f64x2.store_slice(uv,mut out,i+3)
-    out[i+5] = states[i+5]
-    uv+std.simd.f64x2.from_array([states[i+2],states[i+5]])
+    std.simd.f64x2.store_slice(mid,mut out,i+2)
+    std.simd.f64x2.store_slice(last,mut out,i+4)
+    mid+last
 }
