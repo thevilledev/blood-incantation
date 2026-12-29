@@ -1,0 +1,91 @@
+namespace incantation.spatial_join
+
+priv struct Index {
+    priv data: incantation.geometry.Polygons
+    priv tree: incantation.rtree.Tree
+}
+
+priv fn bounds(shell: [incantation.geometry.Point]) -> incantation.rtree.Rect {
+    let a = shell[0]
+    let r = incantation.rtree.Rect { min_x: a.x, min_y: a.y, max_x: a.x, max_y: a.y }
+    for p in shell {
+        r.min_x = std.num.min(r.min_x, p.x)
+        r.min_y = std.num.min(r.min_y, p.y)
+        r.max_x = std.num.max(r.max_x, p.x)
+        r.max_y = std.num.max(r.max_y, p.y)
+    }
+    r
+}
+
+priv fn build(vertices: [f64], rings: [u64], polygons: [u64]) -> Option<Index> {
+    let .Some(data) = incantation.geometry.Polygons.from_xy(vertices, rings, polygons) else { return .None }
+    let items: Vec<incantation.rtree.Rect> = Vec.with_capacity(data.len())
+    for i: u64 in 0..data.len() { items.push(bounds(data.shell(i))) }
+    let .Some(tree) = incantation.rtree.Tree.build(items, 16) else { return .None }
+    .Some(Index { data: move data, tree: move tree })
+}
+
+priv fn point_box(p: incantation.geometry.Point) -> incantation.rtree.Rect {
+    incantation.rtree.Rect { min_x: p.x, min_y: p.y, max_x: p.x, max_y: p.y }
+}
+
+// Both the points and IDs come from checked inputs.
+priv fn label(index: Index, id: u64, p: incantation.geometry.Point) -> i8 {
+    let .Some(location) = index.data.locate(id, p) else { assert false; return 0 }
+    match location {
+        .Outside => 0
+        .Boundary => 1
+        .Inside => 2
+    }
+}
+
+priv fn count_point(index: Index, p: incantation.geometry.Point) -> u64 {
+    let hits: u64 = 0
+    let _ = index.tree.visit_intersecting(point_box(p)) { id =>
+        if label(index, id, p) != 0 { hits += 1 }
+        true
+    }
+    hits
+}
+
+/// Count all covering polygons per query point, including boundaries.
+/// Use flat projected x/y pairs and the offsets of geometry.Polygons.from_xy.
+pub fn count(vertices: [f64], rings: [u64], polygons: [u64], queries: [f64]) -> Option<Vec<u64>> {
+    let .Some(index) = build(vertices, rings, polygons) else { return .None }
+    let .Some(points) = incantation.geometry.points_from_xy(queries) else { return .None }
+    let counts: Vec<u64> = Vec.with_capacity(points.len())
+    for p in points { counts.push(count_point(index, p)) }
+    .Some(move counts)
+}
+
+/// Write ascending polygon IDs and matching boundary (1) or inside (2) labels.
+/// Offsets must be the exclusive prefix sums of count followed by the total.
+/// On failure neither buffer changes. Extra capacity remains untouched.
+pub fn fill(vertices: [f64], rings: [u64], polygons: [u64], queries: [f64], offsets: [u64],
+        mut ids: [u64], mut labels: [i8]) -> bool {
+    if offsets.len() != queries.len() / 2 + 1 || offsets[0] != 0 { return false }
+    let total = offsets[offsets.len() - 1]
+    if total > ids.len() || total > labels.len() { return false }
+    let .Some(index) = build(vertices, rings, polygons) else { return false }
+    let .Some(points) = incantation.geometry.points_from_xy(queries) else { return false }
+    // Check every row before writing, without allocating a second copy of all hits.
+    for i: u64 in 0..points.len() {
+        if offsets[i + 1] < offsets[i] || offsets[i + 1] - offsets[i] != count_point(index, points[i]) {
+            return false
+        }
+    }
+    for i: u64 in 0..points.len() {
+        if offsets[i] == offsets[i + 1] { continue }
+        let p = points[i]
+        let at = offsets[i]
+        for id in index.tree.intersecting(point_box(p)) {
+            let code = label(index, id, p)
+            if code != 0 {
+                ids[at] = id
+                labels[at] = code
+                at += 1
+            }
+        }
+    }
+    true
+}

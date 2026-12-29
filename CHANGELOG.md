@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Classify points in polygons with holes and join points to all covering polygons using a packed R-tree.
 - Add indexed hulls, exact predicates and constrained Delaunay in `triangulation`, and 3D mesh queries in `bvh`.
 - Add the offline `heapsnap` CLI with JSON reports, retaining paths and a CI growth limit.
 - Serve redacted heap reports to coding agents with `heapsnap mcp DIR` on Linux.

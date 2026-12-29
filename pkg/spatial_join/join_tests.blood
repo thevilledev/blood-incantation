@@ -1,0 +1,85 @@
+namespace incantation.spatial_join
+
+test "shared edges, holes, overlaps and a triangle box false positive" {
+    let vertices: Vec<f64> = [
+        0.0, 0.0, 6.0, 0.0, 6.0, 6.0, 0.0, 6.0,
+        1.0, 1.0, 3.0, 1.0, 3.0, 3.0, 1.0, 3.0,
+        6.0, 0.0, 12.0, 0.0, 6.0, 6.0,
+        1.0, 1.0, 5.0, 1.0, 5.0, 5.0, 1.0, 5.0,
+    ]
+    let rings: Vec<u64> = [0, 4, 8, 11, 15]
+    let polygons: Vec<u64> = [0, 2, 3, 4]
+    let queries: Vec<f64> = [2.0, 2.0, 6.0, 3.0, 4.0, 4.0, 11.0, 4.0, 3.0, 2.0, 20.0, 0.0]
+    let .Some(counts) = count(vertices, rings, polygons, queries) else { assert false; return }
+    assert counts == [1, 2, 2, 0, 2, 0]
+    let offsets: Vec<u64> = [0, 1, 3, 5, 5, 7, 7]
+    let ids: Vec<u64> = Vec.filled(8, 99)
+    let labels: Vec<i8> = Vec.filled(8, -1)
+    assert fill(vertices, rings, polygons, queries, offsets, mut ids, mut labels)
+    assert ids == [2, 0, 1, 0, 2, 0, 2, 99]
+    assert labels == [2, 1, 1, 2, 2, 1, 2, -1]
+}
+
+test "packed tree agrees with exhaustive classification across multiple levels" {
+    let vertices: Vec<f64> = []
+    let rings: Vec<u64> = [0]
+    let polygons: Vec<u64> = [0]
+    for i: u64 in 0..257 {
+        let x = (i % 16).to_f64()
+        let y = (i / 16).to_f64()
+        let square = [x, y, x + 3.0, y, x + 3.0, y + 3.0, x, y + 3.0]
+        for v in square { vertices.push(v) }
+        rings.push(vertices.len() / 2)
+        polygons.push(i + 1)
+    }
+    let .Some(data) = incantation.geometry.Polygons.from_xy(vertices, rings, polygons) else { assert false; return }
+    let queries: Vec<f64> = []
+    let offsets: Vec<u64> = [0]
+    let expected_ids: Vec<u64> = []
+    let expected_labels: Vec<i8> = []
+    for i: u64 in 0..256 {
+        let p = incantation.geometry.Point { x: (i % 16).to_f64() * 1.5, y: (i / 16).to_f64() * 1.5 }
+        queries.push(p.x)
+        queries.push(p.y)
+        for id: u64 in 0..data.len() {
+            let .Some(location) = data.locate(id, p) else { assert false; return }
+            if location != .Outside {
+                expected_ids.push(id)
+                expected_labels.push(if location == .Boundary { 1 } else { 2 })
+            }
+        }
+        offsets.push(expected_ids.len())
+    }
+    let .Some(counts) = count(vertices, rings, polygons, queries) else { assert false; return }
+    for i: u64 in 0..counts.len() { assert counts[i] == offsets[i + 1] - offsets[i] }
+    let ids: Vec<u64> = Vec.filled(expected_ids.len(), 99)
+    let labels: Vec<i8> = Vec.filled(expected_ids.len(), -1)
+    assert fill(vertices, rings, polygons, queries, offsets, mut ids, mut labels)
+    assert ids == expected_ids && labels == expected_labels
+}
+
+test "empty joins, bad partitions and insufficient capacity never leave partial writes" {
+    let tri: Vec<f64> = [0.0, 0.0, 3.0, 0.0, 0.0, 3.0]
+    let queries: Vec<f64> = [1.0, 1.0, 0.0, 0.0]
+    let ids: Vec<u64> = [88, 99]
+    let labels: Vec<i8> = [-1, -2]
+    let .Some(empty) = count([], [0], [0], queries) else { assert false; return }
+    assert empty == [0, 0]
+    assert fill([], [0], [0], queries, [0, 0, 0], mut ids, mut labels)
+    assert fill(tri, [0, 3], [0, 1], [], [0], mut ids, mut labels)
+    assert count(tri, [0, 3], [0, 2], []) is .None
+    assert count(tri, [0, 3], [0, 1], [1.0]) is .None
+    assert count([], [0], [0], [1.0, std.f64.INFINITY]) is .None
+    assert !fill(tri, [0, 2], [0, 1], queries, [0, 1, 2], mut ids, mut labels)
+    assert !fill(tri, [0, 3], [0, 1], queries, [], mut ids, mut labels)
+    assert !fill(tri, [0, 3], [0, 1], queries, [1, 1, 2], mut ids, mut labels)
+    assert !fill(tri, [0, 3], [0, 1], queries, [0, 1, 1], mut ids, mut labels)
+    assert !fill(tri, [0, 3], [0, 1], queries, [0, 1, 0], mut ids, mut labels)
+    assert !fill(tri, [0, 3], [0, 1], queries, [0, 1, std.u64.MAX], mut ids, mut labels)
+    let short_ids: Vec<u64> = [77]
+    let short_labels: Vec<i8> = [-3]
+    assert !fill(tri, [0, 3], [0, 1], queries, [0, 1, 2], mut short_ids, mut labels)
+    assert !fill(tri, [0, 3], [0, 1], queries, [0, 1, 2], mut ids, mut short_labels)
+    assert ids == [88, 99] && labels == [-1, -2]
+    assert short_ids == [77] && short_labels == [-3]
+}
