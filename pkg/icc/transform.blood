@@ -551,7 +551,11 @@ priv fn fit_black(ramp: [f64], from: f64, to: f64) -> f64 {
     let .Some(inv) = sums.invert() else { return 0.0 }
     let abc = inv.mul_vec(sy, sxy, sx2y)
     let d = abc.1 * abc.1 - 4.0 * abc.0 * abc.2
-    if abc.2.abs() < 1e-10 || d <= 0.0 { return 0.0 }
+    if abc.2.abs() < 1e-10 {
+        if abc.1 <= 1e-10 { return 0.0 }
+        return std.num.clamp(-abc.0 / abc.1, 0.0, 50.0)
+    }
+    if d <= 0.0 { return 0.0 }
     std.num.clamp((std.f64.sqrt(d) - abc.1) / (2.0 * abc.2), 0.0, 50.0)
 }
 

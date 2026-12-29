@@ -101,6 +101,15 @@ test "destination black fit maps black to the table toe and leaves white alone" 
     assert approx(out[1], 128.0 / 255.0, 0.001)
     t.convert_pixel([1.0; 3], mut out)
     assert approx(out[0], 1.0, 0.001)
+    // A clipped linear ramp has the same toe but no quadratic term.
+    let linear: Vec<f64> = []
+    for i in 0..101u64 { linear.push(std.num.max(0.0, (i.to_f64() - 10.0) / 90.0)) }
+    let .Some(forward) = dst.a2b[0].clone() else { fail Error.Malformed }
+    forward.b_curves = [.Lut { values: linear }, .Identity, .Identity]
+    dst.a2b[0] = .Some(forward)
+    let linear_t = Transform.new_bpc(Profile.srgb(), dst, .Perceptual)?
+    linear_t.convert_pixel([0.0; 3], mut out)
+    assert approx(out[0], 0.1, 0.002)
 }
 
 test "srgb to display p3 and back" {
