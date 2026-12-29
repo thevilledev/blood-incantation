@@ -23,3 +23,12 @@ direction triples and one output slot per ray. Directions need not have unit
 length. A zero denominator or a negative parameter produces NaN. Invalid
 lengths, a zero normal or nonfinite inputs return false. Discard the output
 on failure.
+
+## Per-row planes
+
+`incantation.geometry3d.ray_plane_rows(origins, dirs, points, normals, mut out)`
+accepts one triple or one triple per output for each input independently.
+Use a [broadcast plan](broadcast.md) to feed contiguous spans. Each output
+is the forward parameter or NaN for a parallel or backward ray. A zero
+normal, a nonfinite input or a length mismatch returns false. Discard
+output on failure.

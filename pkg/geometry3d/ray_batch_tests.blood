@@ -27,3 +27,36 @@ test "ray plane batch checks all coordinates and widths" {
     assert !ray_plane_batch(o,[1.0,2.0,std.f64.NAN],p,p,mut out)
     assert !ray_plane_batch(o,[1.0,2.0,3.0],p.scale(std.f64.INFINITY),p,mut out)
 }
+
+test "per-row ray plane spans match scalar hits for every broadcast pattern" {
+    let a: Vec<f64> = [2.0,0.0,1.0, 0.0,1.0,2.0]
+    let b: Vec<f64> = [1.0,0.0,0.0, 0.0,-1.0,0.0]
+    let c: Vec<f64> = [2.0,3.0,0.0, 0.0,-2.0,1.0]
+    let e: Vec<f64> = [1.0,-2.0,0.0, 0.0,1.0,0.0]
+    let out: Vec<f64> = [0.0,0.0]
+    for mask: u64 in 0..16 {
+        let o = 3*(1+mask%2)
+        let d = 3*(1+mask/2%2)
+        let p = 3*(1+mask/4%2)
+        let n = 3*(1+mask/8%2)
+        assert ray_plane_rows(a[0..o],b[0..d],c[0..p],e[0..n],mut out)
+        for i: u64 in 0..2 {
+            let t = plane(V.read(a[3*i%o..]),V.read(b[3*i%d..]),V.read(c[3*i%p..]),V.read(e[3*i%n..])) ?? -1.0
+            if t >= 0.0 { assert out[i].to_bits() == t.to_bits() }
+            else { assert out[i].is_nan() }
+        }
+    }
+}
+
+test "per-row planes reject zero normals and nonfinite fields" {
+    let p: Vec<f64> = [0.0,1.0,0.0]
+    let n: Vec<f64> = [1.0,0.0,0.0, 0.0,0.0,-0.0]
+    let out: Vec<f64> = [0.0,0.0]
+    assert !ray_plane_rows(p,p,p,n,mut out)
+    n[4] = 1e-310
+    assert ray_plane_rows(p,p,p,n,mut out)
+    assert !ray_plane_rows(p,p,p,n[0..5],mut out)
+    n[3] = std.f64.INFINITY
+    assert !ray_plane_rows(n,p,p,p,mut out)
+    assert !ray_plane_rows(p,p,n,p,mut out)
+}

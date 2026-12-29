@@ -21,3 +21,36 @@ pub fn ray_plane_batch(origin: V, directions: [f64], point: V, normal: V, mut ou
 priv fn finite_vector(v: V) -> bool {
     v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
 }
+
+/// Paired rays and planes. Each input holds one triple or one per result.
+/// A false return invalidates the entire destination.
+pub fn ray_plane_rows(origins: [f64], dirs: [f64], points: [f64], normals: [f64],
+        mut out: [f64]) -> bool {
+    let count = out.len()
+    if !triples(origins,count) || !triples(dirs,count) ||
+            !triples(points,count) || !triples(normals,count) { return false }
+    if origins.len() == 3 && points.len() == 3 && normals.len() == 3 && dirs.len()/3 == count {
+        return ray_plane_batch(V.read(origins),dirs,V.read(points),V.read(normals),mut out)
+    }
+    let os: u64 = if origins.len() == 3 { 0 } else { 3 }
+    let ds: u64 = if dirs.len() == 3 { 0 } else { 3 }
+    let ps: u64 = if points.len() == 3 { 0 } else { 3 }
+    let ns: u64 = if normals.len() == 3 { 0 } else { 3 }
+    for i: u64 in 0..count {
+        let o = V.read(origins[i*os..])
+        let d = V.read(dirs[i*ds..])
+        let p = V.read(points[i*ps..])
+        let n = V.read(normals[i*ns..])
+        // For finite components the norm is zero iff all components are zero.
+        if !finite_vector(o) || !finite_vector(d) || !finite_vector(p) || !finite_vector(n) ||
+                (n.x == 0.0 && n.y == 0.0 && n.z == 0.0) { return false }
+        let den = d.dot(n)
+        let t = if den == 0.0 { -1.0 } else { p.sub(o).dot(n)/den }
+        out[i] = if t >= 0.0 { t } else { std.f64.NAN }
+    }
+    true
+}
+
+priv fn triples(data: [f64], count: u64) -> bool {
+    data.len() == 3 || (data.len()%3 == 0 && data.len()/3 == count)
+}
