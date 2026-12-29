@@ -1,0 +1,36 @@
+namespace incantation.broadcast
+
+test "mixed axes and chunk boundaries preserve compact offsets" {
+    let .Some(p) = plan([2,1,4, 1,3,1, 2,3,4], [8,3,24]) else { assert false; return }
+    assert p.count == 24
+    for r: u64 in 0..24 {
+        assert p.offset(0,r) == (r/12)*4+r%4
+        assert p.offset(1,r) == (r/4)%3
+        assert p.offset(2,r) == r
+        let n = p.span(r,3)
+        assert n == std.num.min(3,4-r%4)
+        let (a,b) = p.range(1,r,n)
+        let (c,d) = p.range(0,r,n)
+        assert a == (r/4)%3 && b == a+1
+        assert c == p.offset(0,r) && d == c+n
+    }
+}
+
+test "dense axes coalesce and scalars repeat" {
+    let .Some(p) = plan([3,1,5, 1,1,1],[15,1]) else { assert false; return }
+    assert p.span(2,20) == 13 && p.offset(0,7) == 7 && p.offset(1,7) == 0
+    let .Some(s) = plan([],[1,1]) else { assert false; return }
+    assert s.count == 1 && s.offset(0,0) == 0
+    let .Some(empty) = plan([0,5,1,5],[0,5]) else { assert false; return }
+    assert empty.count == 0
+}
+
+test "broadcast rejects inconsistent buffers and overflow" {
+    assert plan([],[]) is .None
+    assert plan([2,3,4],[2,3]) is .None
+    assert plan([2,3],[2,3]) is .None
+    assert plan([2,1],[1,1]) is .None
+    assert plan([0,2],[0,2]) is .None
+    assert plan([std.u64.MAX,2],[1]) is .None
+    assert plan([std.u64.MAX,1,1,2],[std.u64.MAX,2]) is .None
+}
