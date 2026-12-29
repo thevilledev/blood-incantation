@@ -19,3 +19,11 @@ Inputs must be finite. Success (1) sets info[0] to the row count.
 A short output (-6) reports the required number of doubles. A malformed
 input (-1), nonfinite input (-2, flat position), or domain failure
 (-3, row number) leaves output untouched. Python raises ValueError.
+
+## Applying one matrix repeatedly
+
+`incantation.transform.apply_batch(matrix, src, vector, mut out)` takes one
+matrix and interleaved pairs or triples. The output must match the input
+length. A true `vector` flag ignores translation. Each row accumulates terms
+in the same order as `apply`, including the initial translation or positive
+zero. Discard the destination if the function returns false.
