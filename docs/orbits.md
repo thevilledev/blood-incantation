@@ -46,3 +46,21 @@ is bounded above by `|radial| + |1 − α|/√α < 0.26`. The solver uses these
 bounds to skip redundant equation evaluations while still rounding every
 midpoint. It evaluates the final steps directly. Other conics and wider
 brackets use the general safeguarded solver.
+
+## Short, dense arcs
+
+For at least 32 closely spaced times on a mild ellipse, call
+`plan.try_dense(times, mut out)` with six doubles per time. The optional
+`plan.dense_candidate(times)` hint samples three windows to avoid wasted
+work on sparse grids. Always check the return value of `try_dense`.
+If it returns false, discard the output and use smaller blocks or
+`plan.at`. Use `at` directly for reproducibility across sample groupings.
+
+Each block solves its middle sample independently and evaluates a
+seventh-degree Taylor polynomial within 1/128 of the initial dynamical
+time. The kernel checks all offsets and solves the farthest offset
+independently. A component discrepancy there above 5 × 10⁻¹⁴ times the
+initial radius or characteristic speed triggers a retry. This check is
+a guard at one sample. Errors at every row are tested separately against
+independent solves. For background on Taylor methods in astrodynamics,
+see [Biscani and Izzo](https://arxiv.org/abs/2105.00800).

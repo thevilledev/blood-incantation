@@ -27,3 +27,19 @@ test "batch predicates accept no rows" {
     incircle_batch(none, none, none, none, mut out)
     assert out.len() == 0
 }
+
+test "coordinate guards find the first failure in every lane and the tail" {
+    let a: Vec<f64> = Vec.filled(49,MIN_COORD)
+    for i in 0..a.len() {
+        a[i] = if i%2 == 0 { -MAX_COORD } else { -0.0 }
+        assert first_bad_coord(a) == a.len()
+    }
+    for value in [std.f64.NAN,std.f64.INFINITY,-0.5*MIN_COORD,2.0*MAX_COORD] {
+        for i in 0..a.len() {
+            a[48] = std.f64.INFINITY
+            a[i] = value
+            assert first_bad_coord(a) == i
+            a[i] = MIN_COORD
+        }
+    }
+}

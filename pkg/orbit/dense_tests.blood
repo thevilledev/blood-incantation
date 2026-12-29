@@ -46,3 +46,24 @@ test "dense sampling requests fallback outside the local interval" {
     times[16] = TAU
     assert !plan.try_dense(times,mut out)
 }
+
+test "the dense hint samples three windows and every actual block checks every row" {
+    let .Some(plan) = prepare([1.0,0.0,0.0,0.0,1.0,0.0],1.0) else { assert false; return }
+    let times: Vec<f64> = Vec.filled(256,0.0)
+    let out: Vec<f64> = Vec.filled(1536,0.0)
+    assert !plan.dense_candidate(times[0..31])
+    assert plan.dense_candidate(times[0..32])
+    for i in [0u64,128,255] {
+        times[i] = 0.0078125
+        assert plan.dense_candidate(times)
+        times[i] = 0.02
+        assert !plan.dense_candidate(times)
+        times[i] = 0.0
+    }
+    times[70] = std.f64.NAN
+    assert plan.dense_candidate(times)
+    assert !plan.try_dense(times,mut out)
+    for i in 0..256 { times[i] = plan.period }
+    assert !plan.dense_candidate(times)
+    assert !plan.try_dense(times,mut out)
+}

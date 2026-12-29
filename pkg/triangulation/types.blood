@@ -30,7 +30,23 @@ pub fn coord_ok(x: f64) -> bool {
 
 /// The index of the first coordinate in `xs` that fails `coord_ok`, or `xs.len()` if all pass.
 pub fn first_bad_coord(xs: [f64]) -> u64 {
-    for i in 0..xs.len() {
+    // Aggregate the coordinate guards for adjacent lanes. Only the
+    // first rejected block needs a scalar scan for the error position.
+    let lo = std.simd.f64x2.splat(MIN_COORD)
+    let hi = std.simd.f64x2.splat(MAX_COORD)
+    let zero = std.simd.f64x2.splat(0.0)
+    let start: u64 = 0
+    while xs.len()-start >= 16 {
+        let v = xs[start..start+16]
+        let valid = zero == zero
+        for j: u64 in 0..8 {
+            let a = std.simd.f64x2.abs(std.simd.f64x2.load_slice(v,j*2))
+            valid = valid & (a <= hi) & ((a >= lo) | (a == zero))
+        }
+        if !std.simd.boolx2.all(valid) { break }
+        start += 16
+    }
+    for i in start..xs.len() {
         if !coord_ok(xs[i]) { return i }
     }
     xs.len()
