@@ -60,3 +60,23 @@ test "per-row planes reject zero normals and nonfinite fields" {
     assert !ray_plane_rows(n,p,p,p,mut out)
     assert !ray_plane_rows(p,p,n,p,mut out)
 }
+
+test "finite overflow in row dot products is distinct from invalid inputs" {
+    let o: Vec<f64> = [0.0,0.0,0.0, -1e308,0.0,0.0, 0.0,0.0,0.0]
+    let d: Vec<f64> = [1e308,0.0,0.0, 1.0,0.0,0.0, 1e308,0.0,0.0]
+    let p: Vec<f64> = [1.0,0.0,0.0, 1e308,0.0,0.0, 1e308,0.0,0.0]
+    let n: Vec<f64> = [2.0,0.0,0.0]
+    let out: Vec<f64> = Vec.filled(3,0.0)
+    assert ray_plane_rows(o,d,p,n,mut out)
+    assert out[0].to_bits() == 0 && out[1] == std.f64.INFINITY && out[2].is_nan()
+    // A parallel direction should not hide invalid input in the numerator.
+    d[0] = 0.0
+    p[1] = std.f64.NAN
+    assert !ray_plane_rows(o,d,p,n,mut out)
+    p[1] = 0.0
+    d[8] = std.f64.INFINITY
+    assert !ray_plane_rows(o,d,p,n,mut out)
+    d[8] = 0.0
+    n[2] = std.f64.NAN
+    assert !ray_plane_rows(o,d,p,n,mut out)
+}

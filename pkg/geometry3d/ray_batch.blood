@@ -41,11 +41,17 @@ pub fn ray_plane_rows(origins: [f64], dirs: [f64], points: [f64], normals: [f64]
         let d = V.read(dirs[i*ds..])
         let p = V.read(points[i*ps..])
         let n = V.read(normals[i*ns..])
-        // For finite components the norm is zero iff all components are zero.
-        if !finite_vector(o) || !finite_vector(d) || !finite_vector(p) || !finite_vector(n) ||
-                (n.x == 0.0 && n.y == 0.0 && n.z == 0.0) { return false }
         let den = d.dot(n)
-        let t = if den == 0.0 { -1.0 } else { p.sub(o).dot(n)/den }
+        let num = p.sub(o).dot(n)
+        // Every input participates in a product. A nonfinite operand
+        // cannot yield two finite dots. Overflow from finite operands
+        // is valid, so check the inputs on that uncommon path.
+        if (!den.is_finite() || !num.is_finite()) &&
+                (!finite_vector(o) || !finite_vector(d) || !finite_vector(p) || !finite_vector(n)) {
+            return false
+        }
+        if den == 0.0 && n.x == 0.0 && n.y == 0.0 && n.z == 0.0 { return false }
+        let t = if den == 0.0 { -1.0 } else { num/den }
         out[i] = if t >= 0.0 { t } else { std.f64.NAN }
     }
     true
