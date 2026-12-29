@@ -43,6 +43,11 @@ pub fn apply_rows(dim: u64, matrices: [f64], src: [f64], vector: bool, mut out: 
     if matrices.len() == width && src.len() == out.len() {
         return apply_batch(matrices,src,vector,mut out)
     }
+    // Constant strides let the compiler group independent rows.
+    if src.len() == out.len() && matrices.len()/width == out.len()/dim {
+        if dim == 2 { return pairs(matrices,src,vector,mut out) }
+        return triples(matrices,src,vector,mut out)
+    }
     let ms = if matrices.len() == width { 0 } else { width }
     let ps = if src.len() == dim { 0 } else { dim }
     if dim == 2 {
@@ -73,4 +78,50 @@ pub fn apply_rows(dim: u64, matrices: [f64], src: [f64], vector: bool, mut out: 
     }
     // As in apply_batch, every other input participates in a dot product.
     valid(out)
+}
+
+// For vectors the initial accumulator must be positive zero even for
+// a negative translation. Propagate nonfinite translations so one
+// finiteness check on the result also validates the ignored column.
+@inline
+priv fn initial(t: f64, vector: bool) -> f64 {
+    if vector { t.abs()*0.0 } else { t }
+}
+
+// Establish slice bounds locally before entering each fixed-stride loop.
+// Accumulate failure bits without branching or rereading the output.
+priv fn pairs(a: [f64], p: [f64], vector: bool, mut out: [f64]) -> bool {
+    if a.len()/6 != out.len()/2 || p.len() != out.len() { return false }
+    let bad: u64 = 0
+    for i: u64 in 0..out.len()/2 {
+        let x = p[2*i]
+        let y = p[2*i+1]
+        let v0 = initial(a[6*i+2],vector) + a[6*i]*x + a[6*i+1]*y
+        let v1 = initial(a[6*i+5],vector) + a[6*i+3]*x + a[6*i+4]*y
+        out[2*i] = v0
+        bad |= if v0.is_finite() { 0 } else { 1 }
+        out[2*i+1] = v1
+        bad |= if v1.is_finite() { 0 } else { 1 }
+    }
+    bad == 0
+}
+
+priv fn triples(a: [f64], p: [f64], vector: bool, mut out: [f64]) -> bool {
+    if a.len()/12 != out.len()/3 || p.len() != out.len() { return false }
+    let bad: u64 = 0
+    for i: u64 in 0..out.len()/3 {
+        let x = p[3*i]
+        let y = p[3*i+1]
+        let z = p[3*i+2]
+        let v0 = initial(a[12*i+3],vector) + a[12*i]*x + a[12*i+1]*y + a[12*i+2]*z
+        let v1 = initial(a[12*i+7],vector) + a[12*i+4]*x + a[12*i+5]*y + a[12*i+6]*z
+        let v2 = initial(a[12*i+11],vector) + a[12*i+8]*x + a[12*i+9]*y + a[12*i+10]*z
+        out[3*i] = v0
+        bad |= if v0.is_finite() { 0 } else { 1 }
+        out[3*i+1] = v1
+        bad |= if v1.is_finite() { 0 } else { 1 }
+        out[3*i+2] = v2
+        bad |= if v2.is_finite() { 0 } else { 1 }
+    }
+    bad == 0
 }

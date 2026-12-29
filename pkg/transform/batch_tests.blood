@@ -68,3 +68,28 @@ test "matrix rows reject incomplete inputs, ignored nonfinite values and overflo
     m[11] = std.f64.NAN
     assert !apply_rows(2,m,[1.0,2.0],true,mut out)
 }
+
+test "dense vectors validate every translation and start at positive zero" {
+    let source: Vec<f64> = Vec.filled(6,0.0)
+    let out: Vec<f64> = Vec.filled(6,-1.0)
+    for d: u64 in 2..=3 {
+        let w = d*(d+1)
+        let m: Vec<f64> = Vec.filled(2*w,-1.0)
+        m[d] = -0.0
+        assert apply_rows(d,m,source[0..2*d],true,mut out[0..2*d])
+        for i: u64 in 0..2*d { assert out[i].to_bits() == 0 }
+        for j: u64 in 0..d {
+            let at = w + j*(d+1) + d
+            for value in [std.f64.NAN,std.f64.INFINITY,-std.f64.INFINITY] {
+                m[at] = value
+                assert !apply_rows(d,m,source[0..2*d],true,mut out[0..2*d])
+            }
+            m[at] = -1.0
+        }
+        m[w] = 1e308
+        source[d] = 2.0
+        assert !apply_rows(d,m,source[0..2*d],false,mut out[0..2*d])
+        assert !out[d].is_finite()
+        source[d] = 0.0
+    }
+}
