@@ -27,3 +27,12 @@ matrix and interleaved pairs or triples. The output must match the input
 length. A true `vector` flag ignores translation. Each row accumulates terms
 in the same order as `apply`, including the initial translation or positive
 zero. Discard the destination if the function returns false.
+
+## Per-row matrices and points
+
+Use `apply_rows(dim, matrices, src, vector, mut out)` for pairs or triples.
+The output length divided by `dim` defines the row count. The matrices
+and coordinates can independently hold one item or one item per row.
+The layout and failure rules match `apply_batch`, including validation
+of the translation when applying a vector. To evaluate an outer product,
+pass each [broadcast span](broadcast.md) as a separate call.

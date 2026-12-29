@@ -32,3 +32,39 @@ test "batch application validates widths, ignored translations and overflow" {
     a[2] = std.f64.INFINITY
     assert !apply_batch(a,[1.0,2.0],true,mut out)
 }
+
+test "independent matrices match scalar accumulation with either input repeated" {
+    let source: Vec<f64> = [1e16,1.0,-0.0, -0.0,-2.0,3.0]
+    let m: Vec<f64> = [1.0,1.0,1.0,-1e16, -0.0,0.0,-0.0,-0.0, 3.0,0.25,-2.0,4.0,
+        2.0,0.0,-3.0,1.0, 4.0,0.0,-1.0,3.0, 0.0,1.0,1.0,1.0]
+    let out: Vec<f64> = Vec.filled(6,0.0)
+    let scalar: Vec<f64> = Vec.filled(3,0.0)
+    for d: u64 in 2..=3 {
+        let w = d*(d+1)
+        for vector in [true,false] {
+            for a: u64 in 1..=2 {
+                for b: u64 in 1..=2 {
+                    assert apply_rows(d,m[0..a*w],source[0..b*d],vector,mut out[0..2*d])
+                    for i: u64 in 0..2 {
+                        let j = (i%a)*w
+                        let k = (i%b)*d
+                        assert apply(m[j..j+w],source[k..k+d],vector,mut scalar[0..d])
+                        for c: u64 in 0..d { assert out[d*i+c].to_bits() == scalar[c].to_bits() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "matrix rows reject incomplete inputs, ignored nonfinite values and overflow" {
+    let m: Vec<f64> = Vec.filled(12,1.0)
+    let out: Vec<f64> = Vec.filled(4,0.0)
+    assert apply_rows(2,[],[],false,mut out[0..0])
+    assert !apply_rows(1,m,[1.0,2.0],true,mut out)
+    assert !apply_rows(2,m[0..11],[1.0,2.0],true,mut out)
+    assert !apply_rows(2,m,[1.0,2.0,3.0],true,mut out)
+    assert !apply_rows(2,m,[1e308,1e308],false,mut out)
+    m[11] = std.f64.NAN
+    assert !apply_rows(2,m,[1.0,2.0],true,mut out)
+}
