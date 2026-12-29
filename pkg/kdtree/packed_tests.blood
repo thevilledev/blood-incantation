@@ -1,0 +1,114 @@
+namespace incantation.kdtree
+
+priv fn verify_hits(expected: [Neighbor], count: u64, ids: [u64], distances: [f64]) {
+    for i: u64 in 0..count {
+        assert ids[i] == expected[i].id
+        assert distances[i] == expected[i].distance
+    }
+}
+
+test "packed neighbors and clusters agree across empty, leaf and partitioned point clouds" {
+    let sizes: Vec<u64> = [0, 1, 16, 17, 64, 193]
+    let dimensions: Vec<u64> = [1, 2, 3, 8]
+    for n in sizes {
+        for dim in dimensions {
+            let .Some(size) = packed_size(n, dim) else { assert false; return }
+            assert size.points == n * dim && size.links == 2 * n
+            let items: Vec<f64> = []
+            for i: u64 in 0..n * dim {
+                items.push((std.hash.mix64(i % (137 * dim)) % 7).to_f64() - 3.0)
+            }
+            let packed: Vec<f64> = Vec.filled(size.points, 0.0)
+            let order: Vec<u64> = Vec.filled(size.links, 0)
+            assert packed_build(items, dim, mut packed, mut order)
+            let points = packed.clone()
+            let links = order.clone()
+            assert packed_valid(dim, points, links)
+            for i: u64 in 0..n {
+                for j: u64 in 0..dim { assert points[i * dim + j] == items[links[i] * dim + j] }
+            }
+            let .Some(tree) = Tree.build(items, dim) else { assert false; return }
+            assert packed_dbscan(dim, points, links, 2.0, 3) == dbscan(tree, 2.0, 3)
+            let ids: Vec<u64> = Vec.filled(n + 1, std.u64.MAX)
+            let distances: Vec<f64> = Vec.filled(n + 1, -1.0)
+            for q: u64 in 0..9 {
+                let query: Vec<f64> = []
+                for i: u64 in 0..dim { query.push(((q + i) % 9).to_f64() - 4.0) }
+                let expected = brute(items, query)
+                let ks: Vec<u64> = [0, 1, 10, std.u64.MAX]
+                for k in ks {
+                    let count = std.num.min(k, n)
+                    assert packed_nearest(dim, points, links, query, k, mut ids, mut distances) == .Some(count)
+                    verify_hits(expected, count, ids, distances)
+                }
+                let radius = q.to_f64()
+                let count: u64 = 0
+                for hit in expected {
+                    if hit.distance <= radius * radius { count += 1 }
+                }
+                assert packed_count(dim, points, links, query, radius) == .Some(count)
+                assert packed_within(dim, points, links, query, radius, mut ids, mut distances) == .Some(count)
+                verify_hits(expected, count, ids, distances)
+                assert ids[n] == std.u64.MAX && distances[n] == -1.0
+            }
+        }
+    }
+}
+
+test "copied tree rejects broken IDs, leaf markers, partition axes and misplaced rows" {
+    let items: Vec<f64> = []
+    for i: u64 in 0..33 { items.push(i.to_f64()) }
+    let points: Vec<f64> = Vec.filled(33, 0.0)
+    let links: Vec<u64> = Vec.filled(66, 0)
+    assert packed_build(items, 1, mut points, mut links)
+    assert packed_valid(1, points, links)
+    assert !packed_valid(1, points, links[0..65])
+    assert !packed_valid(2, points, links)
+    assert !packed_valid(0, points, links)
+    let bad = links.clone()
+    bad[0] = bad[1]
+    assert !packed_valid(1, points, bad)
+    bad[0] = std.u64.MAX
+    assert !packed_valid(1, points, bad)
+    assert packed_dbscan(1, points, bad, 2.0, 1) is .None
+    links[33] = 0
+    assert !packed_valid(1, points, links)
+    links[33] = 1
+    links[49] = std.u64.MAX
+    assert !packed_valid(1, points, links)
+    assert packed_count(1, points, links, [1.0], 1.0) is .None
+    links[49] = 0
+    points[0] = 20.0
+    assert !packed_valid(1, points, links)
+    points[0] = 0.0
+    points[32] = 5.0
+    assert !packed_valid(1, points, links)
+    points[32] = std.f64.INFINITY
+    assert !packed_valid(1, points, links)
+}
+
+test "bad dimensions, invalid queries and short outputs leave caller buffers unchanged" {
+    assert packed_size(0, 0) is .None
+    assert packed_size(std.u64.MAX, 1) is .None
+    assert packed_size(2, std.u64.MAX) is .None
+    let points: Vec<f64> = [77.0, 88.0]
+    let links: Vec<u64> = [3, 4, 5, 6]
+    assert !packed_build([1.0, std.f64.INFINITY], 1, mut points, mut links)
+    assert !packed_build([1.0, 2.0], 0, mut points, mut links)
+    assert !packed_build([1.0], 1, mut points, mut links)
+    assert !packed_build([1.0, 2.0], 1, mut points, mut links[0..3])
+    assert points[0] == 77.0 && points[1] == 88.0 && links[0] == 3 && links[3] == 6
+    assert packed_build([1.0, -1.0], 1, mut points, mut links)
+    let ids: Vec<u64> = [99, 99]
+    let d: Vec<f64> = [-1.0, -1.0]
+    assert packed_nearest(1, points, links, [0.0], 2, mut ids[0..1], mut d) is .None
+    assert packed_nearest(1, points, links, [0.0], 2, mut ids, mut d[0..1]) is .None
+    assert packed_nearest(1, points, links, [], 0, mut ids, mut d) is .None
+    assert packed_within(1, points, links, [0.0], 1.0, mut ids, mut d[0..1]) is .None
+    assert packed_within(1, points, links, [0.0], 1.0, mut ids[0..1], mut d) is .None
+    assert packed_count(1, points, links, [std.f64.INFINITY], 1.0) is .None
+    assert packed_count(1, points, links, [0.0], -1.0) is .None
+    assert packed_count(1, points, links, [0.0], std.f64.INFINITY) is .None
+    assert packed_dbscan(1, points, links, 1.0, 0) is .None
+    assert ids[0] == 99 && ids[1] == 99 && d[0] == -1.0 && d[1] == -1.0
+}
