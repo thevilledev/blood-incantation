@@ -1,0 +1,122 @@
+/// Caller-owned KD-tree. points holds row-major points in partition order.
+/// links holds one source ID per row, then the split axis per row or dim for
+/// leaf rows. Internal rows are the midpoints of their half-open ranges.
+namespace incantation.kdtree
+
+/// Buffer lengths in elements.
+@derive(Copy, Eq)
+pub struct Size { pub points: u64, pub links: u64 }
+
+/// Reject zero dimensions and sizes that overflow byte counts.
+pub fn packed_size(count: u64, dim: u64) -> Option<Size> {
+    if dim == 0 || count > std.u64.MAX / 16 || count > std.u64.MAX / 8 / dim { return .None }
+    .Some(Size { points: count * dim, links: 2 * count })
+}
+
+priv fn shape(dim: u64, points: [f64], links: [u64]) -> bool {
+    let .Some(size) = packed_size(links.len() / 2, dim) else { return false }
+    points.len() == size.points && links.len() == size.links
+}
+
+/// Build from finite row-major coordinates into exact-sized buffers.
+/// Failure leaves both output arrays unchanged.
+pub fn packed_build(items: [f64], dim: u64, mut points: [f64], mut links: [u64]) -> bool {
+    if !shape(dim, points, links) || items.len() != points.len() || !finite(items) { return false }
+    let n = links.len() / 2
+    for i: u64 in 0..n {
+        links[i] = i
+        links[n + i] = dim
+    }
+    let stack: Vec<Span> = [Span { lo: 0, hi: n }]
+    while stack.try_pop() is .Some(node) {
+        if node.hi - node.lo <= LEAF_SIZE { continue }
+        let mid = node.lo + (node.hi - node.lo) / 2
+        let axis = widest(items, dim, links[node.lo..node.hi])
+        median(items, dim, mut links[0..n], node, axis, mid)
+        links[n + mid] = axis
+        stack.push(Span { lo: mid + 1, hi: node.hi })
+        stack.push(Span { lo: node.lo, hi: mid })
+    }
+    for i: u64 in 0..n {
+        for j: u64 in 0..dim { points[i * dim + j] = items[links[i] * dim + j] }
+    }
+    true
+}
+
+/// Check copied or loaded arrays once before reuse. Verify all IDs and
+/// axes, and all points on both sides of each split, including ties.
+pub fn packed_valid(dim: u64, points: [f64], links: [u64]) -> bool {
+    if !shape(dim, points, links) || !finite(points) { return false }
+    let n = links.len() / 2
+    let seen: Vec<u8> = Vec.filled(n, 0)
+    for i: u64 in 0..n {
+        let id = links[i]
+        if id >= n || seen[id] != 0 { return false }
+        seen[id] = 1
+    }
+    let stack: Vec<Span> = [Span { lo: 0, hi: n }]
+    while stack.try_pop() is .Some(node) {
+        if node.hi - node.lo <= LEAF_SIZE {
+            for i: u64 in node.lo..node.hi {
+                if links[n + i] != dim { return false }
+            }
+            continue
+        }
+        let mid = node.lo + (node.hi - node.lo) / 2
+        let axis = links[n + mid]
+        if axis >= dim { return false }
+        let split = points[mid * dim + axis]
+        for i: u64 in node.lo..mid {
+            if points[i * dim + axis] > split { return false }
+        }
+        for i: u64 in mid + 1..node.hi {
+            if points[i * dim + axis] < split { return false }
+        }
+        stack.push(Span { lo: mid + 1, hi: node.hi })
+        stack.push(Span { lo: node.lo, hi: mid })
+    }
+    true
+}
+
+priv fn write_hits(keys: [Key], mut ids: [u64], mut distances: [f64]) -> Option<u64> {
+    if keys.len() > ids.len() || keys.len() > distances.len() { return .None }
+    for i: u64 in 0..keys.len() {
+        ids[i] = keys[i].id
+        distances[i] = std.f64.from_bits(keys[i].bits)
+    }
+    .Some(keys.len())
+}
+
+/// Write up to k original IDs and squared distances, ordered by distance
+/// then ID. Built or validated arrays must remain unchanged. No writes on error.
+pub fn packed_nearest(dim: u64, points: [f64], links: [u64], query: [f64], k: u64,
+    mut ids: [u64], mut distances: [f64]) -> Option<u64> {
+    if !shape(dim, points, links) { return .None }
+    let n = std.num.min(k, links.len() / 2)
+    if n > ids.len() || n > distances.len() { return .None }
+    let .Some(keys) = nearest_keys(dim, points, links, query, k) else { return .None }
+    write_hits(keys, mut ids, mut distances)
+}
+
+/// Count points within an inclusive, unsquared radius without storing hits.
+/// Use unchanged buffers from packed_build or packed_valid.
+pub fn packed_count(dim: u64, points: [f64], links: [u64], query: [f64], radius: f64) -> Option<u64> {
+    if !shape(dim, points, links) || !radius_valid(dim, query, radius) { return .None }
+    let count: u64 = 0
+    let limit = radius_key(radius)
+    let ok = walk(dim, points, links, query, limit) { _ =>
+        count += 1
+        limit
+    }
+    if ok { .Some(count) } else { .None }
+}
+
+/// Same ordering and outputs as packed_nearest, for all rows within an
+/// inclusive, unsquared radius. No partial writes on insufficient capacity.
+pub fn packed_within(dim: u64, points: [f64], links: [u64], query: [f64], radius: f64,
+    mut ids: [u64], mut distances: [f64]) -> Option<u64> {
+    if !shape(dim, points, links) || !radius_valid(dim, query, radius) { return .None }
+    let .Some(keys) = neighborhood(dim, points, links, query, radius_key(radius)) else { return .None }
+    keys.sort()
+    write_hits(keys, mut ids, mut distances)
+}
