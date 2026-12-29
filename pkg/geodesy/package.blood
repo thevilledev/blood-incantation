@@ -1,0 +1,5 @@
+Package {
+    name: "incantation.geodesy"
+    src: "."
+    caps: []
+}

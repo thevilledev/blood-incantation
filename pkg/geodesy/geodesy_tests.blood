@@ -1,0 +1,64 @@
+namespace incantation.geodesy
+
+priv fn ll(lon: f64, lat: f64) -> LonLat { LonLat { lon, lat } }
+
+test "Helsinki agrees with PROJ and the full XYZ world round trips" {
+    let .Some(h) = mercator(ll(24.9384, 60.1699)) else { assert false; return }
+    assert (h.x - 2776129.9891989734).abs() < 1e-7
+    assert (h.y - 8437661.782002585).abs() < 1e-7
+    let lons: Vec<f64> = [-180.0, -0.00001, 0.0, 10.0, 180.0]
+    let lats: Vec<f64> = [-MAX_LAT, -60.0, 0.0, 0.00001, MAX_LAT]
+    for lon in lons {
+        for lat in lats {
+            let .Some(xy) = mercator(ll(lon, lat)) else { assert false; return }
+            let .Some(p) = inverse_mercator(xy) else { assert false; return }
+            assert (p.lon - lon).abs() < 1e-12 && (p.lat - lat).abs() < 1e-12
+        }
+    }
+    assert mercator(ll(180.01, 0.0)) is .None
+    assert mercator(ll(0.0, 86.0)) is .None
+    assert inverse_mercator(XY { x: 0.0, y: std.f64.NAN }) is .None
+}
+
+test "XYZ addresses meet exactly and y goes south" {
+    let .Some(world) = tile_bounds(0, 0, 0) else { assert false; return }
+    assert world.west == -EXTENT && world.east == EXTENT
+    let .Some(a) = tile_bounds(1, 0, 0) else { assert false; return }
+    let .Some(b) = tile_bounds(1, 1, 1) else { assert false; return }
+    assert a.east == b.west && a.south == b.north && a.south == 0.0
+    assert tile_bounds(1, 2, 0) is .None
+    assert tile_bounds(31, 0, 0) is .None
+    assert tile_bounds(30, 1073741823, 0) is .Some(_)
+}
+
+test "cross the date line in either direction without extra fragments on the seam" {
+    let directions: Vec<f64> = [-1.0, 1.0]
+    for sign in directions {
+        let a = ll(sign * 179.0, 10.0)
+        let b = ll(-sign * 178.0, 16.0)
+        let .Some(pair) = split_antimeridian(a, b) else { assert false; return }
+        let (first, extra) = pair
+        let .Some(second) = extra else { assert false; return }
+        assert first.b.lon == sign * 180.0 && first.b.lat == 12.0
+        assert second.a.lon == -first.b.lon && second.a.lat == 12.0
+        let .Some(single) = split_antimeridian(first.b, b) else { assert false; return }
+        let (s, tail) = single
+        assert s.a.lon == second.a.lon && tail is .None
+    }
+    assert split_antimeridian(ll(0.0, -91.0), ll(0.0, 0.0)) is .None
+}
+
+test "WGS84 ellipsoidal height, ECEF and local tangent frame" {
+    let p = ll(24.9384, 60.1699)
+    let .Some(q) = ecef(p, 42.0) else { assert false; return }
+    assert (q.x - 2884153.3169877226).abs() < 1e-7
+    assert (q.y - 1341129.5992689887).abs() < 1e-7
+    assert (q.z - 5509953.846047912).abs() < 1e-7
+    let .Some(frame) = Frame.new(p, 32.0) else { assert false; return }
+    let .Some(d) = frame.to_enu(q) else { assert false; return }
+    assert d.x.abs() < 1e-8 && d.y.abs() < 1e-8 && (d.z - 10.0).abs() < 1e-8
+    let .Some(origin) = Frame.new(ll(0.0, 0.0), 0.0) else { assert false; return }
+    let .Some(v) = origin.to_enu(XYZ { x: RADIUS + 3.0, y: 1.0, z: 2.0 }) else { assert false; return }
+    assert v.x == 1.0 && v.y == 2.0 && v.z == 3.0
+    assert ecef(p, std.f64.INFINITY) is .None
+}
