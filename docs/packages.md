@@ -96,3 +96,5 @@ from a spatial index to `Sample.consider`.
 | [cochange](cochange.md) | Rank files that change together and export weighted pairs for clustering |
 | [heapsnapshot](heapsnapshot.md) | Read V8 heap snapshots, compute dominators and retained sizes, trace retaining paths and compare growth |
 | [ptx](ptx.md) | Generate packed f32 projection and single-token transformer PTX |
+
+[Affine transforms and rotations](transforms.md)

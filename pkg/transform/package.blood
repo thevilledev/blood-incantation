@@ -1,0 +1,6 @@
+Package {
+    name: "incantation.transform"
+    version: "0.2.0"
+    src: "."
+    caps: []
+}
