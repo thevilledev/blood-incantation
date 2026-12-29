@@ -1,0 +1,34 @@
+namespace incantation.transform
+
+test "one affine matrix matches scalar application down to signed zero" {
+    let a: Vec<f64> = [1.0,1.0,-1e16, -0.0,0.0,-0.0]
+    let b: Vec<f64> = [1.0,1.0,1.0,-1e16, -0.0,0.0,-0.0,-0.0, 3.0,0.25,-2.0,4.0]
+    let src: Vec<f64> = [1e16,1.0,-0.0, 0.0,-1.0,2.0]
+    let out: Vec<f64> = Vec.filled(6,0.0)
+    let scalar: Vec<f64> = Vec.filled(3,0.0)
+    for vector in [true,false] {
+        assert apply_batch(a,src,vector,mut out)
+        for i: u64 in 0..3 {
+            assert apply(a,src[2*i..2*i+2],vector,mut scalar[0..2])
+            for j: u64 in 0..2 { assert out[2*i+j].to_bits() == scalar[j].to_bits() }
+        }
+        assert apply_batch(b,src,vector,mut out)
+        for i: u64 in 0..2 {
+            assert apply(b,src[3*i..3*i+3],vector,mut scalar)
+            for j: u64 in 0..3 { assert out[3*i+j].to_bits() == scalar[j].to_bits() }
+        }
+    }
+}
+
+test "batch application validates widths, ignored translations and overflow" {
+    let a: Vec<f64> = [2.0,0.0,0.0,0.0,1.0,0.0]
+    let out: Vec<f64> = Vec.filled(2,0.0)
+    assert apply_batch(a,[],false,mut out[0..0])
+    assert !apply_batch(a[0..5],[1.0,2.0],false,mut out)
+    assert !apply_batch(a,[1.0],false,mut out[0..1])
+    assert !apply_batch(a,[1.0,2.0],false,mut out[0..1])
+    assert !apply_batch(a,[1e308,1.0],false,mut out)
+    assert !apply_batch(a,[std.f64.NAN,1.0],true,mut out)
+    a[2] = std.f64.INFINITY
+    assert !apply_batch(a,[1.0,2.0],true,mut out)
+}

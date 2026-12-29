@@ -1,0 +1,33 @@
+namespace incantation.transform
+
+/// Apply one row-major affine transform to interleaved points or vectors.
+/// A false result invalidates the entire destination. As in apply, add
+/// translation first so that large cancellations and signed zeros agree.
+pub fn apply_batch(matrix: [f64], src: [f64], vector: bool, mut out: [f64]) -> bool {
+    if out.len() != src.len() || !valid(matrix) { return false }
+    if matrix.len() == 6 && src.len()%2 == 0 {
+        let tx = if vector { 0.0 } else { matrix[2] }
+        let ty = if vector { 0.0 } else { matrix[5] }
+        for i: u64 in 0..src.len()/2 {
+            let x = src[2*i]
+            let y = src[2*i+1]
+            out[2*i] = tx + matrix[0]*x + matrix[1]*y
+            out[2*i+1] = ty + matrix[3]*x + matrix[4]*y
+        }
+    } else if matrix.len() == 12 && src.len()%3 == 0 {
+        let tx = if vector { 0.0 } else { matrix[3] }
+        let ty = if vector { 0.0 } else { matrix[7] }
+        let tz = if vector { 0.0 } else { matrix[11] }
+        for i: u64 in 0..src.len()/3 {
+            let x = src[3*i]
+            let y = src[3*i+1]
+            let z = src[3*i+2]
+            out[3*i] = tx + matrix[0]*x + matrix[1]*y + matrix[2]*z
+            out[3*i+1] = ty + matrix[4]*x + matrix[5]*y + matrix[6]*z
+            out[3*i+2] = tz + matrix[8]*x + matrix[9]*y + matrix[10]*z
+        }
+    } else { return false }
+    // Every component participates in every dot product, including zero
+    // coefficients. Nonfinite coordinates therefore cannot yield finite rows.
+    valid(out)
+}
