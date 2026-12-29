@@ -23,4 +23,10 @@ test "caller-owned R-tree round trip" {
     let ids: Vec<u64> = Vec.filled(n, 0)
     assert incantation.rtree.packed_intersecting(3, copy_boxes, copy_links, query, mut ids) == .Some(2)
     assert n == 2 && ids[0] == 1 && ids[1] == 2
+    let .Some(hits) = incantation.rtree.packed_nearest(3, copy_boxes, copy_links, 1.0, 1.0, 8)
+        else { assert false; return }
+    assert hits.len() == 3
+    assert hits[0].id == 1 && hits[0].distance == 0.0
+    assert hits[1].id == 2 && hits[1].distance == 0.0
+    assert hits[2].id == 0 && hits[2].distance == 4.0
 }

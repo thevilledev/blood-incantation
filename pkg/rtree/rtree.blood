@@ -107,32 +107,51 @@ pub fn Tree.intersecting(t: Tree, query: Rect) -> Vec<u64> {
 @derive(Copy, Eq, Ord)
 priv struct Candidate { priv bits: u64, priv id: u64, priv index: u64 }
 
-priv fn candidate(t: Tree, index: u64, x: f64, y: f64) -> Candidate {
-    let r = read_rect(t.boxes, index)
+priv fn candidate(count: u64, boxes: [f64], links: [u64], index: u64, x: f64, y: f64) -> Option<Candidate> {
+    let r = read_rect(boxes, index)
+    if links[index] >= count || !valid(r) { return .None }
     let dx = x - std.num.clamp(x, r.min_x, r.max_x)
     let dy = y - std.num.clamp(y, r.min_y, r.max_y)
-    Candidate { bits: (dx * dx + dy * dy).to_bits(), id: t.links[index], index }
+    .Some(Candidate { bits: (dx * dx + dy * dy).to_bits(), id: links[index], index })
 }
 
 /// Up to k boxes by squared point-to-box distance, then ID. Non-finite
 /// queries return no neighbors. Squared distances can overflow to infinity.
 pub fn Tree.nearest(t: Tree, x: f64, y: f64, k: u64) -> Vec<Neighbor> {
-    if !x.is_finite() || !y.is_finite() || k == 0 || t.count == 0 { return [] }
+    packed_nearest(t.count, t.boxes, t.links, x, y, k) ?? []
+}
+
+/// Search unchanged packed_build or packed_valid buffers. Return min(k, count)
+/// neighbors in ascending squared point-to-box distance, then original ID.
+/// A non-finite query or malformed node encountered during search gives None.
+pub fn packed_nearest(count: u64, boxes: [f64], links: [u64], x: f64, y: f64, k: u64) -> Option<Vec<Neighbor>> {
+    let nodes = boxes.len() / 4
+    if !x.is_finite() || !y.is_finite() || boxes.len() % 4 != 0 || count > nodes { return .None }
+    if links.len() != nodes + 2 * (nodes - count) || (count == 0 && nodes != 0) { return .None }
+    if count == 0 || k == 0 { return .Some([]) }
+    let .Some(root) = candidate(count, boxes, links, nodes - 1, x, y) else { return .None }
     let queue: std.BinaryHeap<std.Reverse<Candidate>> = std.BinaryHeap.new()
-    let nodes = t.boxes.len() / 4
-    queue.push(std.Reverse.new(candidate(t, nodes - 1, x, y)))
+    queue.push(std.Reverse.new(root))
+    // Bound the work even if a damaged range schedules a subtree twice.
+    let remaining = nodes - 1
     let result: Vec<Neighbor> = []
     while queue.pop() is .Some(entry) {
         let c = entry.value
-        if c.index < t.count {
+        if c.index < count {
             result.push(Neighbor { id: c.id, distance: std.f64.from_bits(c.bits) })
             if result.len() == k { break }
         } else {
-            let at = child_offset(t.count, nodes, c.index)
-            for i: u64 in t.links[at]..t.links[at + 1] {
-                queue.push(std.Reverse.new(candidate(t, i, x, y)))
+            let at = child_offset(count, nodes, c.index)
+            let first = links[at]
+            let end = links[at + 1]
+            if first >= end || end > c.index || end - first > remaining { return .None }
+            remaining -= end - first
+            for i: u64 in first..end {
+                let .Some(child) = candidate(count, boxes, links, i, x, y) else { return .None }
+                queue.push(std.Reverse.new(child))
             }
         }
     }
-    result
+    if result.len() != std.num.min(k, count) { return .None }
+    .Some(move result)
 }

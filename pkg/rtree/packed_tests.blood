@@ -1,5 +1,27 @@
 namespace incantation.rtree
 
+test "packed nearest handles empty batches and rejects damaged traversal paths" {
+    let .Some(empty) = packed_nearest(0, [], [], 1.0, 1.0, 8) else { assert false; return }
+    assert empty.is_empty()
+    let items: Vec<f64> = [2.0, 0.0, 2.0, 0.0, -2.0, 0.0, -2.0, 0.0]
+    let boxes: Vec<f64> = Vec.filled(12, 0.0)
+    let links: Vec<u64> = Vec.filled(5, 0)
+    assert packed_build(items, 2, mut boxes, mut links)
+    let .Some(zero) = packed_nearest(2, boxes, links, 0.0, 0.0, 0) else { assert false; return }
+    assert zero.is_empty()
+    let .Some(one) = packed_nearest(2, boxes, links, 0.0, 0.0, 1) else { assert false; return }
+    assert one.len() == 1 && one[0].id == 0 && one[0].distance == 4.0
+    let nan = std.f64.from_bits(0x7ff8000000000000)
+    assert packed_nearest(2, boxes, links, nan, 0.0, 1) is .None
+    assert packed_nearest(2, boxes[0..11], links, 0.0, 0.0, 1) is .None
+    assert packed_nearest(2, boxes, links[0..4], 0.0, 0.0, 1) is .None
+    links[4] = 3
+    assert packed_nearest(2, boxes, links, 0.0, 0.0, 1) is .None
+    links[4] = 2
+    links[0] = 2
+    assert packed_nearest(2, boxes, links, 0.0, 0.0, 1) is .None
+}
+
 priv fn compare_packed(items: [Rect], node_size: u64, queries: [Rect]) {
     let flat: Vec<f64> = []
     for r in items {
