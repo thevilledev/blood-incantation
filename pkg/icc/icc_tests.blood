@@ -112,6 +112,22 @@ test "destination black fit maps black to the table toe and leaves white alone" 
     assert approx(out[0], 0.1, 0.002)
 }
 
+test "BPC accepts a one-way output profile without fabricating a reverse transform" {
+    let dst = Profile.srgb()
+    dst.version_major = 2
+    dst.r_xyz = .None
+    dst.b2a[0] = .Some(LutStage {
+        in_ch: 3, out_ch: 3, is_v4_btoa: false, is_v4_atob: false, is_v2_lab_pcs: false,
+        matrix: .None, matrix_bias: [0.0; 3], a_curves: [], m_curves: [], b_curves: [], clut: .None,
+    })
+    for intent in [Intent.Perceptual, .RelativeColorimetric, .Saturation] {
+        let t = Transform.new_bpc(Profile.srgb(), dst, intent)?
+        let out: [f64; 3] = [0.0; 3]
+        t.convert_pixel([1.0; 3], mut out)
+        assert approx(out[1], 0.5, 0.001)
+    }
+}
+
 test "srgb to display p3 and back" {
     let srgb = parse(encode_srgb_icc())?
     let p3 = parse(encode_display_p3_icc())?

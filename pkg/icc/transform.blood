@@ -493,6 +493,10 @@ priv fn black_point(p: Profile, intent: Intent) -> (f64, f64, f64) fails { Error
 priv fn dest_black_point(p: Profile, intent: Intent) -> (f64, f64, f64) fails { Error } {
     if p.version_major >= 4 && intent != .RelativeColorimetric { return black_point(p, intent)? }
     if pick_lut(p.b2a, intent).is_none() || !(p.color_space == .Gray || p.color_space == .Rgb || p.color_space == .Cmyk) { return black_point(p, intent)? }
+    // Output-only profiles cannot supply a round trip. Use PCS black instead.
+    if pick_lut(p.a2b, .RelativeColorimetric).is_none() && !has_matrix_trc(p) && !(p.color_space == .Gray && p.k_trc.is_some()) {
+        return (0.0, 0.0, 0.0)
+    }
     let rel = intent == .RelativeColorimetric
     let first: (f64, f64, f64) = if rel { black_point(p, intent)? } else { (0.0, 0.0, 0.0) }
     let lab0: (f64, f64, f64) = if rel { xyz_d50_to_lab(first.0, first.1, first.2) } else { (0.0, 0.0, 0.0) }
