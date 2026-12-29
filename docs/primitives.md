@@ -14,3 +14,12 @@ The planar segment binding returns two points. They coincide for a
 single contact, delimit an overlap in lexicographic order, and are all
 NaN for disjoint segments. Classification uses exact orientation signs.
 Constructed intersection coordinates are rounded.
+
+## Ray batches
+
+Use `incantation.geometry3d.ray_plane_batch(origin, directions, point, normal, mut out)`
+for rays starting at one origin against a fixed plane. Pass interleaved
+direction triples and one output slot per ray. Directions need not have unit
+length. A zero denominator or a negative parameter produces NaN. Invalid
+lengths, a zero normal or nonfinite inputs return false. Discard the output
+on failure.

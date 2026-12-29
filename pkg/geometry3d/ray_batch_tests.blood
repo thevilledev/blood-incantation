@@ -1,0 +1,29 @@
+namespace incantation.geometry3d
+
+test "ray plane batches retain zero signs and exact forward hits" {
+    let o = V { x: 0.0, y: 1.0, z: 2.0 }
+    let n = V { x: 1.0, y: -2.0, z: 4.0 }
+    let dirs: Vec<f64> = [2.0,1.0,0.0, 0.0,0.0,-1.0, 1.0,0.0,1.0,
+                            0.0,-0.0,0.0, 2.0,1.0,1e-14]
+    let out: Vec<f64> = Vec.filled(5,0.0)
+    for p in [o,o.sub(n),o.add(n)] {
+        assert ray_plane_batch(o,dirs,p,n,mut out)
+        for i: u64 in 0..5 {
+            let t = plane(o,V.read(dirs[3*i..3*i+3]),p,n) ?? -1.0
+            if t >= 0.0 { assert out[i].to_bits() == t.to_bits() }
+            else { assert out[i].is_nan() }
+        }
+    }
+}
+
+test "ray plane batch checks all coordinates and widths" {
+    let o = V { x: 0.0, y: 0.0, z: 0.0 }
+    let p = V { x: 1.0, y: 0.0, z: 0.0 }
+    let out: Vec<f64> = [0.0]
+    assert ray_plane_batch(o,[],p,p,mut out[0..0])
+    assert !ray_plane_batch(o,[1.0,2.0],p,p,mut out)
+    assert !ray_plane_batch(o,[1.0,2.0,3.0],p,p,mut out[0..0])
+    assert !ray_plane_batch(o,[1.0,2.0,3.0],p,o,mut out)
+    assert !ray_plane_batch(o,[1.0,2.0,std.f64.NAN],p,p,mut out)
+    assert !ray_plane_batch(o,[1.0,2.0,3.0],p.scale(std.f64.INFINITY),p,mut out)
+}

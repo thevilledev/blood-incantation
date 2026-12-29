@@ -1,0 +1,23 @@
+namespace incantation.geometry3d
+
+/// Cast interleaved directions from one origin against one plane.
+/// A parallel ray or a hit behind the origin produces NaN. A false
+/// return indicates invalid input and invalidates the entire destination.
+pub fn ray_plane_batch(origin: V, directions: [f64], point: V, normal: V, mut out: [f64]) -> bool {
+    if directions.len()%3 != 0 || out.len() != directions.len()/3 ||
+        !finite_vector(origin) || !finite_vector(point) || !finite_vector(normal) ||
+        normal.norm() == 0.0 { return false }
+    let numerator = point.sub(origin).dot(normal)
+    for i: u64 in 0..out.len() {
+        let d = V.read(directions[3*i..3*i+3])
+        if !finite_vector(d) { return false }
+        let den = d.dot(normal)
+        let t = if den == 0.0 { -1.0 } else { numerator/den }
+        out[i] = if t >= 0.0 { t } else { std.f64.NAN }
+    }
+    true
+}
+
+priv fn finite_vector(v: V) -> bool {
+    v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
+}
