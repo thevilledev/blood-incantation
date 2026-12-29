@@ -1,0 +1,197 @@
+/// Caller-owned Hilbert R-tree. Nodes are consecutive, leaves first and root last.
+/// boxes holds four f64s per node (min_x, min_y, max_x, max_y). links starts with
+/// one minimum input ID per node, then a pair (first, end) per internal node
+/// giving its half-open range of children in the previous level.
+namespace incantation.rtree
+
+/// Exact buffer lengths, in elements.
+@derive(Copy, Eq)
+pub struct Size { pub boxes: u64, pub links: u64 }
+
+/// Rejects fanout below two or a buffer too large to address in bytes.
+pub fn packed_size(count: u64, node_size: u64) -> Option<Size> {
+    if node_size < 2 { return .None }
+    let nodes = count
+    let width = count
+    while width > 1 {
+        width = (width - 1) / node_size + 1
+        nodes = nodes.checked_add(width) catch { std.Overflow {} => { return .None } }
+    }
+    if nodes > std.u64.MAX / 32 { return .None }
+    .Some(Size { boxes: 4 * nodes, links: nodes + 2 * (nodes - count) })
+}
+
+priv fn child_offset(count: u64, nodes: u64, index: u64) -> u64 {
+    nodes + 2 * (index - count)
+}
+
+priv fn read_rect(boxes: [f64], i: u64) -> Rect {
+    Rect { min_x: boxes[4 * i], min_y: boxes[4 * i + 1], max_x: boxes[4 * i + 2], max_y: boxes[4 * i + 3] }
+}
+
+priv fn write_rect(mut boxes: [f64], i: u64, r: Rect) {
+    boxes[4 * i] = r.min_x
+    boxes[4 * i + 1] = r.min_y
+    boxes[4 * i + 2] = r.max_x
+    boxes[4 * i + 3] = r.max_y
+}
+
+@derive(Copy)
+priv struct Group { priv bounds: Rect, priv min_id: u64 }
+
+priv fn cover(boxes: [f64], links: [u64], first: u64, end: u64) -> Group {
+    let bounds = read_rect(boxes, first)
+    let min_id = links[first]
+    for i: u64 in first + 1..end {
+        extend(mut bounds, read_rect(boxes, i))
+        min_id = std.num.min(min_id, links[i])
+    }
+    Group { bounds, min_id }
+}
+
+priv fn build(count: u64, node_size: u64, mut boxes: [f64], mut links: [u64], item: (u64) -> Rect) -> bool {
+    if count == 0 { return true }
+    let extent = item(0)
+    for i: u64 in 0..count {
+        let r = item(i)
+        if !valid(r) { return false }
+        extend(mut extent, r)
+    }
+    let order: Vec<Position> = Vec.with_capacity(count)
+    for id: u64 in 0..count {
+        let r = item(id)
+        let x = coordinate(r.min_x, r.max_x, extent.min_x, extent.max_x)
+        let y = coordinate(r.min_y, r.max_y, extent.min_y, extent.max_y)
+        order.push(Position { key: hilbert(x, y), id })
+    }
+    order.sort()
+    for i: u64 in 0..count {
+        let id = order[i].id
+        write_rect(mut boxes, i, item(id))
+        links[i] = id
+    }
+    let nodes = boxes.len() / 4
+    let first: u64 = 0
+    let parent = count
+    while parent < nodes {
+        let limit = parent
+        while first < limit {
+            let end = first + std.num.min(node_size, limit - first)
+            let group = cover(boxes, links, first, end)
+            write_rect(mut boxes, parent, group.bounds)
+            links[parent] = group.min_id
+            let at = child_offset(count, nodes, parent)
+            links[at] = first
+            links[at + 1] = end
+            first = end
+            parent += 1
+        }
+    }
+    true
+}
+
+/// Build from flat (min_x, min_y, max_x, max_y) rows. Both output lengths
+/// must match packed_size exactly. Leaves both buffers unchanged on failure.
+pub fn packed_build(items: [f64], node_size: u64, mut boxes: [f64], mut links: [u64]) -> bool {
+    if items.len() % 4 != 0 { return false }
+    let count = items.len() / 4
+    let .Some(size) = packed_size(count, node_size) else { return false }
+    if boxes.len() != size.boxes || links.len() != size.links { return false }
+    build(count, node_size, mut boxes, mut links) { i => read_rect(items, i) }
+}
+
+/// Validate a copied or loaded tree once before querying. Leaf IDs must be a
+/// permutation, each parent must cover precisely its children and all offsets
+/// must follow the packed levels for this fanout. The leaves define the data.
+pub fn packed_valid(count: u64, node_size: u64, boxes: [f64], links: [u64]) -> bool {
+    let .Some(size) = packed_size(count, node_size) else { return false }
+    if boxes.len() != size.boxes || links.len() != size.links { return false }
+    let seen: Vec<u8> = Vec.filled(count, 0)
+    for i: u64 in 0..count {
+        let id = links[i]
+        if id >= count || seen[id] != 0 || !valid(read_rect(boxes, i)) { return false }
+        seen[id] = 1
+    }
+    let nodes = boxes.len() / 4
+    let first: u64 = 0
+    let parent = count
+    while parent < nodes {
+        let limit = parent
+        while first < limit {
+            let end = first + std.num.min(node_size, limit - first)
+            let at = child_offset(count, nodes, parent)
+            if links[at] != first || links[at + 1] != end { return false }
+            let group = cover(boxes, links, first, end)
+            if read_rect(boxes, parent) != group.bounds || links[parent] != group.min_id { return false }
+            first = end
+            parent += 1
+        }
+    }
+    true
+}
+
+// One pending range per level. Fanout >= 2 and a 64-bit address space
+// guarantee fewer than 64 levels. Even corrupt offsets cannot cycle or
+// schedule more than one tree's worth of work.
+priv fn visit_packed(count: u64, boxes: [f64], links: [u64], query: Rect, visit: (u64) -> bool) -> bool {
+    let nodes = boxes.len() / 4
+    if !valid(query) || boxes.len() % 4 != 0 || count > nodes { return false }
+    if links.len() != nodes + 2 * (nodes - count) { return false }
+    if count == 0 { return nodes == 0 }
+    let starts: [u64; 64] = [0u64; 64]
+    let ends: [u64; 64] = [0u64; 64]
+    let depth: u64 = 0
+    starts[0] = nodes - 1
+    ends[0] = nodes
+    let remaining = nodes - 1
+    loop {
+        if starts[depth] == ends[depth] {
+            if depth == 0 { return true }
+            depth -= 1
+            continue
+        }
+        let index = starts[depth]
+        starts[depth] += 1
+        if !overlaps(read_rect(boxes, index), query) { continue }
+        if index < count {
+            if links[index] >= count || !visit(links[index]) { return false }
+        } else {
+            let at = child_offset(count, nodes, index)
+            let first = links[at]
+            let end = links[at + 1]
+            if first >= end || end > index || end - first > remaining || depth == 63 { return false }
+            remaining -= end - first
+            depth += 1
+            starts[depth] = first
+            ends[depth] = end
+        }
+    }
+}
+
+/// Number of boxes touching or overlapping query. Use unchanged buffers from
+/// packed_build or packed_valid. Invalid query rectangles return None.
+pub fn packed_count(count: u64, boxes: [f64], links: [u64], query: Rect) -> Option<u64> {
+    let hits: u64 = 0
+    let ok = visit_packed(count, boxes, links, query) { _ =>
+        hits += 1
+        true
+    }
+    if ok { .Some(hits) } else { .None }
+}
+
+/// Write touching or overlapping IDs in ascending order and return how many.
+/// As with packed_count, buffers must be built or validated and unchanged.
+/// Invalid queries and insufficient capacity return None without writing.
+pub fn packed_intersecting(count: u64, boxes: [f64], links: [u64], query: Rect, mut ids: [u64]) -> Option<u64> {
+    let .Some(hits) = packed_count(count, boxes, links, query) else { return .None }
+    if hits == 0 { return .Some(0) }
+    if hits > ids.len() { return .None }
+    let next: u64 = 0
+    let _ = visit_packed(count, boxes, links, query) { id =>
+        ids[next] = id
+        next += 1
+        true
+    }
+    std.slice.sort_u64(mut ids[0..hits])
+    .Some(hits)
+}

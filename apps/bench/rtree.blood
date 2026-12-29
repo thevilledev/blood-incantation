@@ -34,7 +34,7 @@ priv fn scan_window(items: [incantation.rtree.Rect], q: incantation.rtree.Rect) 
 }
 
 priv fn run_rtree() needs { std.sys.Stdio } fails { std.sys.IoError, std.Overflow } {
-    let sizes: Vec<u64> = [100000, 1000000]
+    let sizes: Vec<u64> = [10000, 100000, 1000000]
     for n in sizes {
         let items: Vec<incantation.rtree.Rect> = Vec.with_capacity(n)
         for i: u64 in 0..n {
@@ -61,5 +61,57 @@ priv fn run_rtree() needs { std.sys.Stdio } fails { std.sys.IoError, std.Overflo
         assert tree.len() == n && hits == expected && neighbors.len() == 10
         for i: u64 in 0..10 { assert neighbors[i].id == ranked[i].id }
         report("rtree n=$n build_ns=$build window_ns=$window scan_window_ns=$flat_window nearest10_ns=$nearest scan_nearest10_ns=$flat_nearest")?
+        run_packed(items, q, expected)?
     }
+}
+
+priv fn run_packed(items: [incantation.rtree.Rect], q: incantation.rtree.Rect, expected: Vec<u64>) needs { std.sys.Stdio } fails { std.sys.IoError, std.Overflow } {
+    let n = items.len()
+    let flat: Vec<f64> = Vec.with_capacity(4 * n)
+    for r in items {
+        flat.push(r.min_x)
+        flat.push(r.min_y)
+        flat.push(r.max_x)
+        flat.push(r.max_y)
+    }
+    let .Some(size) = incantation.rtree.packed_size(n, 16) else { fail std.Overflow {} }
+    let boxes: Vec<f64> = Vec.filled(size.boxes, 0.0)
+    let links: Vec<u64> = Vec.filled(size.links, 0)
+    let start = std.perf.now_ns()
+    let built = incantation.rtree.packed_build(flat, 16, mut boxes, mut links)
+    let build = std.perf.now_ns() - start
+    assert built
+    let before = std.perf.now_ns()
+    let valid = incantation.rtree.packed_valid(n, 16, boxes, links)
+    let validation = std.perf.now_ns() - before
+    assert valid
+    let ids: Vec<u64> = Vec.filled(expected.len(), 0)
+    assert incantation.rtree.packed_intersecting(n, boxes, links, q, mut ids) == .Some(expected.len())
+    assert ids == expected
+    let queries: Vec<incantation.rtree.Rect> = []
+    for i: u64 in 0..256 {
+        let x = (std.hash.mix64(2 * (n + i)) % 99000).to_f64()
+        let y = (std.hash.mix64(2 * (n + i) + 1) % 99000).to_f64()
+        queries.push(incantation.rtree.Rect { min_x: x, min_y: y, max_x: x + 1000.0, max_y: y + 1000.0 })
+    }
+    let total: u64 = 0
+    let largest: u64 = 0
+    let begin_count = std.perf.now_ns()
+    for window in queries {
+        let .Some(hits) = incantation.rtree.packed_count(n, boxes, links, window) else { fail std.Overflow {} }
+        total += hits
+        largest = std.num.max(largest, hits)
+    }
+    let count = (std.perf.now_ns() - begin_count) / queries.len()
+    let out: Vec<u64> = Vec.filled(largest, 0)
+    let written: u64 = 0
+    let begin_fill = std.perf.now_ns()
+    for window in queries {
+        let .Some(hits) = incantation.rtree.packed_intersecting(n, boxes, links, window, mut out) else { fail std.Overflow {} }
+        written += hits
+    }
+    let fill = (std.perf.now_ns() - begin_fill) / queries.len()
+    assert written == total
+    let bytes = 8 * (size.boxes + size.links)
+    report("rtree_packed n=$n index_bytes=$bytes build_ns=$build validate_ns=$validation queries=${queries.len()} hits=$total count_ns_per_query=$count fill_ns_per_query=$fill")?
 }

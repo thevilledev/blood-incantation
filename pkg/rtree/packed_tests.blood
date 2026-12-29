@@ -1,0 +1,137 @@
+namespace incantation.rtree
+
+priv fn compare_packed(items: [Rect], node_size: u64, queries: [Rect]) {
+    let flat: Vec<f64> = []
+    for r in items {
+        flat.push(r.min_x)
+        flat.push(r.min_y)
+        flat.push(r.max_x)
+        flat.push(r.max_y)
+    }
+    let count = items.len()
+    let .Some(size) = packed_size(count, node_size) else { assert false; return }
+    let boxes: Vec<f64> = Vec.filled(size.boxes, 0.0)
+    let links: Vec<u64> = Vec.filled(size.links, 0)
+    assert packed_build(flat, node_size, mut boxes, mut links)
+    assert packed_valid(count, node_size, boxes, links)
+    let .Some(tree) = Tree.build(items, node_size) else { assert false; return }
+    for q in queries {
+        let expected: Vec<u64> = []
+        for i: u64 in 0..count {
+            let r = items[i]
+            if !(r.max_x < q.min_x || r.min_x > q.max_x || r.max_y < q.min_y || r.min_y > q.max_y) {
+                expected.push(i)
+            }
+        }
+        let n = expected.len()
+        assert tree.intersecting(q) == expected
+        assert packed_count(count, boxes, links, q) == .Some(n)
+        let actual: Vec<u64> = Vec.filled(n + 1, std.u64.MAX)
+        assert packed_intersecting(count, boxes, links, q, mut actual) == .Some(n)
+        assert actual[n] == std.u64.MAX
+        actual.truncate(n)
+        assert actual == expected
+        if n > 0 {
+            let small: Vec<u64> = Vec.filled(n - 1, std.u64.MAX)
+            assert packed_intersecting(count, boxes, links, q, mut small) is .None
+            for id in small { assert id == std.u64.MAX }
+        }
+    }
+}
+
+test "packed empty, singleton, clusters, disjoint, touching and fully overlapping boxes" {
+    let origin = rect(0.0, 0.0, 0.0, 0.0)
+    let queries = [origin, rect(1.0, 1.0, 2.0, 2.0), rect(10.0, 0.0, 11.0, 3.0),
+        rect(100.0, 1.0, 200.0, 2.0), rect(-100.0, -100.0, 500.0, 500.0), rect(700.0, 0.0, 701.0, 1.0)]
+    compare_packed([], 16, queries)
+    compare_packed([origin], 16, queries)
+    let clustered: Vec<Rect> = []
+    let disjoint: Vec<Rect> = []
+    let all: Vec<Rect> = Vec.filled(257, origin)
+    for i: u64 in 0..257 {
+        let x = ((i % 3) * 100 + (std.hash.mix64(i) % 4)).to_f64()
+        let y = (std.hash.mix64(i + 1) % 4).to_f64()
+        clustered.push(rect(x, y, x + 1.0, y + 1.0))
+        disjoint.push(rect(i.to_f64(), 0.0, i.to_f64() + 0.5, 1.0))
+    }
+    let sizes: Vec<u64> = [2, 3, 16, std.u64.MAX]
+    for size in sizes {
+        compare_packed(clustered, size, queries)
+        compare_packed(disjoint, size, queries)
+        compare_packed(all, size, queries)
+    }
+}
+
+test "invalid lengths, overflow, inverted and non-finite rows leave outputs unchanged" {
+    assert packed_size(0, 1) is .None
+    assert packed_size(std.u64.MAX, 2) is .None
+    assert packed_size(std.u64.MAX / 32, 16) is .None
+    let boxes: Vec<f64> = Vec.filled(12, -1.0)
+    let links: Vec<u64> = Vec.filled(5, 99)
+    let items: Vec<f64> = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0]
+    assert !packed_build(items, 1, mut boxes, mut links)
+    assert !packed_build(items[0..7], 2, mut boxes, mut links)
+    assert !packed_build(items, 2, mut boxes[0..11], mut links)
+    assert !packed_build(items, 2, mut boxes, mut links[0..4])
+    items[7] = 1.0
+    assert !packed_build(items, 2, mut boxes, mut links)
+    items[7] = std.f64.INFINITY
+    assert !packed_build(items, 2, mut boxes, mut links)
+    items[7] = std.f64.from_bits(0x7ff8000000000000)
+    assert !packed_build(items, 2, mut boxes, mut links)
+    for x in boxes { assert x == -1.0 }
+    for x in links { assert x == 99 }
+    items[7] = 3.0
+    assert packed_build(items, 2, mut boxes, mut links)
+    let bad = rect(1.0, 0.0, 0.0, 1.0)
+    let ids: Vec<u64> = [77, 88]
+    assert packed_count(2, boxes, links, bad) is .None
+    assert packed_intersecting(2, boxes, links, bad, mut ids) is .None
+    assert ids[0] == 77 && ids[1] == 88
+}
+
+test "reject damaged offsets, leaf permutations, subtree minimum IDs and bounds" {
+    let items: Vec<f64> = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 5.0, 5.0]
+    let boxes: Vec<f64> = Vec.filled(24, 0.0)
+    let links: Vec<u64> = Vec.filled(12, 0)
+    assert packed_build(items, 2, mut boxes, mut links)
+    assert packed_valid(3, 2, boxes, links)
+    assert !packed_valid(3, 3, boxes, links)
+    assert !packed_valid(3, 2, boxes[0..23], links)
+    assert !packed_valid(3, 2, boxes, links[0..11])
+    let q = rect(0.0, 0.0, 5.0, 5.0)
+    let ids: Vec<u64> = [77, 88, 99]
+    for i: u64 in 0..links.len() {
+        let damaged = links.clone()
+        damaged[i] = std.u64.MAX
+        assert !packed_valid(3, 2, boxes, damaged)
+    }
+    let bad = links.clone()
+    bad[1] = bad[0]
+    assert !packed_valid(3, 2, boxes, bad)
+    // The root tries to revisit itself.
+    links[11] = 6
+    assert !packed_valid(3, 2, boxes, links)
+    assert packed_count(3, boxes, links, q) is .None
+    assert packed_intersecting(3, boxes, links, q, mut ids) is .None
+    assert ids[0] == 77 && ids[1] == 88 && ids[2] == 99
+    links[11] = 5
+    // Duplicate the group of the first parent at the second one.
+    links[8] = 0
+    links[9] = 2
+    assert !packed_valid(3, 2, boxes, links)
+    assert packed_count(3, boxes, links, q) is .None
+    assert packed_build(items, 2, mut boxes, mut links)
+    for i: u64 in 0..boxes.len() {
+        let damaged = boxes.clone()
+        damaged[i] = std.f64.from_bits(0x7ff8000000000000)
+        assert !packed_valid(3, 2, damaged, links)
+    }
+    boxes[20] = 0.5
+    assert !packed_valid(3, 2, boxes, links)
+    boxes[20] = -1.0
+    assert !packed_valid(3, 2, boxes, links)
+    boxes[20] = 0.0
+    boxes[0] = 8.0
+    assert !packed_valid(3, 2, boxes, links)
+}
