@@ -1,0 +1,89 @@
+namespace incantation.orbit
+
+/// Rotate interleaved states using one angle per row and a common rate.
+/// Discard the destination if any input or result is nonfinite.
+pub fn rotating_rows(states: [f64], angles: [f64], rate: f64, inverse: bool,
+        mut out: [f64]) -> bool {
+    if states.len() != out.len() || states.len()%6 != 0 ||
+            states.len()/6 != angles.len() || !rate.is_finite() { return false }
+    let sign = if inverse { 1.0 } else { -1.0 }
+    let omega = sign*rate
+    let total = pair(0.0)
+    for k: u64 in 0..angles.len()/2 {
+        let i = k*2
+        let j = 6*i
+        let t = pair(sign)*std.simd.f64x2.load_slice(angles,i)
+        let abs = std.simd.f64x2.to_array(std.simd.f64x2.abs(t))
+        if abs[0] >= 0.7853981633974482 || abs[1] >= 0.7853981633974482 {
+            return general(states,angles,rate,inverse,mut out)
+        }
+        let (s,c) = primary(t)
+        let (a,b) = columns(states,j)
+        let (z,d) = columns(states,j+2)
+        let (e,vz) = columns(states,j+4)
+        let x = c*a-s*b
+        let y = s*a+c*b
+        let vx = c*d-s*e-pair(omega)*y
+        let vy = s*d+c*e+pair(omega)*x
+        write_columns(x,y,mut out,j)
+        write_columns(z,vx,mut out,j+2)
+        write_columns(vy,vz,mut out,j+4)
+        // Each rotated position enters a velocity, even for zero rate.
+        // A nonfinite result propagates through this sum. Recheck scalar
+        // rows on overflow so that large, finite outputs stay valid.
+        let sum = (vx+vy)+(z+vz)
+        total = total+sum
+    }
+    let finite = (std.simd.f64x2.abs(total) < pair(std.f64.INFINITY))
+    let flags = std.simd.f64x2.to_array(std.simd.f64x2.select(finite,pair(0.0),pair(1.0)))
+    if flags[0] + flags[1] != 0.0 { return general(states,angles,rate,inverse,mut out) }
+    let n = angles.len()/2*2
+    general(states[n*6..],angles[n..],rate,inverse,mut out[n*6..])
+}
+
+@inline(always)
+priv fn pair(x: f64) -> simd<f64, 2> { std.simd.f64x2.splat(x) }
+
+priv fn general(states: [f64], angles: [f64], rate: f64, inverse: bool,
+        mut out: [f64]) -> bool {
+    for i: u64 in 0..angles.len() {
+        let j = 6*i
+        if !angles[i].is_finite() ||
+                !rotating(states[j..j+6],angles[i],rate,inverse,mut out[j..j+6]) { return false }
+    }
+    true
+}
+
+// The same primary interval, coefficients and rounding order as Blood
+// 0.0.25 std.f64.sin_cos. See THIRD-PARTY-NOTICES.md.
+@inline(always)
+priv fn primary(t: simd<f64, 2>) -> (simd<f64, 2>,simd<f64, 2>) {
+    let q = t*t
+    let w = q*q
+    let sin_tail = (pair(-0.1666666666666663) + q*pair(0.008333333333322118))
+        + w*((pair(-0.0001984126982958954) + q*pair(2.7557313621385676e-6))
+        + w*(pair(-2.5050747762850355e-8) + q*pair(1.5896230157221844e-10)))
+    let cos_tail = (pair(0.041666666666666595) - q*pair(0.0013888888888873056))
+        + w*((pair(2.4801587288851704e-5) - q*pair(2.755731417929674e-7))
+        + w*(pair(2.087570084197473e-9) - q*pair(1.1358536521387682e-11)))
+    let hi = pair(1.0)-pair(0.5)*q
+    let lo = (pair(1.0)-hi)-pair(0.5)*q
+    let c = hi + (lo+w*cos_tail)
+    let s = std.simd.f64x2.select(t == pair(0.0),t,t+(t*q)*sin_tail)
+    (s,c)
+}
+
+@inline(always)
+priv fn columns(data: [f64], i: u64) -> (simd<f64, 2>,simd<f64, 2>) {
+    let a = std.simd.f64x2.to_array(std.simd.f64x2.load_slice(data,i))
+    let b = std.simd.f64x2.to_array(std.simd.f64x2.load_slice(data,i+6))
+    (std.simd.f64x2.from_array([a[0],b[0]]),std.simd.f64x2.from_array([a[1],b[1]]))
+}
+
+@inline(always)
+priv fn write_columns(x: simd<f64, 2>, y: simd<f64, 2>, mut out: [f64], i: u64) {
+    let a = std.simd.f64x2.to_array(x)
+    let b = std.simd.f64x2.to_array(y)
+    std.simd.f64x2.store_slice(std.simd.f64x2.from_array([a[0],b[0]]),mut out,i)
+    std.simd.f64x2.store_slice(std.simd.f64x2.from_array([a[1],b[1]]),mut out,i+6)
+}
