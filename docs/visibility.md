@@ -43,3 +43,11 @@ magnitudes below 16,384. A conservative band of 1e-9 in squared radius
 keeps cancellation near the limb and the surface tolerance on the original
 scalar path. Coincident endpoints, extreme scales and uncertain results
 all use that same fallback.
+
+## Per-row observers and axes
+
+`incantation.visibility.visible_rows(starts, targets, axes, mut out)`
+accepts one triple or one triple per output for each input independently.
+Use a [broadcast plan](broadcast.md) for higher ranks. Each byte is one
+for visible or zero for blocked. The same near-contact fallback applies
+as for `visible_batch`. Discard output on invalid input or a length mismatch.

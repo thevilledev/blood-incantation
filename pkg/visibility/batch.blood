@@ -12,22 +12,52 @@ pub fn visible_batch(start: incantation.geometry3d.V, targets: [f64],
     for i: u64 in 0..out.len() {
         let q = unit_body(incantation.geometry3d.V.read(targets[3*i..3*i+3]),axes)
         if !valid(q) { return false }
-        let d = q.sub(p)
-        let dd = d.dot(d)
-        if pp <= 4096.0 && dd >= 1e-20 && dd <= 4096.0 {
-            // At the closest point p + t*d, t = clamp(-p.d/dd,0,1).
-            // Compare squared radius with 1 after multiplying through by
-            // dd. Keep the scalar computation near contact or at extremes.
-            let pd = p.dot(d)
-            let forward = if pd < 0.0 { -pd } else { 0.0 }
-            let u = if forward < dd { forward } else { dd }
-            let gap = (pp-1.0)*dd + u*(2.0*pd+u)
-            if gap.abs() > 1e-9*dd {
-                out[i] = if gap > 0.0 { 1 } else { 0 }
-                continue
-            }
-        }
-        out[i] = if visible_normalized(p,q) { 1 } else { 0 }
+        out[i] = classify(p,pp,q)
     }
     true
+}
+
+priv fn classify(p: incantation.geometry3d.V, pp: f64, q: incantation.geometry3d.V) -> u8 {
+    let d = q.sub(p)
+    let dd = d.dot(d)
+    if pp <= 4096.0 && dd >= 1e-20 && dd <= 4096.0 {
+        // At the closest point p + t*d, t = clamp(-p.d/dd,0,1).
+        // Compare squared radius with 1 after multiplying through by
+        // dd. Keep the scalar computation near contact or at extremes.
+        let pd = p.dot(d)
+        let forward = if pd < 0.0 { -pd } else { 0.0 }
+        let u = if forward < dd { forward } else { dd }
+        let gap = (pp-1.0)*dd + u*(2.0*pd+u)
+        if gap.abs() > 1e-9*dd {
+            return if gap > 0.0 { 1 } else { 0 }
+        }
+    }
+    if visible_normalized(p,q) { 1 } else { 0 }
+}
+
+/// Each of the observer, target and semi-axis buffers holds one triple
+/// or one per result. Discard the whole destination on failure.
+pub fn visible_rows(starts: [f64], targets: [f64], axes: [f64], mut out: [u8]) -> bool {
+    let count = out.len()
+    if !triples(starts,count) || !triples(targets,count) || !triples(axes,count) { return false }
+    if starts.len() == 3 && axes.len() == 3 && targets.len()/3 == count {
+        return visible_batch(incantation.geometry3d.V.read(starts),targets,
+            incantation.geometry3d.V.read(axes),mut out)
+    }
+    let ss: u64 = if starts.len() == 3 { 0 } else { 3 }
+    let ts: u64 = if targets.len() == 3 { 0 } else { 3 }
+    let asize: u64 = if axes.len() == 3 { 0 } else { 3 }
+    for i: u64 in 0..count {
+        let a = incantation.geometry3d.V.read(axes[i*asize..])
+        if !body(a) { return false }
+        let p = unit_body(incantation.geometry3d.V.read(starts[i*ss..]),a)
+        let q = unit_body(incantation.geometry3d.V.read(targets[i*ts..]),a)
+        if !valid(p) || !valid(q) { return false }
+        out[i] = classify(p,p.dot(p),q)
+    }
+    true
+}
+
+priv fn triples(data: [f64], count: u64) -> bool {
+    data.len() == 3 || (data.len()%3 == 0 && data.len()/3 == count)
 }
