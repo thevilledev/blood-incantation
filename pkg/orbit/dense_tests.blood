@@ -106,3 +106,22 @@ test "dense prefixes shorten on an outlier and reject an unsafe first group" {
     times[1] = 0.081
     assert plan.dense_prefix(times,mut out) == 0
 }
+
+test "the offset reduction checks every lane and keeps the first maximum" {
+    let times: Vec<f64> = Vec.filled(63,0.0)
+    assert arc_span([],0.0,1.0) is .None
+    for i: u64 in 0..times.len() {
+        times[i] = -0.125
+        times[62] = 0.125
+        let .Some((span,far)) = arc_span(times,0.0,0.5) else { assert false; return }
+        assert span == 0.0625 && far == i
+        for bad in [std.f64.NAN,std.f64.INFINITY,-0.161] {
+            times[i] = bad
+            assert arc_span(times,0.0,0.5) is .None
+        }
+        times[i] = 0.0
+        times[62] = 0.0
+    }
+    let .Some((span,far)) = arc_span(times,0.0,1.0) else { assert false; return }
+    assert span == 0.0 && far == 0
+}

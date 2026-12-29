@@ -39,6 +39,51 @@ pub fn Propagator.dense_prefix(plan: Propagator, times: [f64], mut out: [f64]) -
     0
 }
 
+// The largest normalized offset and the first row that attains it.
+@inline(always)
+priv fn arc_span(times: [f64], epoch: f64, scale: f64) -> Option<(f64,u64)> {
+    if times.len() == 0 { return .None }
+    let far: u64 = 0
+    let span: f64 = 0.0
+    // Keep the first block with the largest normalized offset. No lane
+    // can hide a nonfinite offset, even when SIMD max suppresses NaNs.
+    let center = pair(epoch)
+    let factor = pair(scale)
+    let limit = pair(MAX_ARC)
+    let start: u64 = 0
+    while times.len()-start >= 16 {
+        let block = times[start..start+16]
+        let peak = pair(0.0)
+        let valid = limit == limit
+        for j: u64 in 0..8 {
+            let dt = std.simd.f64x2.load_slice(block,2*j)-center
+            let h = std.simd.f64x2.abs(dt)*factor
+            valid = valid & (h <= limit)
+            peak = std.simd.f64x2.max(peak,h)
+        }
+        if !std.simd.boolx2.all(valid) { return .None }
+        let m = std.simd.f64x2.to_array(peak)
+        let largest = std.f64.max(m[0],m[1])
+        if largest > span {
+            span = largest
+            far = start
+        }
+        start += 16
+    }
+    for i: u64 in start..times.len() {
+        let h = (times[i]-epoch).abs()*scale
+        if !(h <= MAX_ARC) { return .None }
+        if h > span {
+            span = h
+            far = i
+        }
+    }
+    // Resolve ties in input order within the winning block. The scalar
+    // tail already records the exact index when it wins.
+    while (times[far]-epoch).abs()*scale < span { far += 1 }
+    .Some((span,far))
+}
+
 /// Try a local Taylor expansion for closely spaced samples on a mild
 /// ellipse. On false, discard the destination and use at for each time.
 /// Expect small rounding differences from evaluating each time separately.
@@ -49,16 +94,7 @@ pub fn Propagator.try_dense(plan: Propagator, times: [f64], mut out: [f64]) -> b
     let epoch = times[times.len()/2]
     if !(epoch.abs()*scale < plan.period-0.01) { return false }
     // Reject sparse calls cheaply before paying for the anchor solve.
-    let far: u64 = 0
-    let span: f64 = 0.0
-    for i: u64 in 0..times.len() {
-        let h = (times[i]-epoch).abs()*scale
-        if !(h <= MAX_ARC) { return false }
-        if h > span {
-            span = h
-            far = i
-        }
-    }
+    let .Some((span,far)) = arc_span(times,epoch,scale) else { return false }
     // Keep the existing degree and operation order on short arcs.
     // The wider interval needs more terms, including for velocity.
     let ok = if span <= SHORT_ARC {

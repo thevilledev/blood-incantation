@@ -14,6 +14,26 @@ order. It cannot discard a ray or select a face. An empty permutation means
 to use the original order. Sorting uses about eight bytes per ray plus 1 MiB.
 The tree and its serialization stay unchanged.
 
+## Repeated first hits
+
+For small changes to a batch on a fixed mesh, call
+`bvh_prepare_rays(verts, faces, boxes, links, order, origins, dirs, radius, spread, mut plan)`.
+Allocate `RAY_PLAN_WIDTH` doubles per ray (currently 248 bytes). Supply
+nonnegative margins in the original units of the vectors. Each component of
+an origin may vary by `radius`, each direction component by `spread`.
+
+Pass that opaque buffer unchanged to
+`bvh_ray_cast_prepared_batch(verts, faces, boxes, links, order, origins, dirs, plan, mut out)`.
+Use the same number of rays. The plan holds candidate triangles, and each
+call recomputes intersections with the current rays. Interval bounds on
+the slabs and projected edges exclude impossible hits. Excess candidates,
+ambiguous ties and rays leaving the prepared region use ordinary traversal.
+The four output fields and tie order match `bvh_ray_cast_batch`.
+
+Preparation costs several ordinary queries. Use it when the cost can be
+spread over many calls. Rebuild the plan after any change to the mesh
+or hierarchy, including a refit. Never load a plan from untrusted storage.
+
 ## Occlusion
 
 `bvh_occluded(verts, faces, boxes, links, order, o, d, t_min, t_max, mut todo)`

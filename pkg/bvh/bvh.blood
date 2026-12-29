@@ -444,9 +444,16 @@ priv fn shear(verts: [f64], i: u64, r: Ray) -> (f64,f64,f64) {
 @inline(always)
 priv fn ray_triangle(verts: [f64], faces: [u32], f: u64, r: Ray, mut best: RayHit) {
     let face = faces[3*f..3*f+3]
-    let (ax,ay,az) = shear(verts,face[0].to_u64(),r)
-    let (bx,by,bz) = shear(verts,face[1].to_u64(),r)
-    let (cx,cy,cz) = shear(verts,face[2].to_u64(),r)
+    indexed_triangle(verts,face[0].to_u64(),face[1].to_u64(),face[2].to_u64(),f,r,mut best)
+}
+
+// Prepared rays can load vertices from a contiguous copy. Both paths
+// share the exact same shear, edge tests and hit arithmetic.
+@inline(always)
+priv fn indexed_triangle(verts: [f64], a: u64, b: u64, c: u64, f: u64, r: Ray, mut best: RayHit) {
+    let (ax,ay,az) = shear(verts,a,r)
+    let (bx,by,bz) = shear(verts,b,r)
+    let (cx,cy,cz) = shear(verts,c,r)
     let u: f64 = edge_fn(cx, by, cy, bx)
     let v: f64 = edge_fn(ax, cy, ay, cx)
     let w: f64 = edge_fn(bx, ay, by, ax)

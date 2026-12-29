@@ -1,0 +1,84 @@
+namespace incantation.bvh
+
+priv fn same_first_hit(a: RayHit, b: RayHit) {
+    assert a.face == b.face
+    assert a.t.to_bits() == b.t.to_bits()
+    assert a.w1.to_bits() == b.w1.to_bits()
+    assert a.w2.to_bits() == b.w2.to_bits()
+}
+
+test "prepared rays follow a shared diagonal and retry ties in hierarchy order" {
+    let m = cube()
+    let o = Point3 { x: 0.0, y: 0.0, z: 2.0 }
+    let d = Point3 { x: -0.0, y: 0.0, z: -1.0 }
+    let plan: Vec<f64> = Vec.filled(RAY_PLAN_WIDTH,0.0)
+    prepare_ray(m.verts,m.faces,m.boxes,m.links,m.order,o,d,0.01,0.0,mut plan)
+    assert plan[8] >= 0.0
+    assert candidates(m.verts,m.faces,m.boxes,o,d,plan) is .None
+    let todo: Vec<u32> = Vec.new()
+    for x in [-0.01f64,-1e-12,0.0,1e-12,0.01,0.011,2.0] {
+        let p = Point3 { x, y: 0.0, z: 2.0 }
+        let expected = bvh_ray_cast(m.verts,m.faces,m.boxes,m.links,m.order,p,d,mut todo)
+        let actual = prepared_hit(m.verts,m.faces,m.boxes,m.links,m.order,p,d,plan,mut todo)
+        same_first_hit(actual,expected)
+        if x.abs() == 0.01 { assert candidates(m.verts,m.faces,m.boxes,p,d,plan) is .Some(_) }
+        if x.abs() > 0.01 { assert candidates(m.verts,m.faces,m.boxes,p,d,plan) is .None }
+    }
+}
+
+test "prepared plans reject direction changes across projection axes and excess candidates" {
+    let m = cube()
+    let plan: Vec<f64> = Vec.filled(RAY_PLAN_WIDTH,0.0)
+    let o = Point3 { x: 0.0, y: 0.0, z: 2.0 }
+    let d = Point3 { x: 0.99, y: 0.0, z: -1.0 }
+    prepare_ray(m.verts,m.faces,m.boxes,m.links,m.order,o,d,0.0,0.02,mut plan)
+    let changed = Point3 { x: 1.01, y: 0.0, z: -1.0 }
+    assert candidates(m.verts,m.faces,m.boxes,o,changed,plan) is .None
+    prepare_ray(m.verts,m.faces,m.boxes,m.links,m.order,o,d,10.0,0.0,mut plan)
+    assert plan[8] < 0.0
+    let todo: Vec<u32> = Vec.new()
+    same_first_hit(prepared_hit(m.verts,m.faces,m.boxes,m.links,m.order,o,d,plan,mut todo),
+        bvh_ray_cast(m.verts,m.faces,m.boxes,m.links,m.order,o,d,mut todo))
+}
+
+test "prepared batches agree bitwise across motion and fallback" {
+    let m = torus(32,16)
+    let n: u64 = 513
+    let rng = std.rand.seeded(15)
+    let origins: Vec<f64> = Vec.filled(3*n,0.0)
+    let dirs: Vec<f64> = Vec.filled(3*n,0.0)
+    let expected: Vec<f64> = Vec.filled(4*n,0.0)
+    let actual: Vec<f64> = Vec.filled(4*n,0.0)
+    let plan: Vec<f64> = Vec.filled(RAY_PLAN_WIDTH*n,0.0)
+    for i: u64 in 0..3*n {
+        origins[i] = rng.range_f64(-3.0,3.0)
+        dirs[i] = rng.range_f64(-1.0,1.0)-origins[i]
+    }
+    for i: u64 in 0..3 { dirs[i] = 0.0 }
+    bvh_prepare_rays(m.verts,m.faces,m.boxes,m.links,m.order,origins,dirs,0.001,0.001,mut plan)
+    for delta in [0.0f64,0.0005,0.004] {
+        for i: u64 in 0..3*n {
+            origins[i] += delta*rng.range_f64(-1.0,1.0)
+            dirs[i] += delta*rng.range_f64(-1.0,1.0)
+        }
+        bvh_ray_cast_batch(m.verts,m.faces,m.boxes,m.links,m.order,origins,dirs,mut expected)
+        bvh_ray_cast_prepared_batch(m.verts,m.faces,m.boxes,m.links,m.order,origins,dirs,plan,mut actual)
+        for i: u64 in 0..4*n { assert actual[i].to_bits() == expected[i].to_bits() }
+    }
+}
+
+test "the first candidate can exclude the far surface for either direction sign" {
+    let m = cube()
+    let plan: Vec<f64> = Vec.filled(RAY_PLAN_WIDTH,0.0)
+    let todo: Vec<u32> = Vec.new()
+    for sign in [-1.0f64,1.0] {
+        let o = Point3 { x: 0.3, y: 0.1, z: 2.0*sign }
+        let d = Point3 { x: 0.0, y: 0.0, z: -sign }
+        prepare_ray(m.verts,m.faces,m.boxes,m.links,m.order,o,d,0.01,0.001,mut plan)
+        assert plan[8].to_u64()/3 == 2
+        let actual = Point3 { x: 0.291, y: 0.109, z: 2.0*sign }
+        let .Some(hit) = candidates(m.verts,m.faces,m.boxes,actual,d,plan) else { assert false; return }
+        assert hit.t < plan[30] && plan[30] < 3.0
+        same_first_hit(hit,bvh_ray_cast(m.verts,m.faces,m.boxes,m.links,m.order,actual,d,mut todo))
+    }
+}
