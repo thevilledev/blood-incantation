@@ -31,3 +31,46 @@ pub fn apply_batch(matrix: [f64], src: [f64], vector: bool, mut out: [f64]) -> b
     // coefficients. Nonfinite coordinates therefore cannot yield finite rows.
     valid(out)
 }
+
+/// Apply a different affine matrix to each item. Either operand may
+/// contain one item for the entire span. Discard output on failure.
+pub fn apply_rows(dim: u64, matrices: [f64], src: [f64], vector: bool, mut out: [f64]) -> bool {
+    if (dim != 2 && dim != 3) || out.len()%dim != 0 { return false }
+    let width = dim*(dim+1)
+    if matrices.len()%width != 0 ||
+            (matrices.len() != width && matrices.len()/width != out.len()/dim) ||
+            (src.len() != dim && src.len() != out.len()) { return false }
+    if matrices.len() == width && src.len() == out.len() {
+        return apply_batch(matrices,src,vector,mut out)
+    }
+    let ms = if matrices.len() == width { 0 } else { width }
+    let ps = if src.len() == dim { 0 } else { dim }
+    if dim == 2 {
+        for i: u64 in 0..out.len()/2 {
+            let m = i*ms
+            let x = src[i*ps]
+            let y = src[i*ps+1]
+            let tx = matrices[m+2]
+            let ty = matrices[m+5]
+            if vector && (!tx.is_finite() || !ty.is_finite()) { return false }
+            out[2*i] = (if vector { 0.0 } else { tx }) + matrices[m]*x + matrices[m+1]*y
+            out[2*i+1] = (if vector { 0.0 } else { ty }) + matrices[m+3]*x + matrices[m+4]*y
+        }
+    } else {
+        for i: u64 in 0..out.len()/3 {
+            let m = i*ms
+            let x = src[i*ps]
+            let y = src[i*ps+1]
+            let z = src[i*ps+2]
+            let tx = matrices[m+3]
+            let ty = matrices[m+7]
+            let tz = matrices[m+11]
+            if vector && (!tx.is_finite() || !ty.is_finite() || !tz.is_finite()) { return false }
+            out[3*i] = (if vector { 0.0 } else { tx }) + matrices[m]*x + matrices[m+1]*y + matrices[m+2]*z
+            out[3*i+1] = (if vector { 0.0 } else { ty }) + matrices[m+4]*x + matrices[m+5]*y + matrices[m+6]*z
+            out[3*i+2] = (if vector { 0.0 } else { tz }) + matrices[m+8]*x + matrices[m+9]*y + matrices[m+10]*z
+        }
+    }
+    // As in apply_batch, every other input participates in a dot product.
+    valid(out)
+}
