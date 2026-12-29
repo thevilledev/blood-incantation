@@ -1,0 +1,514 @@
+/// Delaunay triangulation by incremental insertion in Hilbert-curve order.
+///
+/// The mesh covers the whole plane: besides the real triangles there is one ghost triangle per
+/// hull edge, joining that edge to a vertex at infinity (`GHOST`). Every edge then has a triangle
+/// on both sides, so insertion inside the hull, on its boundary and outside it are one code path.
+///
+/// Corners are numbered `3 * triangle + k` for `k` in 0, 1, 2, in counter-clockwise order. Corner
+/// `e` also names the edge opposite it, which runs from `v[next(e)]` to `v[prev(e)]`.
+namespace incantation.triangulation
+
+/// The vertex at infinity.
+pub const GHOST: u32 = 0xFFFF_FFFF
+
+/// The largest point count a triangulation accepts.
+pub const MAX_POINTS: u64 = 0x7FFF_FFF0
+
+/// A triangulation of a point set. Build one with `delaunay`, then optionally add constraint
+/// segments with `insert_segment`.
+pub struct Triangulation {
+    /// The vertex at each corner.
+    priv v: Vec<u32>
+    /// The corner naming the same edge in the neighbouring triangle.
+    priv adj: Vec<u32>
+    /// 1 where the edge opposite the corner is a constraint.
+    priv con: Vec<u8>
+    /// For each point, a corner it occupies, or `GHOST` if it is in no triangle.
+    priv corner_of: Vec<u32>
+    /// For each point, itself, or the lower-indexed point it coincides with.
+    priv canon: Vec<u32>
+    /// Corners whose opposite edge still has to be checked.
+    priv stack: Vec<u32>
+    /// How many points coincide with an earlier point.
+    priv dups: u64
+    /// How many ghost triangles there are: the number of hull edges.
+    priv ghosts: u64
+}
+
+@inline
+priv fn next(e: u64) -> u64 {
+    if e % 3 == 2 { e - 2 } else { e + 1 }
+}
+
+@inline
+priv fn prev(e: u64) -> u64 {
+    if e % 3 == 0 { e + 2 } else { e - 1 }
+}
+
+/// The Hilbert-curve position of a cell in a 65536 by 65536 grid.
+priv fn hilbert16(x0: u32, y0: u32) -> u64 {
+    let x: u32 = x0
+    let y: u32 = y0
+    let d: u64 = 0
+    let s: u32 = 0x8000
+    while s > 0 {
+        let rx: u32 = if (x & s) != 0 { 1 } else { 0 }
+        let ry: u32 = if (y & s) != 0 { 1 } else { 0 }
+        d += s.to_u64() * s.to_u64() * ((3 * rx) ^ ry).to_u64()
+        if ry == 0 {
+            if rx == 1 {
+                x = 0xFFFF - x
+                y = 0xFFFF - y
+            }
+            let t: u32 = x
+            x = y
+            y = t
+        }
+        s = s >> 1
+    }
+    d
+}
+
+/// Point indices of interleaved `xy` in Hilbert-curve order, each packed as `key << 32 | index`.
+/// Coinciding points share a key, so the lowest index among them comes first.
+priv fn hilbert_order(xy: [f64]) -> Vec<u64> {
+    let n: u64 = xy.len() / 2
+    let b: Box2 = bounds2(xy)
+    let w: f64 = b.hi.x - b.lo.x
+    let h: f64 = b.hi.y - b.lo.y
+    let sx: f64 = if w > 0.0 { 65535.0 / w } else { 0.0 }
+    let sy: f64 = if h > 0.0 { 65535.0 / h } else { 0.0 }
+    let keys: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let gx: u32 = std.num.min(((xy[2 * i] - b.lo.x) * sx).to_u32(), 65535)
+        let gy: u32 = std.num.min(((xy[2 * i + 1] - b.lo.y) * sy).to_u32(), 65535)
+        keys.push((hilbert16(gx, gy) << 32) | i)
+    }
+    keys.sort_u64()
+    keys
+}
+
+@inline
+priv fn key_index(key: u64) -> u32 {
+    (key & 0xFFFF_FFFF).to_u32()
+}
+
+/// The orientation of point `p` relative to the edge from vertex `a` to vertex `b`.
+@inline
+priv fn side(xy: [f64], a: u32, b: u32, px: f64, py: f64) -> i32 {
+    let i: u64 = 2 * a.to_u64()
+    let j: u64 = 2 * b.to_u64()
+    orient2d_xy(xy[i], xy[i + 1], xy[j], xy[j + 1], px, py)
+}
+
+@inline
+priv fn Triangulation.set_corner(mut t: Triangulation, vertex: u32, e: u64) {
+    if vertex != GHOST { t.corner_of[vertex.to_u64()] = e.to_u32() }
+}
+
+/// Makes corners `e` and `f` name the same edge from either side.
+@inline
+priv fn Triangulation.link(mut t: Triangulation, e: u64, f: u64) {
+    t.adj[e] = f.to_u32()
+    t.adj[f] = e.to_u32()
+}
+
+/// Appends a triangle and returns its first corner.
+priv fn Triangulation.add_triangle(mut t: Triangulation, a: u32, b: u32, c: u32) -> u64 {
+    let e: u64 = t.v.len()
+    t.v.push(a)
+    t.v.push(b)
+    t.v.push(c)
+    for _ in 0..3 {
+        t.adj.push(0)
+        t.con.push(0)
+    }
+    e
+}
+
+/// Replaces the two triangles on edge `e` with the two on the other diagonal of their
+/// quadrilateral. Afterwards the apex of `e` is at the first corner of both triangles, which are
+/// still triangles `e / 3` and `adj[e] / 3`.
+priv fn flip_edge(mut t: Triangulation, e: u64) {
+    let f: u64 = t.adj[e].to_u64()
+    let p: u32 = t.v[e]
+    let a: u32 = t.v[next(e)]
+    let b: u32 = t.v[prev(e)]
+    let d: u32 = t.v[f]
+    let ta: u64 = t.adj[next(e)].to_u64()
+    let tb: u64 = t.adj[prev(e)].to_u64()
+    let nb: u64 = t.adj[next(f)].to_u64()
+    let na: u64 = t.adj[prev(f)].to_u64()
+    let cta: u8 = t.con[next(e)]
+    let ctb: u8 = t.con[prev(e)]
+    let cnb: u8 = t.con[next(f)]
+    let cna: u8 = t.con[prev(f)]
+    let t0: u64 = e - e % 3
+    let n0: u64 = f - f % 3
+    // t0 becomes (p, a, d) and n0 becomes (p, d, b).
+    t.v[t0] = p
+    t.v[t0 + 1] = a
+    t.v[t0 + 2] = d
+    t.v[n0] = p
+    t.v[n0 + 1] = d
+    t.v[n0 + 2] = b
+    t.link(t0, nb)
+    t.link(t0 + 1, n0 + 2)
+    t.link(t0 + 2, tb)
+    t.link(n0, na)
+    t.link(n0 + 1, ta)
+    t.con[t0] = cnb
+    t.con[t0 + 1] = 0
+    t.con[t0 + 2] = ctb
+    t.con[n0] = cna
+    t.con[n0 + 1] = cta
+    t.con[n0 + 2] = 0
+    t.set_corner(p, t0)
+    t.set_corner(a, t0 + 1)
+    t.set_corner(d, t0 + 2)
+    t.set_corner(b, n0 + 2)
+}
+
+/// Splits the triangle with first corner `t0` into three around the new vertex `p`, and queues
+/// the three outer edges for checking.
+priv fn Triangulation.split_triangle(mut t: Triangulation, t0: u64, p: u32) {
+    let a: u32 = t.v[t0]
+    let b: u32 = t.v[t0 + 1]
+    let c: u32 = t.v[t0 + 2]
+    let xa: u64 = t.adj[t0].to_u64()
+    let xb: u64 = t.adj[t0 + 1].to_u64()
+    let xc: u64 = t.adj[t0 + 2].to_u64()
+    let ca: u8 = t.con[t0]
+    let cb: u8 = t.con[t0 + 1]
+    let cc: u8 = t.con[t0 + 2]
+    // t0 becomes (p, a, b); t1 is (p, b, c); t2 is (p, c, a).
+    let t1: u64 = t.add_triangle(p, b, c)
+    let t2: u64 = t.add_triangle(p, c, a)
+    t.v[t0] = p
+    t.v[t0 + 1] = a
+    t.v[t0 + 2] = b
+    t.link(t0, xc)
+    t.link(t1, xa)
+    t.link(t2, xb)
+    t.link(t0 + 1, t1 + 2)
+    t.link(t0 + 2, t2 + 1)
+    t.link(t1 + 1, t2 + 2)
+    t.con[t0] = cc
+    t.con[t0 + 1] = 0
+    t.con[t0 + 2] = 0
+    t.con[t1] = ca
+    t.con[t2] = cb
+    t.set_corner(p, t0)
+    t.set_corner(a, t0 + 1)
+    t.set_corner(b, t0 + 2)
+    t.set_corner(c, t1 + 2)
+    t.stack.push(t0.to_u32())
+    t.stack.push(t1.to_u32())
+    t.stack.push(t2.to_u32())
+}
+
+/// Splits the two triangles on edge `e` into four around the new vertex `p`, which lies on that
+/// edge, and queues the four outer edges for checking.
+priv fn Triangulation.split_edge(mut t: Triangulation, e: u64, p: u32) {
+    let f: u64 = t.adj[e].to_u64()
+    let c: u32 = t.v[e]
+    let a: u32 = t.v[next(e)]
+    let b: u32 = t.v[prev(e)]
+    let d: u32 = t.v[f]
+    let ta: u64 = t.adj[next(e)].to_u64()
+    let tb: u64 = t.adj[prev(e)].to_u64()
+    let nb: u64 = t.adj[next(f)].to_u64()
+    let na: u64 = t.adj[prev(f)].to_u64()
+    let cta: u8 = t.con[next(e)]
+    let ctb: u8 = t.con[prev(e)]
+    let cnb: u8 = t.con[next(f)]
+    let cna: u8 = t.con[prev(f)]
+    let ce: u8 = t.con[e]
+    // t1 becomes (p, b, c); t2 is (p, c, a); n1 becomes (p, a, d); n2 is (p, d, b).
+    let t1: u64 = e - e % 3
+    let n1: u64 = f - f % 3
+    let t2: u64 = t.add_triangle(p, c, a)
+    let n2: u64 = t.add_triangle(p, d, b)
+    t.v[t1] = p
+    t.v[t1 + 1] = b
+    t.v[t1 + 2] = c
+    t.v[n1] = p
+    t.v[n1 + 1] = a
+    t.v[n1 + 2] = d
+    t.link(t1, ta)
+    t.link(t2, tb)
+    t.link(n1, nb)
+    t.link(n2, na)
+    t.link(t1 + 1, t2 + 2)
+    t.link(t1 + 2, n2 + 1)
+    t.link(t2 + 1, n1 + 2)
+    t.link(n1 + 1, n2 + 2)
+    t.con[t1] = cta
+    t.con[t2] = ctb
+    t.con[n1] = cnb
+    t.con[n2] = cna
+    t.con[t1 + 1] = 0
+    t.con[t2 + 2] = 0
+    t.con[n1 + 1] = 0
+    t.con[n2 + 2] = 0
+    t.con[t1 + 2] = ce
+    t.con[n2 + 1] = ce
+    t.con[t2 + 1] = ce
+    t.con[n1 + 2] = ce
+    t.set_corner(p, t1)
+    t.set_corner(b, t1 + 1)
+    t.set_corner(c, t1 + 2)
+    t.set_corner(a, t2 + 2)
+    t.set_corner(d, n1 + 2)
+    t.stack.push(t1.to_u32())
+    t.stack.push(t2.to_u32())
+    t.stack.push(n1.to_u32())
+    t.stack.push(n2.to_u32())
+}
+
+/// Whether the edge opposite corner `e` must be flipped to keep the triangulation Delaunay. The
+/// apex of `e` is a real vertex.
+priv fn should_flip(t: Triangulation, xy: [f64], e: u64) -> bool {
+    if t.con[e] != 0 { return false }
+    let p: u32 = t.v[e]
+    let a: u32 = t.v[next(e)]
+    let b: u32 = t.v[prev(e)]
+    let d: u32 = t.v[t.adj[e].to_u64()]
+    let px: f64 = xy[2 * p.to_u64()]
+    let py: f64 = xy[2 * p.to_u64() + 1]
+    // An edge to infinity flips when the new vertex sees the hull edge beyond it.
+    if a == GHOST { return side(xy, b, d, px, py) < 0 }
+    if b == GHOST { return side(xy, d, a, px, py) < 0 }
+    if d == GHOST { return false }
+    let i: u64 = 2 * a.to_u64()
+    let j: u64 = 2 * b.to_u64()
+    let k: u64 = 2 * d.to_u64()
+    incircle_xy(px, py, xy[i], xy[i + 1], xy[j], xy[j + 1], xy[k], xy[k + 1]) > 0
+}
+
+/// Flips queued edges until every one is Delaunay.
+priv fn Triangulation.legalize(mut t: Triangulation, xy: [f64]) {
+    while t.stack.len() > 0 {
+        let e: u64 = t.stack[t.stack.len() - 1].to_u64()
+        t.stack.truncate(t.stack.len() - 1)
+        if should_flip(t, xy, e) {
+            let f: u64 = t.adj[e].to_u64()
+            flip_edge(mut t, e)
+            t.stack.push((e - e % 3).to_u32())
+            t.stack.push((f - f % 3).to_u32())
+        }
+    }
+}
+
+/// Whether the point lies in the triangle with first corner `t0`: inside or on a real triangle,
+/// or strictly beyond the hull edge of a ghost triangle.
+priv fn Triangulation.holds(t: Triangulation, xy: [f64], t0: u64, px: f64, py: f64) -> bool {
+    for k in 0..3 {
+        let e: u64 = t0 + k
+        if t.v[e] == GHOST { return side(xy, t.v[next(e)], t.v[prev(e)], px, py) > 0 }
+    }
+    for k in 0..3 {
+        let e: u64 = t0 + k
+        if side(xy, t.v[next(e)], t.v[prev(e)], px, py) < 0 { return false }
+    }
+    true
+}
+
+/// The first corner of a triangle holding the point, found by walking from the triangle with
+/// first corner `start`.
+priv fn Triangulation.locate(t: Triangulation, xy: [f64], start: u64, px: f64, py: f64) -> u64 {
+    let t0: u64 = start
+    let steps: u64 = 0
+    let limit: u64 = t.v.len() + 16
+    while steps < limit {
+        steps += 1
+        let moved: bool = false
+        let ghost: bool = false
+        for k in 0..3 {
+            let e: u64 = t0 + k
+            if t.v[e] == GHOST {
+                ghost = true
+                if side(xy, t.v[next(e)], t.v[prev(e)], px, py) <= 0 {
+                    let f: u64 = t.adj[e].to_u64()
+                    t0 = f - f % 3
+                    moved = true
+                }
+                break
+            }
+        }
+        if !ghost {
+            for k in 0..3 {
+                let e: u64 = t0 + k
+                if side(xy, t.v[next(e)], t.v[prev(e)], px, py) < 0 {
+                    let f: u64 = t.adj[e].to_u64()
+                    t0 = f - f % 3
+                    moved = true
+                    break
+                }
+            }
+        }
+        if !moved { return t0 }
+    }
+    // A walk can only fail to arrive if the mesh is not Delaunay. Search every triangle.
+    let c: u64 = 0
+    while c < t.v.len() {
+        if t.holds(xy, c, px, py) { return c }
+        c += 3
+    }
+    t.v.len()
+}
+
+/// Adds point `p` to the mesh, starting the search at the triangle with first corner `start`.
+priv fn Triangulation.insert_point(mut t: Triangulation, xy: [f64], p: u32, start: u64) {
+    let px: f64 = xy[2 * p.to_u64()]
+    let py: f64 = xy[2 * p.to_u64() + 1]
+    let t0: u64 = t.locate(xy, start, px, py)
+    let on_edge: u64 = t.v.len()
+    let ghost: bool = t.v[t0] == GHOST || t.v[t0 + 1] == GHOST || t.v[t0 + 2] == GHOST
+    if !ghost {
+        for k in 0..3 {
+            let e: u64 = t0 + k
+            let q: u32 = t.v[e]
+            if xy[2 * q.to_u64()] == px && xy[2 * q.to_u64() + 1] == py {
+                t.canon[p.to_u64()] = q
+                t.dups += 1
+                return
+            }
+        }
+        for k in 0..3 {
+            let e: u64 = t0 + k
+            if side(xy, t.v[next(e)], t.v[prev(e)], px, py) == 0 { on_edge = e }
+        }
+    }
+    if on_edge < t.v.len() {
+        t.split_edge(on_edge, p)
+    } else {
+        t.split_triangle(t0, p)
+    }
+    t.legalize(xy)
+}
+
+priv fn Triangulation.empty(n: u64) -> Triangulation {
+    let canon: Vec<u32> = Vec.with_capacity(n)
+    for i in 0..n { canon.push(i.to_u32()) }
+    Triangulation {
+        v: Vec.with_capacity(6 * n + 12),
+        adj: Vec.with_capacity(6 * n + 12),
+        con: Vec.with_capacity(6 * n + 12),
+        corner_of: Vec.filled(n, GHOST),
+        canon,
+        stack: Vec.with_capacity(64),
+        dups: 0,
+        ghosts: 0,
+    }
+}
+
+/// The Delaunay triangulation of interleaved `x, y` coordinates.
+///
+/// Points that coincide with a lower-indexed point are left out and counted by
+/// `duplicate_count`. If every point lies on one line there are no triangles. Where four or more
+/// points lie on one circle the triangulation is not unique; which one you get is fixed for a
+/// given input but otherwise unspecified. Coordinates must pass `coord_ok` and there can be at
+/// most `MAX_POINTS` points.
+pub fn delaunay(xy: [f64]) -> Triangulation requires xy.len() / 2 <= MAX_POINTS {
+    let n: u64 = xy.len() / 2
+    let t: Triangulation = Triangulation.empty(n)
+    if n < 3 {
+        t.dups = n - sorted_unique(xy).len()
+        return t
+    }
+    let order: Vec<u64> = hilbert_order(xy)
+
+    // The first triangle: the first point, the next one somewhere else, and the next one off
+    // their line.
+    let i0: u32 = key_index(order[0])
+    let at1: u64 = 1
+    while at1 < n && same_point(xy, i0, key_index(order[at1])) { at1 += 1 }
+    let at2: u64 = at1 + 1
+    while at2 < n && orient_idx(xy, i0, key_index(order[at1]), key_index(order[at2])) == 0 { at2 += 1 }
+    if at2 >= n {
+        t.dups = n - sorted_unique(xy).len()
+        return t
+    }
+    let i1: u32 = key_index(order[at1])
+    let i2: u32 = key_index(order[at2])
+    if orient_idx(xy, i0, i1, i2) < 0 {
+        let s: u32 = i1
+        i1 = i2
+        i2 = s
+    }
+    let real: u64 = t.add_triangle(i0, i1, i2)
+    let g1: u64 = t.add_triangle(i1, i0, GHOST)
+    let g2: u64 = t.add_triangle(i2, i1, GHOST)
+    let g3: u64 = t.add_triangle(i0, i2, GHOST)
+    t.link(real, g2 + 2)
+    t.link(real + 1, g3 + 2)
+    t.link(real + 2, g1 + 2)
+    t.link(g1, g3 + 1)
+    t.link(g1 + 1, g2)
+    t.link(g2 + 1, g3)
+    t.set_corner(i0, real)
+    t.set_corner(i1, real + 1)
+    t.set_corner(i2, real + 2)
+
+    let hint: u64 = real
+    for at in 0..n {
+        if at == 0 || at == at1 || at == at2 { continue }
+        let p: u32 = key_index(order[at])
+        t.insert_point(xy, p, hint)
+        let c: u32 = t.corner_of[t.canon[p.to_u64()].to_u64()]
+        hint = c.to_u64() - c.to_u64() % 3
+    }
+    t.count_ghosts()
+    t
+}
+
+priv fn Triangulation.count_ghosts(mut t: Triangulation) {
+    let g: u64 = 0
+    let c: u64 = 0
+    while c < t.v.len() {
+        if t.v[c] == GHOST || t.v[c + 1] == GHOST || t.v[c + 2] == GHOST { g += 1 }
+        c += 3
+    }
+    t.ghosts = g
+}
+
+/// How many points the triangulation was built from.
+pub fn Triangulation.point_count(t: Triangulation) -> u64 { t.canon.len() }
+
+/// How many triangles there are.
+pub fn Triangulation.triangle_count(t: Triangulation) -> u64 { t.v.len() / 3 - t.ghosts }
+
+/// How many hull edges there are. Points on a hull edge split it, so this can exceed the number
+/// of hull corners.
+pub fn Triangulation.hull_edge_count(t: Triangulation) -> u64 { t.ghosts }
+
+/// How many points coincide with a lower-indexed point.
+pub fn Triangulation.duplicate_count(t: Triangulation) -> u64 { t.dups }
+
+/// Point `i`, or the lowest-indexed point it coincides with.
+pub fn Triangulation.canonical(t: Triangulation, i: u32) -> u32 { t.canon[i.to_u64()] }
+
+/// Writes the triangles to `out`, three point indices each in counter-clockwise order, and
+/// returns how many there are. `out` needs room for `3 * triangle_count()` indices.
+pub fn Triangulation.write_triangles(t: Triangulation, mut out: [u32]) -> u64 {
+    let m: u64 = 0
+    let c: u64 = 0
+    while c < t.v.len() {
+        if t.v[c] != GHOST && t.v[c + 1] != GHOST && t.v[c + 2] != GHOST {
+            out[3 * m] = t.v[c]
+            out[3 * m + 1] = t.v[c + 1]
+            out[3 * m + 2] = t.v[c + 2]
+            m += 1
+        }
+        c += 3
+    }
+    m
+}
+
+/// The triangles, three point indices each in counter-clockwise order.
+pub fn Triangulation.triangles(t: Triangulation) -> Vec<u32> {
+    let out: Vec<u32> = Vec.filled(3 * t.triangle_count(), 0)
+    let _ = t.write_triangles(mut out)
+    out
+}

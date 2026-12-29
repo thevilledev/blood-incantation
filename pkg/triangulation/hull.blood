@@ -1,0 +1,149 @@
+/// Convex hull by Andrew's monotone chain behind an Akl-Toussaint filter, with exact
+/// orientation tests throughout.
+namespace incantation.triangulation
+
+/// Orders points `a` and `b` of interleaved `xy` by `x`, then `y`, then index.
+priv fn cmp_lex(xy: [f64], a: u32, b: u32) -> Ordering {
+    let ax: f64 = xy[2 * a.to_u64()]
+    let bx: f64 = xy[2 * b.to_u64()]
+    if ax < bx { return .Less }
+    if ax > bx { return .Greater }
+    let ay: f64 = xy[2 * a.to_u64() + 1]
+    let by: f64 = xy[2 * b.to_u64() + 1]
+    if ay < by { return .Less }
+    if ay > by { return .Greater }
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+@inline
+priv fn same_point(xy: [f64], a: u32, b: u32) -> bool {
+    xy[2 * a.to_u64()] == xy[2 * b.to_u64()] && xy[2 * a.to_u64() + 1] == xy[2 * b.to_u64() + 1]
+}
+
+@inline
+priv fn orient_idx(xy: [f64], a: u32, b: u32, c: u32) -> i32 {
+    let i: u64 = 2 * a.to_u64()
+    let j: u64 = 2 * b.to_u64()
+    let k: u64 = 2 * c.to_u64()
+    orient2d_xy(xy[i], xy[i + 1], xy[j], xy[j + 1], xy[k], xy[k + 1])
+}
+
+/// Sorts the point indices `idx` by `x` then `y` and drops all but the lowest index of points
+/// that coincide.
+priv fn sort_unique(xy: [f64], mut idx: Vec<u32>) {
+    idx.sort_unstable_by { a, b => cmp_lex(xy, a, b) }
+    let kept: u64 = 0
+    for i in 0..idx.len() {
+        if kept == 0 || !same_point(xy, idx[kept - 1], idx[i]) {
+            idx[kept] = idx[i]
+            kept += 1
+        }
+    }
+    idx.truncate(kept)
+}
+
+/// The indices of the distinct points of interleaved `xy`, ordered by `x` then `y`. Where several
+/// points coincide, the lowest index stands for all of them.
+pub fn sorted_unique(xy: [f64]) -> Vec<u32> {
+    let n: u64 = xy.len() / 2
+    let idx: Vec<u32> = Vec.with_capacity(n)
+    for i in 0..n { idx.push(i.to_u32()) }
+    sort_unique(xy, mut idx)
+    idx
+}
+
+/// The convex hull of the points `pts`, which must be sorted and distinct as `sort_unique`
+/// leaves them. Andrew's monotone chain.
+priv fn chain(xy: [f64], pts: Vec<u32>) -> Vec<u32> {
+    let n: u64 = pts.len()
+    if n < 3 { return pts.clone() }
+    let hull: Vec<u32> = Vec.with_capacity(n + 1)
+    for i in 0..n {
+        let p: u32 = pts[i]
+        while hull.len() >= 2 && orient_idx(xy, hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0 {
+            hull.truncate(hull.len() - 1)
+        }
+        hull.push(p)
+    }
+    let lower: u64 = hull.len() + 1
+    let i: u64 = n - 1
+    while i > 0 {
+        i -= 1
+        let p: u32 = pts[i]
+        while hull.len() >= lower && orient_idx(xy, hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0 {
+            hull.truncate(hull.len() - 1)
+        }
+        hull.push(p)
+    }
+    hull.truncate(hull.len() - 1)
+    hull
+}
+
+/// With fewer points than this, sorting them all is as quick as filtering first.
+priv const FILTER_FROM: u64 = 16
+
+/// The points that could be hull corners: every point except those strictly inside the polygon
+/// spanned by the extreme points in eight directions (after Akl and Toussaint, 1978). A point
+/// strictly inside a convex polygon of input points cannot be a corner, and the test is exact,
+/// so nothing is dropped wrongly. On scattered points this leaves only a small fraction to sort.
+priv fn hull_candidates(xy: [f64]) -> Vec<u32> {
+    let n: u64 = xy.len() / 2
+    let ext: Vec<u32> = Vec.filled(8, 0)
+    if n >= FILTER_FROM {
+        // The farthest point along x, -x, y, -y and the four diagonals. Rounding in the sums
+        // only changes which points are picked, never whether the filter is right.
+        let far: [f64; 8] = [0.0; 8]
+        for d in 0..8 { far[d] = -std.f64.INFINITY }
+        for i in 0..n {
+            let x: f64 = xy[2 * i]
+            let y: f64 = xy[2 * i + 1]
+            let key: [f64; 8] = [x, -x, y, -y, x + y, -x - y, x - y, y - x]
+            for d in 0..8 {
+                if key[d] > far[d] {
+                    far[d] = key[d]
+                    ext[d] = i.to_u32()
+                }
+            }
+        }
+        sort_unique(xy, mut ext)
+    } else {
+        ext.truncate(0)
+    }
+    let poly: Vec<u32> = chain(xy, ext)
+    let m: u64 = poly.len()
+    let out: Vec<u32> = Vec.with_capacity(if m < 3 { n } else { 64 })
+    if m < 3 {
+        for i in 0..n { out.push(i.to_u32()) }
+        return out
+    }
+    // The polygon's corners, counter-clockwise, the first repeated at the end.
+    let ring: Vec<f64> = Vec.with_capacity(2 * m + 2)
+    for k in 0..m + 1 {
+        let c: u64 = 2 * poly[k % m].to_u64()
+        ring.push(xy[c])
+        ring.push(xy[c + 1])
+    }
+    for i in 0..n {
+        let x: f64 = xy[2 * i]
+        let y: f64 = xy[2 * i + 1]
+        let inside: bool = for k in 0..m {
+            if orient2d_xy(ring[2 * k], ring[2 * k + 1], ring[2 * k + 2], ring[2 * k + 3], x, y) <= 0 { break false }
+        } else {
+            true
+        }
+        if !inside { out.push(i.to_u32()) }
+    }
+    out
+}
+
+/// The convex hull of interleaved `x, y` coordinates, as point indices in counter-clockwise
+/// order, starting from the leftmost point (the lowest one if several are leftmost).
+///
+/// Only corners are returned: points inside the hull, on its edges, or duplicating an earlier
+/// point are left out. No points gives an empty hull, one distinct point gives that point, and
+/// points all on one line give the two ends.
+pub fn convex_hull(xy: [f64]) -> Vec<u32> {
+    let pts: Vec<u32> = hull_candidates(xy)
+    sort_unique(xy, mut pts)
+    chain(xy, pts)
+}

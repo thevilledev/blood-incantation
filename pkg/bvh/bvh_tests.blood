@@ -1,0 +1,560 @@
+namespace incantation.bvh
+
+test "shared edge keeps its sign when products round to the same value" {
+    let delta: f64 = 1.0 / 134217728.0
+    let a = 1.0 + delta
+    let b = 1.0 - delta
+    assert a * b == 1.0
+    assert edge_fn(a, b, 1.0, 1.0) == -(delta * delta)
+    assert edge_fn(1.0, 1.0, a, b) == delta * delta
+}
+
+/// A mesh with its hierarchy, for tests.
+priv struct TestMesh {
+    verts: Vec<f64>
+    faces: Vec<u32>
+    boxes: Vec<f64>
+    links: Vec<u32>
+    order: Vec<u32>
+}
+
+priv fn with_bvh(move verts: Vec<f64>, move faces: Vec<u32>) -> TestMesh {
+    let nf: u64 = faces.len() / 3
+    let boxes: Vec<f64> = Vec.filled(6 * bvh_max_nodes(nf), 0.0)
+    let links: Vec<u32> = Vec.filled(2 * bvh_max_nodes(nf), 0)
+    let order: Vec<u32> = Vec.filled(nf, 0)
+    let nodes: u64 = bvh_build(verts, faces, mut boxes, mut links, mut order)
+    boxes.truncate(6 * nodes)
+    links.truncate(2 * nodes)
+    TestMesh { verts, faces, boxes, links, order }
+}
+
+/// `n` unrelated random triangles of roughly `size` in a cube of side 2.
+priv fn soup(seed: u64, n: u64, size: f64) -> TestMesh {
+    let r = std.rand.seeded(seed)
+    let verts: Vec<f64> = Vec.with_capacity(9 * n)
+    let faces: Vec<u32> = Vec.with_capacity(3 * n)
+    for f in 0..n {
+        let cx: f64 = r.range_f64(-1.0, 1.0)
+        let cy: f64 = r.range_f64(-1.0, 1.0)
+        let cz: f64 = r.range_f64(-1.0, 1.0)
+        for k in 0..3 {
+            verts.push(cx + r.range_f64(-size, size))
+            verts.push(cy + r.range_f64(-size, size))
+            verts.push(cz + r.range_f64(-size, size))
+            faces.push((3 * f + k).to_u32())
+        }
+    }
+    with_bvh(move verts, move faces)
+}
+
+/// The cube from -1 to 1, counter-clockwise seen from outside.
+priv fn cube() -> TestMesh {
+    let verts: Vec<f64> = [
+        -1.0, -1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, -1.0,
+        -1.0, -1.0, 1.0, 1.0, -1.0, 1.0, 1.0, 1.0, 1.0, -1.0, 1.0, 1.0,
+    ]
+    let faces: Vec<u32> = [
+        0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4,
+        2, 3, 7, 2, 7, 6, 1, 2, 6, 1, 6, 5, 3, 0, 4, 3, 4, 7,
+    ]
+    with_bvh(move verts, move faces)
+}
+
+/// A torus around the z axis, as a closed grid of `nu` by `nv` quads split into triangles.
+priv fn torus(nu: u64, nv: u64) -> TestMesh {
+    let verts: Vec<f64> = Vec.with_capacity(3 * nu * nv)
+    let faces: Vec<u32> = Vec.with_capacity(6 * nu * nv)
+    for i in 0..nu {
+        let (su, cu) = std.f64.sin_cos(std.f64.TAU * i.to_f64() / nu.to_f64())
+        for j in 0..nv {
+            let (sv, cv) = std.f64.sin_cos(std.f64.TAU * j.to_f64() / nv.to_f64())
+            verts.push((2.0 + 0.7 * cv) * cu)
+            verts.push((2.0 + 0.7 * cv) * su)
+            verts.push(0.7 * sv)
+        }
+    }
+    for i in 0..nu {
+        for j in 0..nv {
+            let a: u32 = (i * nv + j).to_u32()
+            let b: u32 = (((i + 1) % nu) * nv + j).to_u32()
+            let c: u32 = (((i + 1) % nu) * nv + (j + 1) % nv).to_u32()
+            let d: u32 = (i * nv + (j + 1) % nv).to_u32()
+            faces.push(a)
+            faces.push(b)
+            faces.push(c)
+            faces.push(a)
+            faces.push(c)
+            faces.push(d)
+        }
+    }
+    with_bvh(move verts, move faces)
+}
+
+priv fn random_point(mut r: std.rand.Rng, reach: f64) -> Point3 {
+    Point3 { x: r.range_f64(-reach, reach), y: r.range_f64(-reach, reach), z: r.range_f64(-reach, reach) }
+}
+
+priv fn cast(m: TestMesh, o: Point3, d: Point3) -> RayHit {
+    let todo: Vec<u32> = []
+    bvh_ray_cast(m.verts, m.faces, m.boxes, m.links, m.order, o, d, mut todo)
+}
+
+priv fn nearest(m: TestMesh, p: Point3) -> Closest {
+    let todo: Vec<u32> = []
+    bvh_closest(m.verts, m.faces, m.boxes, m.links, m.order, p, mut todo)
+}
+
+/// How many triangles the ray crosses.
+priv fn crossings(m: TestMesh, o: Point3, d: Point3) -> u64 {
+    let r: Ray = ray_new(o, d)
+    let count: u64 = 0
+    for f in 0..m.faces.len() / 3 {
+        let hit: RayHit = RayHit { t: std.f64.INFINITY, face: NO_FACE, w1: 0.0, w2: 0.0 }
+        ray_triangle(m.verts, m.faces, f, r, mut hit)
+        if hit.face != NO_FACE { count += 1 }
+    }
+    count
+}
+
+test "an empty mesh has an empty hierarchy and misses everything" {
+    let m: TestMesh = with_bvh([], [])
+    assert m.links.len() == 0
+    assert bvh_valid(m.verts, m.faces, m.boxes, m.links, m.order)
+    let o = Point3 { x: 0.0, y: 0.0, z: 0.0 }
+    assert cast(m, o, Point3 { x: 1.0, y: 0.0, z: 0.0 }).face == NO_FACE
+    assert nearest(m, o).face == NO_FACE
+}
+
+test "hierarchies are well-formed at every size" (seed: u64) {
+    let sizes: [u64; 8] = [1, 2, 3, 4, 5, 17, 200, 1500]
+    for i in 0..8 {
+        let m: TestMesh = soup(seed * 10 + i, sizes[i], 0.2)
+        assert bvh_valid(m.verts, m.faces, m.boxes, m.links, m.order)
+        // Every triangle is inside its leaf's box, and every box inside its parent's.
+        for node in 0..m.links.len() / 2 {
+            let n: u64 = m.links[2 * node].to_u64()
+            let s: u64 = m.links[2 * node + 1].to_u64()
+            if n == 0 {
+                for k in 0..3 {
+                    assert m.boxes[6 * s + k] >= m.boxes[6 * node + k]
+                    assert m.boxes[6 * (s + 1) + 3 + k] <= m.boxes[6 * node + 3 + k]
+                }
+            } else {
+                assert n <= BVH_LEAF_SIZE
+                for j in s..s + n {
+                    for c in 0..3 {
+                        let v: u64 = m.faces[3 * m.order[j].to_u64() + c].to_u64()
+                        for k in 0..3 {
+                            assert m.verts[3 * v + k] >= m.boxes[6 * node + k]
+                            assert m.verts[3 * v + k] <= m.boxes[6 * node + 3 + k]
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "identical triangles still build a valid hierarchy" {
+    let verts: Vec<f64> = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+    let faces: Vec<u32> = []
+    for _ in 0..50 {
+        faces.push(0)
+        faces.push(1)
+        faces.push(2)
+    }
+    let m: TestMesh = with_bvh(move verts, move faces)
+    assert bvh_valid(m.verts, m.faces, m.boxes, m.links, m.order)
+    let hit: RayHit = cast(m, Point3 { x: 0.25, y: 0.25, z: 1.0 }, Point3 { x: 0.0, y: 0.0, z: -1.0 })
+    assert hit.t == 1.0
+}
+
+test "a damaged hierarchy is rejected" {
+    let m: TestMesh = soup(5, 40, 0.2)
+    assert bvh_valid(m.verts, m.faces, m.boxes, m.links, m.order)
+    let links: Vec<u32> = m.links.clone()
+    links[1] = 0
+    assert !bvh_valid(m.verts, m.faces, m.boxes, links, m.order)
+    let order: Vec<u32> = m.order.clone()
+    order[0] = order[1]
+    assert !bvh_valid(m.verts, m.faces, m.boxes, m.links, order)
+    assert !bvh_valid(m.verts, m.faces[0..3 * 39], m.boxes, m.links, m.order)
+}
+
+test "a hierarchy whose boxes do not hold the mesh is rejected" {
+    let m: TestMesh = soup(6, 40, 0.2)
+    // Shrink the root: its children no longer fit.
+    let boxes: Vec<f64> = m.boxes.clone()
+    boxes[3] = boxes[0]
+    assert !bvh_valid(m.verts, m.faces, boxes, m.links, m.order)
+    // Move a vertex far away: its triangle leaves its leaf's box.
+    let verts: Vec<f64> = m.verts.clone()
+    verts[0] += 1000.0
+    assert !bvh_valid(verts, m.faces, m.boxes, m.links, m.order)
+    // Swapping two triangles between leaves keeps the structure but breaks the boxes.
+    let order: Vec<u32> = m.order.clone()
+    let last: u64 = order.len() - 1
+    let keep: u32 = order[0]
+    order[0] = order[last]
+    order[last] = keep
+    assert !bvh_valid(m.verts, m.faces, m.boxes, m.links, order)
+    let nan: Vec<f64> = m.boxes.clone()
+    nan[0] = std.f64.NAN
+    assert !bvh_valid(m.verts, m.faces, nan, m.links, m.order)
+}
+
+test "a ray reports distance and weights" {
+    let verts: Vec<f64> = [0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 4.0, 0.0]
+    let m: TestMesh = with_bvh(move verts, [0, 1, 2])
+    let hit: RayHit = cast(m, Point3 { x: 1.0, y: 2.0, z: 3.0 }, Point3 { x: 0.0, y: 0.0, z: -2.0 })
+    assert hit.face == 0
+    assert hit.t == 1.5
+    assert hit.w1 == 0.25
+    assert hit.w2 == 0.5
+    // From behind, the other side is hit too.
+    assert cast(m, Point3 { x: 1.0, y: 2.0, z: -3.0 }, Point3 { x: 0.0, y: 0.0, z: 1.0 }).t == 3.0
+    // Pointing away, beside the triangle, or with no direction: a miss.
+    assert cast(m, Point3 { x: 1.0, y: 2.0, z: 3.0 }, Point3 { x: 0.0, y: 0.0, z: 1.0 }).face == NO_FACE
+    assert cast(m, Point3 { x: 3.0, y: 3.0, z: 3.0 }, Point3 { x: 0.0, y: 0.0, z: -1.0 }).face == NO_FACE
+    assert cast(m, Point3 { x: 1.0, y: 2.0, z: 3.0 }, Point3 { x: 0.0, y: 0.0, z: 0.0 }).face == NO_FACE
+}
+
+test "ray casts match testing every triangle" (seed: u64) {
+    let m: TestMesh = soup(seed + 80, 600, 0.3)
+    let r = std.rand.seeded(seed + 81)
+    let hits: u64 = 0
+    for i in 0..400 {
+        let o: Point3 = random_point(mut r, 2.0)
+        let d: Point3 = random_point(mut r, 1.0)
+        // Every fourth ray runs along an axis.
+        if i % 4 == 0 {
+            d.x = 0.0
+            d.y = 0.0
+        }
+        let fast: RayHit = cast(m, o, d)
+        let slow: RayHit = ray_cast_brute(m.verts, m.faces, o, d)
+        assert fast.t == slow.t
+        assert (fast.face == NO_FACE) == (slow.face == NO_FACE)
+        if fast.face != NO_FACE { hits += 1 }
+    }
+    assert hits > 50
+}
+
+test "rays through the edges and corners of a cube never slip through" {
+    let m: TestMesh = cube()
+    let o = Point3 { x: 0.0, y: 0.0, z: 0.0 }
+    // Towards every point of a lattice on the surface: corners, edges and face diagonals.
+    for i in 0..9 {
+        for j in 0..9 {
+            for k in 0..9 {
+                if i != 0 && i != 8 && j != 0 && j != 8 && k != 0 && k != 8 { continue }
+                let d = Point3 { x: i.to_f64() / 4.0 - 1.0, y: j.to_f64() / 4.0 - 1.0, z: k.to_f64() / 4.0 - 1.0 }
+                let hit: RayHit = cast(m, o, d)
+                assert hit.face != NO_FACE
+                assert hit.t == 1.0
+            }
+        }
+    }
+}
+
+test "rays through the edges and corners of a torus never slip through" (seed: u64) {
+    let m: TestMesh = torus(24, 12)
+    let r = std.rand.seeded(seed + 90)
+    // From a point inside the tube towards a vertex, or a point on an edge.
+    let o = Point3 { x: 2.0, y: 0.0, z: 0.0 }
+    for _ in 0..300 {
+        let f: u64 = r.below(m.faces.len() / 3)
+        let a: Point3 = p3(m.verts, m.faces[3 * f].to_u64())
+        let b: Point3 = p3(m.verts, m.faces[3 * f + 1].to_u64())
+        let s: f64 = if r.below(3) == 0 { 0.0 } else { r.below(9).to_f64() / 8.0 }
+        let target: Point3 = add3(a, scale3(sub3(b, a), s))
+        assert cast(m, o, sub3(target, o)).face != NO_FACE
+        assert crossings(m, o, sub3(target, o)) > 0
+    }
+}
+
+test "closest points match testing every triangle" (seed: u64) {
+    let m: TestMesh = soup(seed + 100, 500, 0.3)
+    let r = std.rand.seeded(seed + 101)
+    for _ in 0..300 {
+        let p: Point3 = random_point(mut r, 3.0)
+        let fast: Closest = nearest(m, p)
+        let slow: Closest = closest_brute(m.verts, m.faces, p)
+        assert fast.dist2 == slow.dist2
+        assert fast.face != NO_FACE
+    }
+}
+
+test "closest point finds faces, edges and corners" {
+    let verts: Vec<f64> = [0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 4.0, 0.0]
+    let m: TestMesh = with_bvh(move verts, [0, 1, 2])
+    let above: Closest = nearest(m, Point3 { x: 1.0, y: 1.0, z: 5.0 })
+    assert above.feature == ON_FACE && above.dist2 == 25.0 && above.point == Point3 { x: 1.0, y: 1.0, z: 0.0 }
+    let corner: Closest = nearest(m, Point3 { x: -3.0, y: -4.0, z: 0.0 })
+    assert corner.feature == ON_VERTEX_A && corner.dist2 == 25.0
+    let edge: Closest = nearest(m, Point3 { x: 2.0, y: -3.0, z: 0.0 })
+    assert edge.feature == ON_EDGE_AB && edge.dist2 == 9.0 && edge.point == Point3 { x: 2.0, y: 0.0, z: 0.0 }
+    let far: Closest = nearest(m, Point3 { x: 9.0, y: 0.0, z: 0.0 })
+    assert far.feature == ON_VERTEX_B && far.dist2 == 25.0
+    let slant: Closest = nearest(m, Point3 { x: 4.0, y: 4.0, z: 0.0 })
+    assert slant.feature == ON_EDGE_BC && slant.point == Point3 { x: 2.0, y: 2.0, z: 0.0 }
+}
+
+test "closest point copes with triangles that have no area" {
+    // A sliver with all three corners on one line, and a triangle shrunk to a point.
+    let verts: Vec<f64> = [0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 1.0, 0.0, 0.0, 5.0, 5.0, 5.0]
+    let m: TestMesh = with_bvh(move verts, [0, 1, 2, 3, 3, 3])
+    let a: Closest = nearest(m, Point3 { x: 1.5, y: 2.0, z: 0.0 })
+    assert a.dist2 == 4.0
+    assert a.point == Point3 { x: 1.5, y: 0.0, z: 0.0 }
+    let b: Closest = nearest(m, Point3 { x: 5.0, y: 5.0, z: 7.0 })
+    assert b.dist2 == 4.0
+    assert b.face == 1
+}
+
+priv struct Normals {
+    edge_n: Vec<f64>
+    vert_n: Vec<f64>
+    info: MeshInfo
+}
+
+priv fn normals(m: TestMesh) -> Normals {
+    let edge_n: Vec<f64> = Vec.filled(3 * m.faces.len(), 0.0)
+    let vert_n: Vec<f64> = Vec.filled(m.verts.len(), 0.0)
+    let info: MeshInfo = mesh_normals(m.verts, m.faces, mut edge_n, mut vert_n)
+    Normals { edge_n, vert_n, info }
+}
+
+priv fn signed(m: TestMesh, n: Normals, p: Point3) -> f64 {
+    let todo: Vec<u32> = []
+    let (_, d) = bvh_signed_distance(
+        m.verts, m.faces, m.boxes, m.links, m.order, n.edge_n, n.vert_n, n.info.volume6 < 0.0, p, mut todo,
+    )
+    d
+}
+
+test "a cube and a torus are closed; a cube missing a face is not" {
+    let c: TestMesh = cube()
+    let nc: Normals = normals(c)
+    assert nc.info.closed
+    assert nc.info.volume6 == 48.0
+    assert normals(torus(16, 8)).info.closed
+
+    let open_faces: Vec<u32> = c.faces.clone()
+    open_faces.truncate(open_faces.len() - 3)
+    assert !normals(with_bvh(c.verts.clone(), move open_faces)).info.closed
+
+    // One triangle wound the other way breaks consistency.
+    let flipped: Vec<u32> = c.faces.clone()
+    let s: u32 = flipped[1]
+    flipped[1] = flipped[2]
+    flipped[2] = s
+    assert !normals(with_bvh(c.verts.clone(), move flipped)).info.closed
+
+    assert !normals(soup(3, 10, 0.2)).info.closed
+}
+
+test "signed distance to a cube matches the formula" (seed: u64) {
+    let m: TestMesh = cube()
+    let n: Normals = normals(m)
+    let r = std.rand.seeded(seed + 110)
+    for i in 0..500 {
+        let p: Point3 = random_point(mut r, 2.5)
+        // Some queries sit on lattice points: exactly on faces, edges and corners.
+        if i % 5 == 0 {
+            p = Point3 { x: r.below(7).to_f64() / 2.0 - 1.5, y: r.below(7).to_f64() / 2.0 - 1.5, z: r.below(7).to_f64() / 2.0 - 1.5 }
+        }
+        let qx: f64 = p.x.abs() - 1.0
+        let qy: f64 = p.y.abs() - 1.0
+        let qz: f64 = p.z.abs() - 1.0
+        let ox: f64 = std.f64.max(qx, 0.0)
+        let oy: f64 = std.f64.max(qy, 0.0)
+        let oz: f64 = std.f64.max(qz, 0.0)
+        let want: f64 = (ox * ox + oy * oy + oz * oz).sqrt() + std.f64.min(std.f64.max(qx, std.f64.max(qy, qz)), 0.0)
+        let got: f64 = signed(m, n, p)
+        assert (got - want).abs() <= 1.0e-12
+    }
+}
+
+test "signed distance to a cube wound inside-out has the same signs" {
+    let c: TestMesh = cube()
+    let faces: Vec<u32> = c.faces.clone()
+    for f in 0..faces.len() / 3 {
+        let s: u32 = faces[3 * f + 1]
+        faces[3 * f + 1] = faces[3 * f + 2]
+        faces[3 * f + 2] = s
+    }
+    let m: TestMesh = with_bvh(c.verts.clone(), move faces)
+    let n: Normals = normals(m)
+    assert n.info.closed
+    assert n.info.volume6 == -48.0
+    assert signed(m, n, Point3 { x: 0.0, y: 0.0, z: 0.0 }) == -1.0
+    assert signed(m, n, Point3 { x: 3.0, y: 0.0, z: 0.0 }) == 2.0
+}
+
+test "signed distance to a torus has the sign that counting crossings gives" (seed: u64) {
+    let m: TestMesh = torus(28, 14)
+    let n: Normals = normals(m)
+    assert n.info.closed
+    let r = std.rand.seeded(seed + 120)
+    let inside: u64 = 0
+    for _ in 0..300 {
+        let p = Point3 { x: r.range_f64(-3.0, 3.0), y: r.range_f64(-3.0, 3.0), z: r.range_f64(-1.0, 1.0) }
+        let d: Point3 = random_point(mut r, 1.0)
+        let odd: bool = crossings(m, p, d) % 2 == 1
+        let got: f64 = signed(m, n, p)
+        assert (got < 0.0) == odd
+        assert got.abs() == closest_brute(m.verts, m.faces, p).dist2.sqrt()
+        if odd { inside += 1 }
+    }
+    assert inside > 10
+}
+
+@tag("fibers")
+test "batch queries agree with single queries" {
+    let m: TestMesh = torus(20, 10)
+    let n: Normals = normals(m)
+    let r = std.rand.seeded(130)
+    let count: u64 = 700
+    let pts: Vec<f64> = []
+    let dirs: Vec<f64> = []
+    for _ in 0..count {
+        let p: Point3 = random_point(mut r, 3.0)
+        let d: Point3 = random_point(mut r, 1.0)
+        pts.push(p.x)
+        pts.push(p.y)
+        pts.push(p.z)
+        dirs.push(d.x)
+        dirs.push(d.y)
+        dirs.push(d.z)
+    }
+    let rays: Vec<f64> = Vec.filled(4 * count, 0.0)
+    let near: Vec<f64> = Vec.filled(5 * count, 0.0)
+    let sdf: Vec<f64> = Vec.filled(5 * count, 0.0)
+    provide { std.tasks.Tasks.Deterministic } {
+        bvh_ray_cast_batch(m.verts, m.faces, m.boxes, m.links, m.order, pts, dirs, mut rays)
+        bvh_closest_batch(m.verts, m.faces, m.boxes, m.links, m.order, pts, mut near)
+        bvh_signed_distance_batch(
+            m.verts, m.faces, m.boxes, m.links, m.order, n.edge_n, n.vert_n, false, pts, mut sdf,
+        )
+    }
+    for i in 0..count {
+        let hit: RayHit = cast(m, p3(pts, i), p3(dirs, i))
+        assert rays[4 * i] == hit.t
+        assert rays[4 * i + 1] == hit.w1 && rays[4 * i + 2] == hit.w2
+        assert rays[4 * i + 3] == (if hit.face == NO_FACE { -1.0 } else { hit.face.to_f64() })
+        let c: Closest = nearest(m, p3(pts, i))
+        assert near[5 * i] == c.point.x && near[5 * i + 1] == c.point.y && near[5 * i + 2] == c.point.z
+        assert near[5 * i + 3] == c.dist2.sqrt()
+        assert near[5 * i + 4] == c.face.to_f64()
+        assert sdf[5 * i + 3] == signed(m, n, p3(pts, i))
+    }
+}
+
+/// The distance from `p` to segment `a`-`b`.
+priv fn segment_distance(a: Point3, b: Point3, p: Point3) -> f64 {
+    let ab: Point3 = sub3(b, a)
+    let len2: f64 = dot3(ab, ab)
+    let t: f64 = if len2 > 0.0 { std.f64.clamp(dot3(sub3(p, a), ab) / len2, 0.0, 1.0) } else { 0.0 }
+    let d: Point3 = sub3(p, add3(a, scale3(ab, t)))
+    dot3(d, d).sqrt()
+}
+
+/// The distance from `p` to the one triangle `a`, `b`, `c`, through the hierarchy.
+priv fn triangle_distance(a: Point3, b: Point3, c: Point3, p: Point3) -> f64 {
+    let verts: Vec<f64> = [a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z]
+    let faces: Vec<u32> = [0, 1, 2]
+    let m: TestMesh = with_bvh(move verts, move faces)
+    nearest(m, p).dist2.sqrt()
+}
+
+test "a triangle with two equal corners is the segment between them" {
+    let top = Point3 { x: 0.0, y: 0.0, z: 1.0 }
+    let low = Point3 { x: 0.0, y: 0.0, z: 0.0 }
+    let queries: [Point3; 4] = [
+        Point3 { x: 0.0, y: 0.0, z: 0.0 },
+        Point3 { x: 0.0, y: 0.0, z: 2.0 },
+        Point3 { x: 1.0, y: 0.0, z: 0.5 },
+        Point3 { x: 3.0, y: 4.0, z: -12.0 },
+    ]
+    let wants: [f64; 4] = [0.0, 1.0, 1.0, 13.0]
+    for i in 0..4 {
+        assert triangle_distance(top, top, low, queries[i]) == wants[i]
+        assert triangle_distance(top, low, top, queries[i]) == wants[i]
+        assert triangle_distance(low, top, top, queries[i]) == wants[i]
+        assert triangle_distance(low, low, top, queries[i]) == wants[i]
+        assert triangle_distance(low, top, low, queries[i]) == wants[i]
+        assert triangle_distance(top, low, low, queries[i]) == wants[i]
+    }
+    // All three equal: a point.
+    let far: f64 = 194.0
+    assert triangle_distance(top, top, top, queries[3]) == far.sqrt()
+}
+
+test "a triangle with corners on one line is the segment they span" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    for _ in 0..200 {
+        // Three points on a line through `base`; integer steps keep them exactly collinear.
+        let base = Point3 { x: r.range_i64(-5, 5).to_f64(), y: r.range_i64(-5, 5).to_f64(), z: r.range_i64(-5, 5).to_f64() }
+        let step = Point3 { x: r.range_i64(-3, 3).to_f64(), y: r.range_i64(-3, 3).to_f64(), z: r.range_i64(-3, 3).to_f64() }
+        let a: Point3 = add3(base, scale3(step, r.range_i64(-4, 4).to_f64()))
+        let b: Point3 = add3(base, scale3(step, r.range_i64(-4, 4).to_f64()))
+        let c: Point3 = add3(base, scale3(step, r.range_i64(-4, 4).to_f64()))
+        let p: Point3 = random_point(mut r, 12.0)
+        let want: f64 = std.num.min(segment_distance(a, b, p), std.num.min(segment_distance(b, c, p), segment_distance(c, a, p)))
+        let got: f64 = triangle_distance(a, b, c, p)
+        assert (got - want).abs() <= 1.0e-12 * (1.0 + want)
+    }
+}
+
+test "a nearly flat triangle is never farther than its edges" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    for _ in 0..200 {
+        let a: Point3 = random_point(mut r, 2.0)
+        let b: Point3 = random_point(mut r, 2.0)
+        // `c` a hair off the line through `a` and `b`.
+        let t: f64 = r.range_f64(-1.0, 2.0)
+        let off: f64 = r.range_f64(-1.0, 1.0) * 1.0e-9
+        let c = Point3 { x: a.x + t * (b.x - a.x) + off, y: a.y + t * (b.y - a.y) - off, z: a.z + t * (b.z - a.z) + off }
+        let p: Point3 = random_point(mut r, 4.0)
+        let edges: f64 = std.num.min(segment_distance(a, b, p), std.num.min(segment_distance(b, c, p), segment_distance(c, a, p)))
+        let got: f64 = triangle_distance(a, b, c, p)
+        assert got <= edges * (1.0 + 1.0e-12) + 1.0e-12
+        // And not nearer than the sliver's width allows.
+        assert got >= edges - 1.0e-8
+    }
+}
+
+test "slivers do not disturb the signs of a closed mesh" {
+    // A cube with one edge split by a vertex, the split filled with triangles of no area.
+    let m: TestMesh = cube()
+    let verts: Vec<f64> = m.verts.clone()
+    let faces: Vec<u32> = m.faces.clone()
+    // Vertex 8 is the middle of edge 1-2 (x = 1, z = -1). Faces on that edge: (0, 2, 1) and (1, 2, 6).
+    verts.push(1.0)
+    verts.push(0.0)
+    verts.push(-1.0)
+    // Replace (0, 2, 1) by (0, 2, 8) and (0, 8, 1); keep (1, 2, 6) and add the flat (1, 8, 2).
+    faces[2] = 8
+    faces.push(0)
+    faces.push(8)
+    faces.push(1)
+    faces.push(1)
+    faces.push(8)
+    faces.push(2)
+    let split: TestMesh = with_bvh(move verts, move faces)
+    let n: Normals = normals(split)
+    assert n.info.closed
+    let r = std.rand.seeded(11)
+    for _ in 0..3000 {
+        let p: Point3 = random_point(mut r, 2.0)
+        let got: f64 = signed(split, n, p)
+        let qx: f64 = p.x.abs() - 1.0
+        let qy: f64 = p.y.abs() - 1.0
+        let qz: f64 = p.z.abs() - 1.0
+        let outside: f64 = (std.num.max(qx, 0.0) * std.num.max(qx, 0.0) + std.num.max(qy, 0.0) * std.num.max(qy, 0.0) + std.num.max(qz, 0.0) * std.num.max(qz, 0.0)).sqrt()
+        let want: f64 = outside + std.num.min(std.num.max(qx, std.num.max(qy, qz)), 0.0)
+        assert (got - want).abs() <= 1.0e-12
+    }
+}

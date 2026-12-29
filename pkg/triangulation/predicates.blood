@@ -1,0 +1,231 @@
+/// Exact-sign 2D predicates.
+///
+/// Each predicate first tries plain floating-point arithmetic with a proven error bound. If the
+/// result is too close to zero to trust, it repeats the calculation with exact differences, and
+/// if those are inexact too, with exact expansion arithmetic on the original coordinates. The
+/// sign is right for every input that passes `coord_ok`.
+namespace incantation.triangulation
+
+/// Half the distance from 1.0 to the next `f64`: 2^-53.
+priv const EPS: f64 = 1.1102230246251565e-16
+
+priv const CCW_ERR_A: f64 = (3.0 + 16.0 * EPS) * EPS
+priv const CCW_ERR_B: f64 = (2.0 + 12.0 * EPS) * EPS
+priv const ICC_ERR_A: f64 = (10.0 + 96.0 * EPS) * EPS
+priv const ICC_ERR_B: f64 = (4.0 + 48.0 * EPS) * EPS
+
+/// The orientation of `a`, `b`, `c`: 1 if they turn counter-clockwise, -1 if clockwise, 0 if
+/// they lie on one line.
+@inline
+pub fn orient2d(a: Point2, b: Point2, c: Point2) -> i32 {
+    orient2d_xy(a.x, a.y, b.x, b.y, c.x, c.y)
+}
+
+/// `orient2d` on bare coordinates.
+pub fn orient2d_xy(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> i32 {
+    let detleft: f64 = (ax - cx) * (by - cy)
+    let detright: f64 = (ay - cy) * (bx - cx)
+    let det: f64 = detleft - detright
+    let detsum: f64 = 0.0
+    if detleft > 0.0 {
+        if detright <= 0.0 { return sgn(det) }
+        detsum = detleft + detright
+    } else if detleft < 0.0 {
+        if detright >= 0.0 { return sgn(det) }
+        detsum = -detleft - detright
+    } else {
+        return sgn(det)
+    }
+    let errbound: f64 = CCW_ERR_A * detsum
+    if det >= errbound || -det >= errbound { return sgn(det) }
+    orient2d_slow(ax, ay, bx, by, cx, cy, detsum)
+}
+
+@cold
+priv fn orient2d_slow(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, detsum: f64) -> i32 {
+    let acx: f64 = ax - cx
+    let bcx: f64 = bx - cx
+    let acy: f64 = ay - cy
+    let bcy: f64 = by - cy
+    let b: [f64; 4] = [0.0; 4]
+    cross_exact(acx, bcy, acy, bcx, mut b)
+    let det: f64 = expansion_estimate(b, 4)
+    let errbound: f64 = CCW_ERR_B * detsum
+    if det >= errbound || -det >= errbound { return sgn(det) }
+    let exact_diffs: bool = two_diff_tail(ax, cx, acx) == 0.0 && two_diff_tail(bx, cx, bcx) == 0.0
+        && two_diff_tail(ay, cy, acy) == 0.0 && two_diff_tail(by, cy, bcy) == 0.0
+    if exact_diffs { return expansion_sign(b, 4) }
+    orient2d_exact(ax, ay, bx, by, cx, cy)
+}
+
+/// `orient2d` by exact arithmetic alone. Slow; public so tests can compare the stages.
+pub fn orient2d_exact(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> i32 {
+    let ta: [f64; 4] = [0.0; 4]
+    let tb: [f64; 4] = [0.0; 4]
+    let tc: [f64; 4] = [0.0; 4]
+    cross_exact(ax, by, ax, cy, mut ta)
+    cross_exact(bx, cy, bx, ay, mut tb)
+    cross_exact(cx, ay, cx, by, mut tc)
+    let v: [f64; 8] = [0.0; 8]
+    let vlen: u64 = expansion_sum(ta, 4, tb, 4, mut v)
+    let w: [f64; 12] = [0.0; 12]
+    let wlen: u64 = expansion_sum(v, vlen, tc, 4, mut w)
+    expansion_sign(w, wlen)
+}
+
+/// Where `d` lies relative to the circle through `a`, `b`, `c`: 1 if inside, -1 if outside, 0 if
+/// on it. `a`, `b`, `c` must turn counter-clockwise; if they turn clockwise the sign flips.
+@inline
+pub fn incircle(a: Point2, b: Point2, c: Point2, d: Point2) -> i32 {
+    incircle_xy(a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y)
+}
+
+/// `incircle` on bare coordinates.
+pub fn incircle_xy(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, dx: f64, dy: f64) -> i32 {
+    let adx: f64 = ax - dx
+    let bdx: f64 = bx - dx
+    let cdx: f64 = cx - dx
+    let ady: f64 = ay - dy
+    let bdy: f64 = by - dy
+    let cdy: f64 = cy - dy
+
+    let bdxcdy: f64 = bdx * cdy
+    let cdxbdy: f64 = cdx * bdy
+    let alift: f64 = adx * adx + ady * ady
+
+    let cdxady: f64 = cdx * ady
+    let adxcdy: f64 = adx * cdy
+    let blift: f64 = bdx * bdx + bdy * bdy
+
+    let adxbdy: f64 = adx * bdy
+    let bdxady: f64 = bdx * ady
+    let clift: f64 = cdx * cdx + cdy * cdy
+
+    let det: f64 = alift * (bdxcdy - cdxbdy) + blift * (cdxady - adxcdy) + clift * (adxbdy - bdxady)
+    let permanent: f64 = (bdxcdy.abs() + cdxbdy.abs()) * alift + (cdxady.abs() + adxcdy.abs()) * blift
+        + (adxbdy.abs() + bdxady.abs()) * clift
+    let errbound: f64 = ICC_ERR_A * permanent
+    if det > errbound || -det > errbound { return sgn(det) }
+    incircle_slow(ax, ay, bx, by, cx, cy, dx, dy, permanent)
+}
+
+/// Writes `(px * px + py * py) * e[0..4]` to `out` and returns its length. `out` needs 32 slots.
+priv fn lift_times(e: [f64], px: f64, py: f64, mut out: [f64]) -> u64 {
+    let x1: [f64; 8] = [0.0; 8]
+    let x2: [f64; 16] = [0.0; 16]
+    let y1: [f64; 8] = [0.0; 8]
+    let y2: [f64; 16] = [0.0; 16]
+    let x1len: u64 = expansion_scale(e, 4, px, mut x1)
+    let x2len: u64 = expansion_scale(x1, x1len, px, mut x2)
+    let y1len: u64 = expansion_scale(e, 4, py, mut y1)
+    let y2len: u64 = expansion_scale(y1, y1len, py, mut y2)
+    expansion_sum(x2, x2len, y2, y2len, mut out)
+}
+
+@cold
+priv fn incircle_slow(
+    ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, dx: f64, dy: f64, permanent: f64,
+) -> i32 {
+    let adx: f64 = ax - dx
+    let bdx: f64 = bx - dx
+    let cdx: f64 = cx - dx
+    let ady: f64 = ay - dy
+    let bdy: f64 = by - dy
+    let cdy: f64 = cy - dy
+
+    let bc: [f64; 4] = [0.0; 4]
+    let ca: [f64; 4] = [0.0; 4]
+    let ab: [f64; 4] = [0.0; 4]
+    cross_exact(bdx, cdy, cdx, bdy, mut bc)
+    cross_exact(cdx, ady, adx, cdy, mut ca)
+    cross_exact(adx, bdy, bdx, ady, mut ab)
+
+    let adet: [f64; 32] = [0.0; 32]
+    let bdet: [f64; 32] = [0.0; 32]
+    let cdet: [f64; 32] = [0.0; 32]
+    let alen: u64 = lift_times(bc, adx, ady, mut adet)
+    let blen: u64 = lift_times(ca, bdx, bdy, mut bdet)
+    let clen: u64 = lift_times(ab, cdx, cdy, mut cdet)
+
+    let abdet: [f64; 64] = [0.0; 64]
+    let ablen: u64 = expansion_sum(adet, alen, bdet, blen, mut abdet)
+    let fin: [f64; 96] = [0.0; 96]
+    let finlen: u64 = expansion_sum(abdet, ablen, cdet, clen, mut fin)
+
+    let det: f64 = expansion_estimate(fin, finlen)
+    let errbound: f64 = ICC_ERR_B * permanent
+    if det >= errbound || -det >= errbound { return sgn(det) }
+
+    let exact_diffs: bool = two_diff_tail(ax, dx, adx) == 0.0 && two_diff_tail(ay, dy, ady) == 0.0
+        && two_diff_tail(bx, dx, bdx) == 0.0 && two_diff_tail(by, dy, bdy) == 0.0
+        && two_diff_tail(cx, dx, cdx) == 0.0 && two_diff_tail(cy, dy, cdy) == 0.0
+    if exact_diffs { return expansion_sign(fin, finlen) }
+    incircle_exact(ax, ay, bx, by, cx, cy, dx, dy)
+}
+
+/// Writes `s * (px * px + py * py) * e[0..elen]` to `out` and returns its length, where `s` is
+/// -1 if `negate` and 1 otherwise. `elen` is at most 12 and `out` needs 96 slots.
+priv fn lift_times12(e: [f64], elen: u64, px: f64, py: f64, negate: bool, mut out: [f64]) -> u64 {
+    let x1: [f64; 24] = [0.0; 24]
+    let x2: [f64; 48] = [0.0; 48]
+    let y1: [f64; 24] = [0.0; 24]
+    let y2: [f64; 48] = [0.0; 48]
+    let qx: f64 = if negate { -px } else { px }
+    let qy: f64 = if negate { -py } else { py }
+    let x1len: u64 = expansion_scale(e, elen, px, mut x1)
+    let x2len: u64 = expansion_scale(x1, x1len, qx, mut x2)
+    let y1len: u64 = expansion_scale(e, elen, py, mut y1)
+    let y2len: u64 = expansion_scale(y1, y1len, qy, mut y2)
+    expansion_sum(x2, x2len, y2, y2len, mut out)
+}
+
+/// Writes `e + f + g` (four components each) to `out` and returns its length. `out` needs 12.
+priv fn sum3(e: [f64], f: [f64], g: [f64], mut out: [f64]) -> u64 {
+    let t: [f64; 8] = [0.0; 8]
+    let tlen: u64 = expansion_sum(e, 4, f, 4, mut t)
+    expansion_sum(t, tlen, g, 4, mut out)
+}
+
+/// `incircle` by exact arithmetic alone. Slow; public so tests can compare the stages.
+pub fn incircle_exact(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, dx: f64, dy: f64) -> i32 {
+    let ab: [f64; 4] = [0.0; 4]
+    let bc: [f64; 4] = [0.0; 4]
+    let cd: [f64; 4] = [0.0; 4]
+    let da: [f64; 4] = [0.0; 4]
+    let ac: [f64; 4] = [0.0; 4]
+    let bd: [f64; 4] = [0.0; 4]
+    cross_exact(ax, by, bx, ay, mut ab)
+    cross_exact(bx, cy, cx, by, mut bc)
+    cross_exact(cx, dy, dx, cy, mut cd)
+    cross_exact(dx, ay, ax, dy, mut da)
+    cross_exact(ax, cy, cx, ay, mut ac)
+    cross_exact(bx, dy, dx, by, mut bd)
+
+    let cda: [f64; 12] = [0.0; 12]
+    let dab: [f64; 12] = [0.0; 12]
+    let abc: [f64; 12] = [0.0; 12]
+    let bcd: [f64; 12] = [0.0; 12]
+    let cdalen: u64 = sum3(cd, da, ac, mut cda)
+    let dablen: u64 = sum3(da, ab, bd, mut dab)
+    expansion_negate(mut ac, 4)
+    expansion_negate(mut bd, 4)
+    let abclen: u64 = sum3(ab, bc, ac, mut abc)
+    let bcdlen: u64 = sum3(bc, cd, bd, mut bcd)
+
+    let adet: [f64; 96] = [0.0; 96]
+    let bdet: [f64; 96] = [0.0; 96]
+    let cdet: [f64; 96] = [0.0; 96]
+    let ddet: [f64; 96] = [0.0; 96]
+    let alen: u64 = lift_times12(bcd, bcdlen, ax, ay, false, mut adet)
+    let blen: u64 = lift_times12(cda, cdalen, bx, by, true, mut bdet)
+    let clen: u64 = lift_times12(dab, dablen, cx, cy, false, mut cdet)
+    let dlen: u64 = lift_times12(abc, abclen, dx, dy, true, mut ddet)
+
+    let abdet: [f64; 192] = [0.0; 192]
+    let cddet: [f64; 192] = [0.0; 192]
+    let ablen: u64 = expansion_sum(adet, alen, bdet, blen, mut abdet)
+    let cdlen: u64 = expansion_sum(cdet, clen, ddet, dlen, mut cddet)
+    let deter: [f64; 384] = [0.0; 384]
+    let deterlen: u64 = expansion_sum(abdet, ablen, cddet, cdlen, mut deter)
+    expansion_sign(deter, deterlen)
+}

@@ -1,0 +1,238 @@
+/// Floating-point expansion arithmetic, after Shewchuk, "Adaptive Precision Floating-Point
+/// Arithmetic and Fast Robust Geometric Predicates" (1997).
+///
+/// An expansion is a sum of `f64` components, stored smallest magnitude first, that do not
+/// overlap. It represents its exact sum. Every routine here is exact as long as no intermediate
+/// overflows or underflows, which `coord_ok` guarantees for products of up to four coordinates.
+/// Products use Dekker's splitting, not a fused multiply-add, so results don't depend on the CPU.
+namespace incantation.triangulation
+
+/// 2^27 + 1: splits an `f64` into two 26-bit halves.
+priv const SPLITTER: f64 = 134217729.0
+
+/// 1 for positive, -1 for negative, 0 for zero.
+@inline
+priv fn sgn(x: f64) -> i32 {
+    if x > 0.0 { 1 } else if x < 0.0 { -1 } else { 0 }
+}
+
+/// `a + b` as `(rounded sum, rounding error)`.
+@inline
+priv fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let x: f64 = a + b
+    let bv: f64 = x - a
+    let av: f64 = x - bv
+    let br: f64 = b - bv
+    let ar: f64 = a - av
+    (x, ar + br)
+}
+
+/// `a + b` as `(rounded sum, rounding error)`, given `|a| >= |b|`.
+@inline
+priv fn fast_two_sum(a: f64, b: f64) -> (f64, f64) {
+    let x: f64 = a + b
+    let bv: f64 = x - a
+    (x, b - bv)
+}
+
+/// `a - b` as `(rounded difference, rounding error)`.
+@inline
+priv fn two_diff(a: f64, b: f64) -> (f64, f64) {
+    let x: f64 = a - b
+    (x, two_diff_tail(a, b, x))
+}
+
+/// The rounding error of `x = a - b`.
+@inline
+priv fn two_diff_tail(a: f64, b: f64, x: f64) -> f64 {
+    let bv: f64 = a - x
+    let av: f64 = x + bv
+    let br: f64 = bv - b
+    let ar: f64 = a - av
+    ar + br
+}
+
+/// `a` as `(high half, low half)`.
+@inline
+priv fn split(a: f64) -> (f64, f64) {
+    let c: f64 = SPLITTER * a
+    let big: f64 = c - a
+    let hi: f64 = c - big
+    (hi, a - hi)
+}
+
+/// `a * b` as `(rounded product, rounding error)`.
+@inline
+priv fn two_product(a: f64, b: f64) -> (f64, f64) {
+    let (bhi, blo) = split(b)
+    two_product_presplit(a, b, bhi, blo)
+}
+
+/// `a * b` as `(rounded product, rounding error)`, given the halves of `b`.
+@inline
+priv fn two_product_presplit(a: f64, b: f64, bhi: f64, blo: f64) -> (f64, f64) {
+    let x: f64 = a * b
+    let (ahi, alo) = split(a)
+    let e1: f64 = x - ahi * bhi
+    let e2: f64 = e1 - alo * bhi
+    let e3: f64 = e2 - ahi * blo
+    (x, alo * blo - e3)
+}
+
+/// Writes the four components of `(a1 + a0) - (b1 + b0)` to `x[0..4]`.
+@inline
+priv fn two_two_diff(a1: f64, a0: f64, b1: f64, b0: f64, mut x: [f64]) {
+    let (i, x0) = two_diff(a0, b0)
+    let (j, k) = two_sum(a1, i)
+    let (i2, x1) = two_diff(k, b1)
+    let (x3, x2) = two_sum(j, i2)
+    x[0] = x0
+    x[1] = x1
+    x[2] = x2
+    x[3] = x3
+}
+
+/// Writes the four components of `a * b - c * d` to `x[0..4]`.
+@inline
+priv fn cross_exact(a: f64, b: f64, c: f64, d: f64, mut x: [f64]) {
+    let (p1, p0) = two_product(a, b)
+    let (q1, q0) = two_product(c, d)
+    two_two_diff(p1, p0, q1, q0, mut x)
+}
+
+/// Whether the merge in `expansion_sum` takes `e` before `f`: `|e| <= |f|` up to ties.
+@inline
+priv fn e_first(e: f64, f: f64) -> bool {
+    (f > e) == (f > -e)
+}
+
+/// Writes `e[0..elen] + f[0..flen]` to `h` and returns its length, dropping zero components.
+/// `h` needs room for `elen + flen` components and must not be `e` or `f`.
+priv fn expansion_sum(e: [f64], elen: u64, f: [f64], flen: u64, mut h: [f64]) -> u64 {
+    let ei: u64 = 0
+    let fi: u64 = 0
+    let hi: u64 = 0
+    let q: f64 = 0.0
+    if e_first(e[0], f[0]) {
+        q = e[0]
+        ei = 1
+    } else {
+        q = f[0]
+        fi = 1
+    }
+    if ei < elen && fi < flen {
+        if e_first(e[ei], f[fi]) {
+            let (s, r) = fast_two_sum(e[ei], q)
+            q = s
+            ei += 1
+            if r != 0.0 {
+                h[hi] = r
+                hi += 1
+            }
+        } else {
+            let (s, r) = fast_two_sum(f[fi], q)
+            q = s
+            fi += 1
+            if r != 0.0 {
+                h[hi] = r
+                hi += 1
+            }
+        }
+        while ei < elen && fi < flen {
+            if e_first(e[ei], f[fi]) {
+                let (s, r) = two_sum(q, e[ei])
+                q = s
+                ei += 1
+                if r != 0.0 {
+                    h[hi] = r
+                    hi += 1
+                }
+            } else {
+                let (s, r) = two_sum(q, f[fi])
+                q = s
+                fi += 1
+                if r != 0.0 {
+                    h[hi] = r
+                    hi += 1
+                }
+            }
+        }
+    }
+    while ei < elen {
+        let (s, r) = two_sum(q, e[ei])
+        q = s
+        ei += 1
+        if r != 0.0 {
+            h[hi] = r
+            hi += 1
+        }
+    }
+    while fi < flen {
+        let (s, r) = two_sum(q, f[fi])
+        q = s
+        fi += 1
+        if r != 0.0 {
+            h[hi] = r
+            hi += 1
+        }
+    }
+    if q != 0.0 || hi == 0 {
+        h[hi] = q
+        hi += 1
+    }
+    hi
+}
+
+/// Writes `e[0..elen] * b` to `h` and returns its length, dropping zero components.
+/// `h` needs room for `2 * elen` components and must not be `e`.
+priv fn expansion_scale(e: [f64], elen: u64, b: f64, mut h: [f64]) -> u64 {
+    let (bhi, blo) = split(b)
+    let (q0, r0) = two_product_presplit(e[0], b, bhi, blo)
+    let q: f64 = q0
+    let hi: u64 = 0
+    if r0 != 0.0 {
+        h[hi] = r0
+        hi += 1
+    }
+    for i in 1..elen {
+        let (p1, p0) = two_product_presplit(e[i], b, bhi, blo)
+        let (s, r) = two_sum(q, p0)
+        if r != 0.0 {
+            h[hi] = r
+            hi += 1
+        }
+        let (s2, r2) = fast_two_sum(p1, s)
+        q = s2
+        if r2 != 0.0 {
+            h[hi] = r2
+            hi += 1
+        }
+    }
+    if q != 0.0 || hi == 0 {
+        h[hi] = q
+        hi += 1
+    }
+    hi
+}
+
+/// Negates `e[0..elen]` in place.
+priv fn expansion_negate(mut e: [f64], elen: u64) {
+    for i in 0..elen { e[i] = -e[i] }
+}
+
+/// An approximation of the value of `e[0..elen]`.
+priv fn expansion_estimate(e: [f64], elen: u64) -> f64 {
+    let q: f64 = e[0]
+    for i in 1..elen { q += e[i] }
+    q
+}
+
+/// The exact sign of `e[0..elen]`: the sign of its largest nonzero component.
+priv fn expansion_sign(e: [f64], elen: u64) -> i32 {
+    let i: u64 = elen
+    while i > 0 {
+        i -= 1
+        if e[i] != 0.0 { return sgn(e[i]) }
+    }
+    0
+}
