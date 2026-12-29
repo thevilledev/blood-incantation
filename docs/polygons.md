@@ -55,3 +55,7 @@ Only polygons whose closed boxes contain the query point receive the exact
 ring tests. The fill pass rechecks the count for every query to avoid staging
 a second copy of all matches. See the [exhaustive comparison](../pkg/spatial_join/join_tests.blood)
 for a working example.
+
+See the [polygon overlay plan](polygon-overlay.md) for the proposed
+segment splitting and ring reconstruction work behind union, intersection
+and difference.
