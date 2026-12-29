@@ -519,7 +519,7 @@ pub struct Closest {
     pub feature: u32
 }
 
-/// A triangle is a sliver, handled as its three edges, if the squared sine of the angle between
+/// A triangle is a sliver, handled by projection, if the squared sine of the angle between
 /// two of its sides is at most this: thinner than about one part in a million. That includes
 /// every triangle with no area, whose plane is meaningless.
 priv const SLIVER: f64 = 1.0e-12
@@ -529,14 +529,6 @@ priv const SLIVER: f64 = 1.0e-12
 priv fn is_sliver(ab: Point3, ac: Point3, n: Point3) -> bool {
     // Written so that a triangle with a side of no length is one.
     !(dot3(n, n) > SLIVER * dot3(ab, ab) * dot3(ac, ac))
-}
-
-/// The unit normal of triangle `a`, `b`, `c`, or zero if it is a sliver.
-priv fn face_normal(a: Point3, b: Point3, c: Point3) -> Point3 {
-    let ab: Point3 = sub3(b, a)
-    let ac: Point3 = sub3(c, a)
-    let n: Point3 = cross3(ab, ac)
-    if is_sliver(ab, ac, n) { Point3 { x: 0.0, y: 0.0, z: 0.0 } } else { unit3(n) }
 }
 
 /// The point of segment `a`-`b` nearest to `p`, and which of `at_a`, `at_b` and `between` it is.
@@ -550,8 +542,17 @@ priv fn closest_on_segment(a: Point3, b: Point3, p: Point3, at_a: u32, at_b: u32
     (add3(a, scale3(ab, t)), between)
 }
 
-/// As `closest_on_triangle`, for a sliver: the nearest point on its edges.
+/// Test the projection against the three oriented edges without dividing
+/// by a nearly cancelling Gram determinant. A zero normal falls through
+/// to the segment tests, as does a projection on the boundary.
 priv fn closest_on_sliver(a: Point3, b: Point3, c: Point3, p: Point3) -> (Point3, u32) {
+    let n = unit3(cross3(sub3(b, a), sub3(c, a)))
+    let q = sub3(p, scale3(n, dot3(sub3(p, a), n)))
+    if dot3(cross3(sub3(b, a), sub3(q, a)), n) > 0.0 &&
+       dot3(cross3(sub3(c, b), sub3(q, b)), n) > 0.0 &&
+       dot3(cross3(sub3(a, c), sub3(q, c)), n) > 0.0 {
+        return (q, ON_FACE)
+    }
     let (q0, f0) = closest_on_segment(a, b, p, ON_VERTEX_A, ON_VERTEX_B, ON_EDGE_AB)
     let (q1, f1) = closest_on_segment(b, c, p, ON_VERTEX_B, ON_VERTEX_C, ON_EDGE_BC)
     let (q2, f2) = closest_on_segment(c, a, p, ON_VERTEX_C, ON_VERTEX_A, ON_EDGE_CA)
@@ -565,7 +566,7 @@ priv fn closest_on_sliver(a: Point3, b: Point3, c: Point3, p: Point3) -> (Point3
 
 /// The point of triangle `a`, `b`, `c` nearest to `p`, and the part of the triangle it is on.
 /// After Ericson, "Real-Time Collision Detection", section 5.1.5, whose formulas divide by the
-/// triangle's area; slivers go edge by edge instead.
+/// triangle's area. Thin triangles use the projection test above.
 priv fn closest_on_triangle(a: Point3, b: Point3, c: Point3, p: Point3) -> (Point3, u32) {
     let ab: Point3 = sub3(b, a)
     let ac: Point3 = sub3(c, a)
@@ -712,7 +713,7 @@ pub struct MeshInfo {
 /// and Aanæs: for each triangle edge, the sum of the unit normals of the triangles sharing it
 /// (`edge_n`, nine numbers per triangle for edges ab, bc, ca), and for each vertex, the sum of the
 /// unit normals of the triangles around it, weighted by their angle there (`vert_n`, three
-/// numbers per vertex). Slivers have no plane to speak of and contribute nothing. Also reports
+/// numbers per vertex). Zero-area faces contribute nothing. Also reports
 /// whether the mesh is closed.
 pub fn mesh_normals(verts: [f64], faces: [u32], mut edge_n: [f64], mut vert_n: [f64]) -> MeshInfo
     requires edge_n.len() == 3 * faces.len() && vert_n.len() == verts.len()
@@ -732,8 +733,9 @@ pub fn mesh_normals(verts: [f64], faces: [u32], mut edge_n: [f64], mut vert_n: [
         let a: Point3 = p3(verts, ia)
         let b: Point3 = p3(verts, ib)
         let c: Point3 = p3(verts, ic)
-        volume6 += dot3(sub3(a, origin), cross3(sub3(b, a), sub3(c, a)))
-        let n: Point3 = face_normal(a, b, c)
+        let normal = cross3(sub3(b, a), sub3(c, a))
+        volume6 += dot3(sub3(a, origin), normal)
+        let n = unit3(normal)
         unit[3 * f] = n.x
         unit[3 * f + 1] = n.y
         unit[3 * f + 2] = n.z

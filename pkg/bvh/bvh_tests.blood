@@ -536,6 +536,20 @@ test "a nearly flat triangle is never farther than its edges" (seed: u64) {
     }
 }
 
+test "signed distance distinguishes the two sides of a thin face" {
+    let m = with_bvh(
+        [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.5, 1e-7, 0.0, 0.0, 0.0, 1.0],
+        [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3],
+    )
+    let n = normals(m)
+    assert n.info.closed
+    let outside = Point3 { x: 0.5, y: 2e-8, z: -1e-9 }
+    let inside = Point3 { x: 0.5, y: 2e-8, z: 1e-9 }
+    assert nearest(m, outside).feature == ON_FACE
+    assert (signed(m, n, outside) - 1e-9).abs() < 1e-20
+    assert (signed(m, n, inside) + 1e-9).abs() < 1e-20
+}
+
 test "slivers do not disturb the signs of a closed mesh" {
     // A cube with one edge split by a vertex, the split filled with triangles of no area.
     let m: TestMesh = cube()
