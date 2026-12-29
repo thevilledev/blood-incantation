@@ -1,0 +1,9 @@
+Package {
+    name: "incantation.point_cloud"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "incantation.kdtree", caps: [] }
+        Dep { name: "incantation.linalg", caps: [] }
+    ]
+}

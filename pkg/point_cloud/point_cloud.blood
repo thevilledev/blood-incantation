@@ -1,0 +1,98 @@
+/// Orthogonal least-squares fitting on Cartesian triples.
+namespace incantation.point_cloud
+
+/// A plane through the centroid with a unit normal. RMS is the root mean
+/// squared perpendicular distance in the input coordinate units.
+@derive(Copy)
+pub struct Plane {
+    pub centroid: [f64; 3]
+    pub normal: [f64; 3]
+    pub rms: f64
+}
+
+priv const TOLERANCE: f64 = 1.4210854715202004e-14 // 64 binary64 epsilons
+
+/// Fit one plane by centered PCA. Returns None for malformed, nonfinite,
+/// collinear or ambiguous data, or if the fit cannot be represented.
+/// The largest absolute normal component is positive, favoring x then y
+/// then z when components agree within roundoff.
+pub fn fit_plane(points: [f64]) -> Option<Plane> {
+    let n = points.len() / 3
+    if n < 3 || points.len() % 3 != 0 { return .None }
+    // Subtract a local origin before centering. Rounding a large absolute
+    // centroid to f64 first would erase small fractional offsets from it.
+    let shifted: Vec<f64> = Vec.with_capacity(points.len())
+    let scale: f64 = 0.0
+    for i: u64 in 0..points.len() {
+        let delta = points[i] - points[i % 3]
+        if !delta.is_finite() { return .None }
+        shifted.push(delta)
+        scale = std.num.max(scale, delta.abs())
+    }
+    if scale == 0.0 { return .None }
+    for x in mut shifted { x /= scale }
+    let samples = incantation.linalg.Matrix { rows: n, cols: 3, data: move shifted }
+    let result = try incantation.linalg.Pca.fit(samples, 3)
+    let .Ok(fit) = result else { return .None }
+    // The last principal axis is determined only when the two smallest
+    // singular values are separated. Compare their standard deviations.
+    let largest = fit.variance[0].sqrt()
+    let smallest = fit.variance[2].sqrt()
+    if fit.variance[1].sqrt() - smallest <= TOLERANCE * largest { return .None }
+    let centroid: [f64; 3] = [0.0; 3]
+    let normal: [f64; 3] = [0.0; 3]
+    let peak: u64 = 0
+    for axis: u64 in 0..3 {
+        centroid[axis] = fit.mean[axis].fma(scale, points[axis])
+        if !centroid[axis].is_finite() { return .None }
+        normal[axis] = fit.components.data[6 + axis]
+        if normal[axis].abs() > normal[peak].abs() + TOLERANCE { peak = axis }
+    }
+    if normal[peak] < 0.0 {
+        for axis: u64 in 0..3 { normal[axis] = -normal[axis] }
+    }
+    // Pca.fit reports variance with the sample divisor n - 1.
+    let rms = scale * (smallest * ((n - 1).to_f64() / n.to_f64()).sqrt())
+    if !rms.is_finite() { return .None }
+    .Some(Plane { centroid, normal, rms })
+}
+
+priv fn publish(row: u64, plane: Option<Plane>, mut normals: [f64], mut valid: [u8]) {
+    if plane is .Some(fit) {
+        for axis: u64 in 0..3 { normals[3 * row + axis] = fit.normal[axis] }
+        valid[row] = 1
+    } else {
+        for axis: u64 in 0..3 { normals[3 * row + axis] = 0.0 }
+        valid[row] = 0
+    }
+}
+
+/// Estimate normals from up to k nearest points per input row, including
+/// the query position. Distance ties use original row ID. A degenerate
+/// neighborhood yields zero and a cleared validity byte. Returns false
+/// before writing on invalid input, k < 3 or incorrect output lengths.
+pub fn point_normals(points: [f64], k: u64, mut normals: [f64], mut valid: [u8]) -> bool {
+    let n = points.len() / 3
+    if points.len() % 3 != 0 || k < 3 || normals.len() != points.len() || valid.len() != n { return false }
+    if k >= n {
+        for x in points {
+            if !x.is_finite() { return false }
+        }
+        let plane = fit_plane(points)
+        for i: u64 in 0..n { publish(i, plane, mut normals, mut valid) }
+        return true
+    }
+    let .Some(tree) = incantation.kdtree.Tree.build(points, 3) else { return false }
+    let local: Vec<f64> = Vec.with_capacity(3 * k)
+    for i: u64 in 0..n {
+        let q = points[3 * i..3 * i + 3]
+        // Tree.build checked every row, including the query.
+        let .Some(hits) = tree.nearest(q, k) else { assert false; return false }
+        local.clear()
+        for hit in hits {
+            for axis: u64 in 0..3 { local.push(points[3 * hit.id + axis]) }
+        }
+        publish(i, fit_plane(local), mut normals, mut valid)
+    }
+    true
+}
