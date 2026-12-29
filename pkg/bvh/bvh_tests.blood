@@ -355,6 +355,19 @@ test "a cube and a torus are closed; a cube missing a face is not" {
     assert !normals(soup(3, 10, 0.2)).info.closed
 }
 
+test "a distant tetrahedron retains its winding" {
+    let x = 1000000000.0
+    let y = 1000000001.0
+    let z = 1000000003.0
+    let m = with_bvh(
+        [x, y, z, x + 1.0, y, z, x, y + 1.0, z, x, y, z + 1.0],
+        [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3],
+    )
+    let n = normals(m)
+    assert n.info.volume6 == 1.0
+    assert signed(m, n, Point3 { x: x + 0.125, y: y + 0.125, z: z + 0.125 }) == -0.125
+}
+
 test "signed distance to a cube matches the formula" (seed: u64) {
     let m: TestMesh = cube()
     let n: Normals = normals(m)

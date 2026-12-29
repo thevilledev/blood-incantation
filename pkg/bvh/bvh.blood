@@ -721,6 +721,9 @@ pub fn mesh_normals(verts: [f64], faces: [u32], mut edge_n: [f64], mut vert_n: [
     for x in mut vert_n { x = 0.0 }
     for x in mut edge_n { x = 0.0 }
     let unit: Vec<f64> = Vec.filled(3 * nf, 0.0)
+    // Use a referenced vertex as the tetrahedron apex. A distant world
+    // origin makes the signed volumes large enough to lose the winding.
+    let origin = if nf > 0 { p3(verts, faces[0].to_u64()) } else { Point3 { x: 0.0, y: 0.0, z: 0.0 } }
     let volume6: f64 = 0.0
     for f in 0..nf {
         let ia: u64 = faces[3 * f].to_u64()
@@ -729,7 +732,7 @@ pub fn mesh_normals(verts: [f64], faces: [u32], mut edge_n: [f64], mut vert_n: [
         let a: Point3 = p3(verts, ia)
         let b: Point3 = p3(verts, ib)
         let c: Point3 = p3(verts, ic)
-        volume6 += dot3(a, cross3(b, c))
+        volume6 += dot3(sub3(a, origin), cross3(sub3(b, a), sub3(c, a)))
         let n: Point3 = face_normal(a, b, c)
         unit[3 * f] = n.x
         unit[3 * f + 1] = n.y
