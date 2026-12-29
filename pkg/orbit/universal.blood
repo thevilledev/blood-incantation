@@ -1,0 +1,76 @@
+namespace incantation.orbit
+
+// Stumpff C and S. Use the series near the parabolic limit, where
+// subtraction in both trigonometric formulas loses significant digits.
+priv fn stumpff(z: f64) -> (f64,f64) {
+    if z.abs() < 0.1 {
+        let c: f64 = 0.5
+        let s: f64 = 1.0/6.0
+        let a = c
+        let b = s
+        for k: u64 in 1..10 {
+            let n = (2*k+2).to_f64()
+            a *= -z/((n-1.0)*n)
+            b *= -z/(n*(n+1.0))
+            c += a
+            s += b
+        }
+        return (c,s)
+    }
+    let u = z.abs().sqrt()
+    if z > 0.0 { ((1.0-u.cos())/z,(1.0-u.sin()/u)/z) }
+    else { ((1.0-u.cosh())/z,(1.0-u.sinh()/u)/z) }
+}
+
+// Universal Kepler equation in units with initial radius and mu equal
+// to one. The derivative is the instantaneous radius.
+priv fn equation(x: f64, alpha: f64, radial: f64, time: f64) -> (f64,f64) {
+    let z = alpha*x*x
+    let (c,s) = stumpff(z)
+    (x + radial*x*x*c + (1.0-alpha)*x*x*x*s-time,
+        1.0+radial*x*(1.0-z*s)+(1.0-alpha)*x*x*c)
+}
+
+/// Nonradial two-body propagation by signed elapsed time.
+pub fn propagate(rv: [f64], dt: f64, mu: f64, mut out: [f64]) -> bool {
+    if !valid(rv,mu) || !dt.is_finite() || out.len() != 6 { return false }
+    let r = incantation.geometry3d.V.read(rv)
+    let v = incantation.geometry3d.V.read(rv[3..])
+    let length = r.norm()
+    let speed = (mu/length).sqrt()
+    if !(length > 0.0 && speed > 0.0 && r.cross(v).norm() > 0.0) { return false }
+    let p = r.scale(1.0/length)
+    let u = v.scale(1.0/speed)
+    let radial = p.dot(u)
+    let alpha = 2.0-u.dot(u)
+    let time = dt*speed/length
+    if !time.is_finite() || !alpha.is_finite() { return false }
+    if alpha > 0.0 {
+        let period = TAU/(alpha*alpha.sqrt())
+        if period.is_finite() { time -= period*(time/period).round() }
+    }
+    if time == 0.0 {
+        for k: u64 in 0..6 { out[k] = rv[k] }
+        return true
+    }
+    let dir = if time > 0.0 { 1.0 } else { -1.0 }
+    let bound = std.num.min(time.abs(),1.0)
+    for _ in 0..100 {
+        let (y,_) = equation(dir*bound,alpha,radial,time)
+        if dir*y >= 0.0 { break }
+        bound *= 2.0
+    }
+    let low = std.num.min(0.0,dir*bound)
+    let high = std.num.max(0.0,dir*bound)
+    let root = incantation.roots.solve(low,high,2e-15) { x => equation(x,alpha,radial,time) }
+    let .Some(x) = root else { return false }
+    let z = alpha*x*x
+    let (c,s) = stumpff(z)
+    let pos = p.scale(1.0-x*x*c).add(u.scale(time-x*x*x*s))
+    let radius = pos.norm()
+    if !(radius > 0.0 && radius.is_finite()) { return false }
+    let vel = p.scale(x*(z*s-1.0)/radius).add(u.scale(1.0-x*x*c/radius))
+    pos.scale(length).write(mut out[0..3])
+    vel.scale(speed).write(mut out[3..6])
+    valid(out,mu)
+}
