@@ -1,0 +1,67 @@
+namespace incantation.mesh
+
+@derive(Copy)
+priv struct Vector { priv x: f64, priv y: f64, priv z: f64 }
+
+priv fn delta(vertices: [f64], a: u64, b: u64) -> Vector {
+    Vector { x: vertices[b] - vertices[a], y: vertices[b + 1] - vertices[a + 1], z: vertices[b + 2] - vertices[a + 2] }
+}
+
+priv fn largest(v: Vector) -> f64 {
+    std.num.max(v.x.abs(), std.num.max(v.y.abs(), v.z.abs()))
+}
+
+priv fn divide(v: Vector, scale: f64) -> Vector {
+    Vector { x: v.x / scale, y: v.y / scale, z: v.z / scale }
+}
+
+priv fn cross(u: Vector, v: Vector) -> Vector {
+    Vector { x: u.y * v.z - u.z * v.y, y: u.z * v.x - u.x * v.z, z: u.x * v.y - u.y * v.x }
+}
+
+// Store each sum in units of its largest incident edge scale squared.
+// This keeps tiny meshes usable even when their face areas underflow.
+priv fn add(mut sums: [f64], mut scales: [f64], id: u64, normal: Vector, scale: f64) {
+    let base = 3 * id
+    let largest_scale = std.num.max(scales[id], scale)
+    let old = scales[id] / largest_scale
+    let weight = scale / largest_scale
+    sums[base] = sums[base] * old * old + normal.x * weight * weight
+    sums[base + 1] = sums[base + 1] * old * old + normal.y * weight * weight
+    sums[base + 2] = sums[base + 2] * old * old + normal.z * weight * weight
+    scales[id] = largest_scale
+}
+
+/// Area-weighted unit normals for rendering, separate from BVH pseudonormals.
+/// Vertices are flat xyz triples with finite magnitudes at most 1e60. Faces
+/// use three distinct indices. A zero sum gives the zero vector.
+pub fn vertex_normals(vertices: [f64], faces: [u32]) -> Option<Vec<f64>> {
+    let n = vertices.len() / 3
+    if vertices.len() % 3 != 0 || !valid_faces(n, faces) { return .None }
+    for x in vertices { if !(x.abs() <= 1e60) { return .None } }
+    let scales: Vec<f64> = Vec.filled(n, 0.0)
+    let sums: Vec<f64> = Vec.filled(vertices.len(), 0.0)
+    for i: u64 in 0..faces.len() / 3 {
+        let a = 3 * faces[3 * i].to_u64()
+        let u = delta(vertices, a, 3 * faces[3 * i + 1].to_u64())
+        let v = delta(vertices, a, 3 * faces[3 * i + 2].to_u64())
+        let scale = std.num.max(largest(u), largest(v))
+        if scale == 0.0 { continue }
+        let normal = cross(divide(u, scale), divide(v, scale))
+        if largest(normal) == 0.0 { continue }
+        for j: u64 in 3 * i..3 * i + 3 {
+            add(mut sums, mut scales, faces[j].to_u64(), normal, scale)
+        }
+    }
+    for i: u64 in 0..n {
+        let sum = Vector { x: sums[3 * i], y: sums[3 * i + 1], z: sums[3 * i + 2] }
+        let scale = largest(sum)
+        if scale == 0.0 { continue }
+        let v = divide(sum, scale)
+        let unit = divide(v, (v.x * v.x + v.y * v.y + v.z * v.z).sqrt())
+        sums[3 * i] = unit.x
+        sums[3 * i + 1] = unit.y
+        sums[3 * i + 2] = unit.z
+    }
+    .Some(move sums)
+}

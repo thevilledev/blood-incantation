@@ -1,0 +1,73 @@
+namespace incantation.mesh
+
+test "open quad has a canonical loop and a shared interior edge" {
+    let .Some(q) = topology(5, [0, 1, 2, 0, 2, 3]) else { assert false; return }
+    assert q.edges == [0, 1, 0, 2, 0, 3, 1, 2, 2, 3]
+    assert q.edge_offsets == [0, 1, 3, 4, 5, 6]
+    assert q.edge_faces == [0, 0, 1, 1, 0, 1]
+    assert q.edge_flags == [1, 0, 1, 1, 1]
+    assert q.vertex_flags == [0, 0, 0, 0, 0]
+    assert q.loop_offsets == [0, 4] && q.loop_vertices == [0, 1, 2, 3]
+    assert q.face_components == [0, 0]
+    let .Some(reversed) = topology(4, [3, 2, 0, 2, 1, 0]) else { assert false; return }
+    assert reversed.loop_vertices == q.loop_vertices && reversed.edge_flags == q.edge_flags
+    let .Some(conflict) = topology(4, [0, 1, 2, 3, 2, 0]) else { assert false; return }
+    assert conflict.edge_flags[1] == WINDING_CONFLICT
+    assert conflict.loop_vertices == q.loop_vertices
+}
+
+test "two face components and a closed tetrahedron" {
+    let .Some(m) = topology(7, [4, 5, 6, 0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3]) else { assert false; return }
+    assert m.face_components == [0, 1, 1, 1, 1]
+    assert m.loop_offsets == [0, 3] && m.loop_vertices == [4, 5, 6]
+    assert m.edge_flags == [0, 0, 0, 0, 0, 0, 1, 1, 1]
+    assert m.vertex_flags == [0, 0, 0, 0, 0, 0, 0]
+}
+
+test "non-manifold edge, disconnected vertex fans and an independent simple loop" {
+    let .Some(edge) = topology(5, [0, 1, 2, 1, 0, 3, 0, 1, 4]) else { assert false; return }
+    assert edge.edge_flags[0] == NON_MANIFOLD && edge.edge_offsets[1] == 3
+    assert edge.vertex_flags == [2, 2, 0, 0, 0]
+    assert edge.face_components == [0, 0, 0] && edge.loop_vertices.is_empty()
+    let .Some(bowtie) = topology(8, [0, 1, 2, 0, 3, 4, 5, 7, 6]) else { assert false; return }
+    assert bowtie.vertex_flags == [2, 0, 0, 0, 0, 0, 0, 0]
+    assert bowtie.face_components == [0, 1, 2]
+    assert bowtie.loop_vertices == [5, 6, 7]
+}
+
+test "area-weighted shading normals, reversed winding and unused vertices" {
+    let xyz: Vec<f64> = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 3.0, 1.0, 2.0, 3.0]
+    let .Some(normals) = vertex_normals(xyz, [0, 1, 2, 0, 3, 1]) else { assert false; return }
+    assert normals[0] == 0.0 && (normals[1] - 0.6).abs() < 1e-14 && (normals[2] - 0.8).abs() < 1e-14
+    assert normals[8] == 1.0 && normals[10] == 1.0
+    assert normals[12] == 0.0 && normals[13] == 0.0 && normals[14] == 0.0
+    let .Some(reversed) = vertex_normals(xyz, [0, 2, 1, 0, 1, 3]) else { assert false; return }
+    for i: u64 in 0..normals.len() { assert reversed[i] == -normals[i] }
+    let .Some(cancel) = vertex_normals(xyz, [0, 1, 2, 0, 2, 1]) else { assert false; return }
+    for x in cancel { assert x == 0.0 }
+}
+
+test "small, large and flat faces" {
+    let scales: Vec<f64> = [1e-250, 1e60]
+    for s in scales {
+        let xyz: Vec<f64> = [0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, s, 0.0]
+        let .Some(normals) = vertex_normals(xyz, [0, 1, 2]) else { assert false; return }
+        assert normals == [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]
+        xyz[7] = 0.0
+        let .Some(flat) = vertex_normals(xyz, [0, 1, 2]) else { assert false; return }
+        for x in flat { assert x == 0.0 }
+    }
+}
+
+test "empty topology and malformed inputs" {
+    let .Some(empty) = topology(0, []) else { assert false; return }
+    assert empty.edges.is_empty() && empty.edge_offsets == [0] && empty.loop_offsets == [0]
+    assert topology(std.u64.MAX, []) is .None
+    assert topology(3, [0, 1]) is .None
+    assert topology(3, [0, 1, 3]) is .None
+    assert topology(3, [0, 1, 0]) is .None
+    assert vertex_normals([0.0], []) is .None
+    assert vertex_normals([std.f64.NAN, 1.0, 1.0], []) is .None
+    assert vertex_normals([0.0, 1e61, 1.0], []) is .None
+    assert vertex_normals([0.0, 0.0, 1.0], [0, 0, 0]) is .None
+}

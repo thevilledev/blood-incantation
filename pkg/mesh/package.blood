@@ -1,0 +1,6 @@
+Package {
+    name: "incantation.mesh"
+    src: "."
+    caps: []
+    deps: [Dep { name: "incantation.disjoint_set", caps: [] }]
+}
