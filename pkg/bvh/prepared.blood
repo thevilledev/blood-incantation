@@ -1,0 +1,327 @@
+namespace incantation.bvh
+
+/// Doubles per ray in a prepared batch. The caller retains the original
+/// mesh and hierarchy. A refit or a rebuild invalidates all plans.
+pub const RAY_PLAN_WIDTH: u64 = 31
+
+// Origin, direction, both margins and a count/axis tag occupy slots
+// 0..9. Six (box check, face) pairs follow. Save the first triangle
+// and a lower bound on the hit time for all remaining candidates.
+// A negative tag asks for ordinary traversal, including on overflow.
+priv const CANDIDATES: u64 = 6
+priv const PACKED: u64 = 21
+
+// Endpoint operations mirror the rounded operations in the scalar
+// triangle test. Each extremum occurs at an endpoint of both operands.
+@derive(Copy)
+priv struct Range {
+    lo: f64
+    hi: f64
+}
+
+@inline(always)
+priv fn band(a: f64, r: f64) -> Range {
+    Range { lo: a-r, hi: a+r }
+}
+
+@inline(always)
+priv fn diff(a: Range, b: Range) -> Range {
+    Range { lo: a.lo-b.hi, hi: a.hi-b.lo }
+}
+
+@inline(always)
+priv fn extremes(a: f64, b: f64, c: f64, d: f64) -> Range {
+    Range {
+        lo: std.f64.min(std.f64.min(a,b),std.f64.min(c,d)),
+        hi: std.f64.max(std.f64.max(a,b),std.f64.max(c,d)),
+    }
+}
+
+@inline(always)
+priv fn product(a: Range, b: Range) -> Range {
+    let v = std.simd.f64x2.from_array([b.lo,b.hi])
+    let p = std.simd.f64x2.splat(a.lo)*v
+    let q = std.simd.f64x2.splat(a.hi)*v
+    let x = std.simd.f64x2.to_array(std.simd.f64x2.min(p,q))
+    let y = std.simd.f64x2.to_array(std.simd.f64x2.max(p,q))
+    Range { lo: std.f64.min(x[0],x[1]), hi: std.f64.max(y[0],y[1]) }
+}
+
+@inline(always)
+priv fn ratio(a: Range, b: Range) -> Range {
+    extremes(a.lo/b.lo,a.lo/b.hi,a.hi/b.lo,a.hi/b.hi)
+}
+
+@inline(always)
+priv fn projected(verts: [f64], i: u64, r: Ray, radius: f64,
+        sx: Range, sy: Range) -> (Range,Range) {
+    let v = verts[3*i..3*i+3]
+    let z = diff(band(v[r.kz],0.0),band(r.local.z,radius))
+    let x = diff(band(v[r.kx],0.0),band(r.local.x,radius))
+    let y = diff(band(v[r.ky],0.0),band(r.local.y,radius))
+    (diff(x,product(sx,z)),diff(y,product(sy,z)))
+}
+
+// Only reject strict opposite signs. An interval containing zero
+// must retain the candidate for the exact shared-edge residual test.
+@inline(always)
+priv fn earliest(verts: [f64], faces: [u32], f: u64, r: Ray,
+        radius: f64, sx: Range, sy: Range, sz: Range) -> f64 {
+    let face = faces[3*f..3*f+3]
+    let (ax,ay) = projected(verts,face[0].to_u64(),r,radius,sx,sy)
+    let (bx,by) = projected(verts,face[1].to_u64(),r,radius,sx,sy)
+    let (cx,cy) = projected(verts,face[2].to_u64(),r,radius,sx,sy)
+    let u = diff(product(cx,by),product(cy,bx))
+    let v = diff(product(ax,cy),product(ay,cx))
+    let w = diff(product(bx,ay),product(by,ax))
+    let positive = std.f64.max(u.lo,std.f64.max(v.lo,w.lo)) > 0.0
+    let negative = std.f64.min(u.hi,std.f64.min(v.hi,w.hi)) < 0.0
+    if positive && negative { return std.f64.INFINITY }
+    // At an accepted hit all nonzero edge weights share a sign.
+    // The distance is a weighted mean of the three scaled depths.
+    // Require one weight bounded away from zero even after rounding.
+    let large = std.f64.max(u.lo,std.f64.max(v.lo,w.lo)) >= 1e-125 ||
+        std.f64.min(u.hi,std.f64.min(v.hi,w.hi)) <= -1e-125
+    if !large { return 0.0 }
+    let a = verts[3*face[0].to_u64()+r.kz]
+    let b = verts[3*face[1].to_u64()+r.kz]
+    let c = verts[3*face[2].to_u64()+r.kz]
+    let near = if sz.lo > 0.0 {
+        (std.f64.min(a,std.f64.min(b,c))-(r.local.z+radius))*sz.lo
+    } else {
+        (std.f64.max(a,std.f64.max(b,c))-(r.local.z-radius))*sz.hi
+    }
+    // With at least one term >= 1e-250, subnormal absolute errors
+    // are negligible. Allow 32 epsilons for the products, two sums
+    // in both numerator and denominator, the division and this bound.
+    if near >= 1e-125 { near*(1.0-7.105427357601002e-15) } else { 0.0 }
+}
+
+// Slab bounds for all rays in one region. Store the near and far
+// origins and reciprocal endpoints in traversal order once per ray.
+@derive(Copy)
+priv struct Slabs {
+    near_origin: f64
+    far_origin: f64
+    near_inv: f64
+    far_inv: f64
+}
+
+priv fn slab_range(x: f64, d: f64, radius: f64, spread: f64) -> Slabs {
+    let sign = if d < 0.0 { -1.0f64 } else { 1.0f64 }
+    let a = 1.0/(d+sign*spread)
+    let b = 1.0/(d-sign*spread)
+    if d.abs() <= spread || !b.is_finite() {
+        // A ray may run parallel to a slab. Leave that axis
+        // unconstrained unless the entire bundle is stationary.
+        return Slabs { near_origin: x+radius, far_origin: x-radius, near_inv: 0.0,
+            far_inv: if d == 0.0 && spread == 0.0 { 0.0 } else { 1.0 } }
+    }
+    Slabs { near_origin: x+sign*radius, far_origin: x-sign*radius, near_inv: a, far_inv: b }
+}
+
+@inline(always)
+priv fn slab_times(s: Slabs, lo: f64, hi: f64, strict: bool) -> (f64,f64) {
+    if s.near_inv == 0.0 {
+        if strict || (s.far_inv == 0.0 && (s.near_origin < lo || s.far_origin > hi)) {
+            return (std.f64.INFINITY,0.0)
+        }
+        return (0.0,std.f64.INFINITY)
+    }
+    let a = if s.near_inv > 0.0 { lo } else { hi }
+    let b = if s.near_inv > 0.0 { hi } else { lo }
+    if strict { return ((a-s.far_origin)*s.far_inv,(b-s.near_origin)*s.near_inv) }
+    // Only nonnegative times can contribute. Use the smaller reciprocal
+    // magnitude for a negative far distance to preserve rounded zero.
+    let delta = b-s.far_origin
+    let far = delta*s.far_inv
+    ((a-s.near_origin)*s.near_inv,if far < 0.0 { delta*s.near_inv } else { far })
+}
+
+@inline(always)
+priv fn bundle_entry(boxes: [f64], node: u64, x: Slabs, y: Slabs, z: Slabs, strict: bool) -> f64 {
+    let b = boxes[6*node..6*node+6]
+    let (a,u) = slab_times(x,b[0],b[3],strict)
+    let (c,v) = slab_times(y,b[1],b[4],strict)
+    let (e,w) = slab_times(z,b[2],b[5],strict)
+    let near = std.f64.max(std.f64.max(a,c),std.f64.max(e,0.0))
+    let far = std.f64.min(std.f64.min(u,v),w)*1.0000000000000009
+    if near <= far { near } else { std.f64.INFINITY }
+}
+
+/// Prepare candidate triangles for a region around one ray. Margins
+/// apply to each Cartesian component independently. Pass the resulting
+/// row unchanged to prepared_hit. No intersection result is retained.
+pub fn prepare_ray(verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32],
+        o: Point3, d: Point3, radius: f64, spread: f64, mut out: [f64])
+    requires out.len() == RAY_PLAN_WIDTH
+{
+    for i: u64 in 0..RAY_PLAN_WIDTH { out[i] = 0.0 }
+    out[8] = -1.0
+    if links.len() == 0 || !(radius >= 0.0 && radius <= 1e60 && spread >= 0.0) { return }
+    for k: u64 in 0..3 {
+        if !(boxes[k].abs() <= 1e60 && boxes[k+3].abs() <= 1e60) { return }
+        if !(axis3(o,k).abs() <= 1e60 && axis3(d,k).abs() <= 1e60) { return }
+    }
+    let r = ray_new(o,d)
+    let dominant = axis3(d,r.kz)
+    // Keep the projection frame well conditioned and its sign fixed.
+    if dominant.abs() < 1e-60 || spread > 0.5*dominant.abs() { return }
+    let vz = band(dominant,spread)
+    let sx = ratio(band(axis3(d,r.kx),spread),vz)
+    let sy = ratio(band(axis3(d,r.ky),spread),vz)
+    let sz = Range { lo: 1.0/vz.hi, hi: 1.0/vz.lo }
+    let first = std.f64.INFINITY
+    let second = std.f64.INFINITY
+    let x = slab_range(o.x,d.x,radius,spread)
+    let y = slab_range(o.y,d.y,radius,spread)
+    let z = slab_range(o.z,d.z,radius,spread)
+    let ids: [u64;32] = [0;32]
+    let depth: u64 = 0
+    let node: u64 = 0
+    let count: u64 = 0
+    loop {
+        let s = links[2*node+1].to_u64()
+        let n = links[2*node].to_u64()
+        if n == 0 {
+            let ta = bundle_entry(boxes,s,x,y,z,false)
+            let tb = bundle_entry(boxes,s+1,x,y,z,false)
+            if ta < std.f64.INFINITY {
+                if tb < std.f64.INFINITY {
+                    if depth == ids.len() { return }
+                    ids[depth] = s+1
+                    depth += 1
+                }
+                node = s
+                continue
+            }
+            if tb < std.f64.INFINITY { node = s+1; continue }
+        } else {
+            for j in s..s+n {
+                let f = order[j].to_u64()
+                let t = earliest(verts,faces,f,r,radius,sx,sy,sz)
+                if !t.is_finite() { continue }
+                if count >= CANDIDATES { return }
+                // Put the smallest lower bound first and retain the
+                // next smallest for a strict early exit at query time.
+                let at = 9+2*count
+                if t < first {
+                    second = first
+                    first = t
+                    out[at] = out[9]
+                    out[at+1] = out[10]
+                    at = 9
+                } else if t < second { second = t }
+                let bound = bundle_entry(boxes,node,x,y,z,true)
+                out[at] = if bound > 0.0 && bound.is_finite() { -bound } else { node.to_f64() }
+                out[at+1] = f.to_f64()
+                count += 1
+            }
+        }
+        if depth == 0 { break }
+        depth -= 1
+        node = ids[depth]
+    }
+    for k: u64 in 0..3 {
+        out[k] = axis3(o,k)
+        out[3+k] = axis3(d,k)
+    }
+    if count > 0 {
+        let f = out[10].to_u64()
+        for i: u64 in 0..3 {
+            let at = faces[3*f+i].to_u64()
+            for j: u64 in 0..3 { out[PACKED+3*i+j] = verts[3*at+j] }
+        }
+    }
+    out[30] = second
+    out[6] = radius
+    out[7] = spread
+    out[8] = (count*3+r.kz).to_f64()
+}
+
+@inline(always)
+priv fn within(a: f64, center: f64, extent: f64) -> bool {
+    a >= center-extent && a <= center+extent
+}
+
+@inline(always)
+priv fn candidates(verts: [f64], faces: [u32], boxes: [f64], o: Point3, d: Point3,
+        plan: [f64]) -> Option<RayHit> {
+    let radius = plan[6]
+    let spread = plan[7]
+    if !(plan[8] >= 0.0 && within(o.x,plan[0],radius) && within(o.y,plan[1],radius) &&
+            within(o.z,plan[2],radius) && within(d.x,plan[3],spread) &&
+            within(d.y,plan[4],spread) && within(d.z,plan[5],spread)) { return .None }
+    let r = ray_new(o,d)
+    let code = plan[8].to_u64()
+    if r.kz != code%3 || code/3 > CANDIDATES { return .None }
+    if (d.x != 0.0 && !r.inv.x.is_finite()) || (d.y != 0.0 && !r.inv.y.is_finite()) ||
+            (d.z != 0.0 && !r.inv.z.is_finite()) { return .None }
+    let miss = RayHit { t: std.f64.INFINITY, face: NO_FACE, w1: 0.0, w2: 0.0 }
+    if code < 3 { return .Some(miss) }
+    let best = miss
+    let nearest = miss
+    indexed_triangle(plan[PACKED..PACKED+9],0,1,2,plan[10].to_u64(),r,mut nearest)
+    if plan[9] < 0.0 && nearest.t >= -plan[9] && nearest.t < plan[30] {
+        return .Some(nearest)
+    }
+    for i: u64 in 0..code/3 {
+        let box = plan[9+2*i]
+        let hit = nearest
+        if i > 0 {
+            hit = miss
+            ray_triangle(verts,faces,plan[10+2*i].to_u64(),r,mut hit)
+        }
+        if hit.face == NO_FACE || hit.t > best.t { continue }
+        // A negative slot certifies slab overlap throughout the bundle.
+        // Otherwise test this specific ray against the original leaf.
+        let t = if box < 0.0 { -box } else { ray_box(boxes,box.to_u64(),r,std.f64.INFINITY) }
+        if !(t < std.f64.INFINITY) { continue }
+        // The original traversal resolves equal hits and any rounding
+        // ambiguity between a triangle hit and the box entry distance.
+        if hit.t < t || hit.t == best.t { return .None }
+        if hit.t < plan[30] { return .Some(hit) }
+        best = hit
+    }
+    .Some(best)
+}
+
+/// Recompute all potentially winning intersections. Rays outside
+/// the prepared region or with an ambiguous result use the full BVH.
+@inline(always)
+pub fn prepared_hit(verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32],
+        o: Point3, d: Point3, plan: [f64], mut todo: Vec<u32>) -> RayHit
+    requires plan.len() == RAY_PLAN_WIDTH
+{
+    if candidates(verts,faces,boxes,o,d,plan) is .Some(hit) { return hit }
+    bvh_ray_cast(verts,faces,boxes,links,order,o,d,mut todo)
+}
+
+/// Prepare one row per ray, with RAY_PLAN_WIDTH doubles in each.
+pub fn bvh_prepare_rays(verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32],
+        origins: [f64], dirs: [f64], radius: f64, spread: f64, mut plan: [f64])
+    requires origins.len()%3 == 0 && dirs.len() == origins.len() &&
+        plan.len()%RAY_PLAN_WIDTH == 0 && plan.len()/RAY_PLAN_WIDTH == origins.len()/3
+{
+    for i: u64 in 0..origins.len()/3 {
+        prepare_ray(verts,faces,boxes,links,order,p3(origins,i),p3(dirs,i),radius,spread,
+            mut plan[i*RAY_PLAN_WIDTH..(i+1)*RAY_PLAN_WIDTH])
+    }
+}
+
+/// Same outputs as bvh_ray_cast_batch, with a plan for this hierarchy.
+pub fn bvh_ray_cast_prepared_batch(verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32],
+        origins: [f64], dirs: [f64], plan: [f64], mut out: [f64])
+    requires origins.len()%3 == 0 && dirs.len() == origins.len() && 3*out.len() == 4*origins.len() &&
+        plan.len()%RAY_PLAN_WIDTH == 0 && plan.len()/RAY_PLAN_WIDTH == origins.len()/3
+{
+    let todo: Vec<u32> = Vec.new()
+    for i: u64 in 0..origins.len()/3 {
+        let hit = prepared_hit(verts,faces,boxes,links,order,p3(origins,i),p3(dirs,i),
+            plan[i*RAY_PLAN_WIDTH..(i+1)*RAY_PLAN_WIDTH],mut todo)
+        out[4*i] = hit.t
+        out[4*i+1] = hit.w1
+        out[4*i+2] = hit.w2
+        out[4*i+3] = if hit.face == NO_FACE { -1.0 } else { hit.face.to_f64() }
+    }
+}
