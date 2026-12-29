@@ -1,0 +1,18 @@
+namespace bench
+
+priv fn run_orbit() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let rv: Vec<f64> = [7000.0,-550.0,1100.0,0.5,7.7,1.2]
+    let n: u64 = 100000
+    let .Some(orbit) = incantation.orbit.prepare(rv,398600.4418) else { assert false; return }
+    let state: Vec<f64> = Vec.filled(6,0.0)
+    let total: f64 = 0.0
+    let step = 5400.0/(n-1).to_f64()
+    let start = std.perf.now_ns()
+    for i: u64 in 0..n {
+        assert orbit.at(step*i.to_f64(),mut state)
+        total += state[0]
+    }
+    let elapsed = std.perf.now_ns()-start
+    assert total.is_finite()
+    report("orbit samples=$n ns=$elapsed sum_x=$total")?
+}

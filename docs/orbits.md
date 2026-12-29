@@ -23,3 +23,26 @@ and normal components. The body-fixed transformation assumes a common
 origin and a rotation around +Z. Supply the rotation angle and angular
 rate at the state epoch. Both position and velocity are transformed,
 including the angular-rate term. No Earth-orientation data are inferred.
+
+## Reusing an initial state
+
+Call `incantation.orbit.prepare(rv, mu)` once. The returned `Propagator`
+owns the initial position and velocity, their normalized values, and the
+orbit's time and length scales. Each `plan.at(dt, mut out)` writes six
+components. Times are relative to the same epoch and may be negative,
+repeated or out of order. An invalid initial state returns `.None`.
+A failed sample returns `false`. Check this before reading its output.
+
+[Wisdom and Hernandez](https://arxiv.org/abs/1508.02699) discuss reducing
+the cost of universal-variable propagation. [Tommasini and Olivieri](https://www.aanda.org/articles/aa/pdf/2022/02/aa41423-21.pdf)
+explore amortizing setup over many Kepler solutions. Here each sample
+retains the original equation and its rounded bisection sequence.
+
+For a well-conditioned ellipse the solver can predict when the next
+Newton proposal will fail the existing 10% guard. In normalized units, for
+`|1 − α| ≤ 1/8` and `|radial| ≤ 1/8`, the first derivative is bounded below
+by `1 − |radial|/√α − 2|1 − α|/α > 0.58`. The absolute second derivative
+is bounded above by `|radial| + |1 − α|/√α < 0.26`. The solver uses these
+bounds to skip redundant equation evaluations while still rounding every
+midpoint. It evaluates the final steps directly. Other conics and wider
+brackets use the general safeguarded solver.

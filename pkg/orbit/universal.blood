@@ -14,12 +14,18 @@ priv fn stumpff(z: f64) -> (f64,f64) {
             b *= -z/(n*(n+1.0))
             c += a
             s += b
+            // The terms decrease and |b| <= |a|. Below this threshold
+            // all subsequent additions round back to c and s.
+            if a.abs() < 1e-18 { break }
         }
         return (c,s)
     }
     let u = z.abs().sqrt()
-    if z > 0.0 { ((1.0-u.cos())/z,(1.0-u.sin()/u)/z) }
-    else { ((1.0-u.cosh())/z,(1.0-u.sinh()/u)/z) }
+    if z > 0.0 {
+        let (s,c) = u.sin_cos()
+        return ((1.0-c)/z,(1.0-s/u)/z)
+    }
+    ((1.0-u.cosh())/z,(1.0-u.sinh()/u)/z)
 }
 
 // Universal Kepler equation in units with initial radius and mu equal
@@ -31,39 +37,91 @@ priv fn equation(x: f64, alpha: f64, radial: f64, time: f64) -> (f64,f64) {
         1.0+radial*x*(1.0-z*s)+(1.0-alpha)*x*x*c)
 }
 
-/// Nonradial two-body propagation by signed elapsed time.
-pub fn propagate(rv: [f64], dt: f64, mu: f64, mut out: [f64]) -> bool {
-    if !valid(rv,mu) || !dt.is_finite() || out.len() != 6 { return false }
+// Specialize roots.solve for a well-conditioned ellipse. Keep its exact
+// Newton guard and rounded midpoints, including the final bisections.
+priv fn elliptic_root(edge: f64, value: f64, alpha: f64, radial: f64, time: f64) -> Option<f64> {
+    if value == 0.0 { return .Some(edge) }
+    let left = std.num.min(0.0,edge)
+    let right = std.num.max(0.0,edge)
+    let x = 0.5*edge
+    for _ in 0..192 {
+        let (y,d) = equation(x,alpha,radial,time)
+        if y == 0.0 { return .Some(x) }
+        if y < 0.0 { left = x } else { right = x }
+        let mid = 0.5*left + 0.5*right
+        if right-left <= 4e-15 || mid == left || mid == right { return .Some(mid) }
+        let next = x-y/d
+        let guard = 0.1*(right-left)
+        if next > left+guard && next < right-guard {
+            x = next
+            continue
+        }
+
+        // At a midpoint m, h = |m-x|. For this range of alpha and radial
+        // motion, F' > 0.58 and |F''| < 0.26. If |F(x)| < h/64 and h <= 1/8,
+        // F(m) has the opposite sign and its Newton step lands within
+        // (1/64 + 0.13*h)*h/0.58 < 0.055*h of x. The 10% guard will
+        // reject it. Replay just the midpoint arithmetic while this holds,
+        // leaving a wide margin for rounding near the root.
+        let limit = std.num.max(1e-12,64.0*y.abs())
+        while (mid-x).abs() > limit && (mid-x).abs() <= 0.125 {
+            if y < 0.0 { right = mid } else { left = mid }
+            mid = 0.5*left + 0.5*right
+        }
+        x = mid
+    }
+    .None
+}
+
+/// State and scale factors shared by independent propagation times.
+pub struct Propagator {
+    priv r: incantation.geometry3d.V,
+    priv v: incantation.geometry3d.V,
+    priv p: incantation.geometry3d.V,
+    priv u: incantation.geometry3d.V,
+    priv length: f64,
+    priv speed: f64,
+    priv radial: f64,
+    priv alpha: f64,
+    priv period: f64,
+}
+
+pub fn prepare(rv: [f64], mu: f64) -> Option<Propagator> {
+    if !valid(rv,mu) { return .None }
     let r = incantation.geometry3d.V.read(rv)
     let v = incantation.geometry3d.V.read(rv[3..])
     let length = r.norm()
     let speed = (mu/length).sqrt()
-    if !(length > 0.0 && speed > 0.0 && r.cross(v).norm() > 0.0) { return false }
+    if !(length > 0.0 && speed > 0.0 && r.cross(v).norm() > 0.0) { return .None }
     let p = r.scale(1.0/length)
     let u = v.scale(1.0/speed)
     let radial = p.dot(u)
     let alpha = 2.0-u.dot(u)
+    if !alpha.is_finite() { return .None }
+    let period = if alpha > 0.0 { TAU/(alpha*alpha.sqrt()) } else { std.f64.INFINITY }
+    .Some(Propagator { r: r, v: v, p: p, u: u, length: length, speed: speed,
+        radial: radial, alpha: alpha, period: period })
+}
+
+/// Propagate by a signed time from the original epoch, in any order.
+pub fn Propagator.at(plan: Propagator, dt: f64, mut out: [f64]) -> bool {
+    if out.len() != 6 { return false }
+    let length = plan.length
+    let speed = plan.speed
+    let radial = plan.radial
+    let alpha = plan.alpha
+    let p = plan.p
+    let u = plan.u
     let time = dt*speed/length
-    if !time.is_finite() || !alpha.is_finite() { return false }
-    if alpha > 0.0 {
-        let period = TAU/(alpha*alpha.sqrt())
-        if period.is_finite() { time -= period*(time/period).round() }
-    }
+    if !time.is_finite() { return false }
+    if plan.period.is_finite() { time -= plan.period*(time/plan.period).round() }
     if time == 0.0 {
-        for k: u64 in 0..6 { out[k] = rv[k] }
+        plan.r.write(mut out[0..3])
+        plan.v.write(mut out[3..6])
         return true
     }
-    let dir = if time > 0.0 { 1.0 } else { -1.0 }
-    let bound = std.num.min(time.abs(),1.0)
-    for _ in 0..100 {
-        let (y,_) = equation(dir*bound,alpha,radial,time)
-        if dir*y >= 0.0 { break }
-        bound *= 2.0
-    }
-    let low = std.num.min(0.0,dir*bound)
-    let high = std.num.max(0.0,dir*bound)
-    let root = incantation.roots.solve(low,high,2e-15) { x => equation(x,alpha,radial,time) }
-    let .Some(x) = root else { return false }
+
+    let .Some(x) = anomaly(alpha,radial,time) else { return false }
     let z = alpha*x*x
     let (c,s) = stumpff(z)
     let pos = p.scale(1.0-x*x*c).add(u.scale(time-x*x*x*s))
@@ -72,5 +130,29 @@ pub fn propagate(rv: [f64], dt: f64, mu: f64, mut out: [f64]) -> bool {
     let vel = p.scale(x*(z*s-1.0)/radius).add(u.scale(1.0-x*x*c/radius))
     pos.scale(length).write(mut out[0..3])
     vel.scale(speed).write(mut out[3..6])
-    valid(out,mu)
+    valid(out,1.0)
+}
+
+priv fn anomaly(alpha: f64, radial: f64, time: f64) -> Option<f64> {
+    let dir = if time > 0.0 { 1.0 } else { -1.0 }
+    let bound = std.num.min(time.abs(),1.0)
+    for _ in 0..100 {
+        let (y,_) = equation(dir*bound,alpha,radial,time)
+        if dir*y >= 0.0 {
+            if bound <= 4.0 && radial.abs() <= 0.125 && (1.0-alpha).abs() <= 0.125 {
+                return elliptic_root(dir*bound,y,alpha,radial,time)
+            }
+            break
+        }
+        bound *= 2.0
+    }
+    let low = std.num.min(0.0,dir*bound)
+    let high = std.num.max(0.0,dir*bound)
+    incantation.roots.solve(low,high,2e-15) { x => equation(x,alpha,radial,time) }
+}
+
+/// Nonradial two-body propagation by signed elapsed time.
+pub fn propagate(rv: [f64], dt: f64, mu: f64, mut out: [f64]) -> bool {
+    let .Some(orbit) = prepare(rv,mu) else { return false }
+    orbit.at(dt,mut out)
 }

@@ -16,3 +16,45 @@ test "time reversal for all three conics" {
     }
     assert !propagate([1.0,0.0,0.0,1.0,0.0,0.0],1.0,1.0,mut b)
 }
+
+test "guarded ellipse shortcut preserves the rounded root at both limits" {
+    let alphas: Vec<f64> = [0.875,0.9127007811340555,1.0,1.125]
+    let rates: Vec<f64> = [-0.125,-0.01,0.0,0.011,0.125]
+    let edges: Vec<f64> = [-4.0,-0.5,-1e-8,1e-8,0.5,4.0]
+    for alpha in alphas {
+        for radial in rates {
+            for edge in edges {
+                let (outer,_) = equation(edge,alpha,radial,0.0)
+                for k: u64 in 1..=31 {
+                    let time = outer*(k.to_f64()/31.0)
+                    let (value,_) = equation(edge,alpha,radial,time)
+                    let lo = std.num.min(edge,0.0)
+                    let hi = std.num.max(edge,0.0)
+                    let expected = incantation.roots.solve(lo,hi,2e-15) { x =>
+                        equation(x,alpha,radial,time)
+                    }
+                    let .Some(a) = expected else { assert false; return }
+                    let .Some(b) = elliptic_root(edge,value,alpha,radial,time) else { assert false; return }
+                    assert a.to_bits() == b.to_bits()
+                }
+            }
+        }
+    }
+}
+
+test "prepared propagation keeps signed zeros and restarts at the epoch" {
+    let rv: Vec<f64> = [1.0,-0.0,0.0,0.0,1.0,-0.0]
+    let .Some(plan) = prepare(rv,1.0) else { assert false; return }
+    let out: Vec<f64> = Vec.filled(6,0.0)
+    let times: Vec<f64> = [2.0,-3.0,2.0,0.0,TAU]
+    for t in times {
+        assert plan.at(t,mut out)
+        assert (out[0]-t.cos()).abs() < 1e-14
+        assert (out[1]-t.sin()).abs() < 1e-14
+    }
+    for i: u64 in 0..6 { assert out[i].to_bits() == rv[i].to_bits() }
+    assert !plan.at(std.f64.NAN,mut out)
+    assert !plan.at(1.0,mut out[0..5])
+    assert prepare(rv,-1.0) is .None
+    assert prepare(rv[0..5],1.0) is .None
+}
