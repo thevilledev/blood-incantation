@@ -1,0 +1,104 @@
+namespace incantation.triangulation
+
+priv fn window(x0: f64, y0: f64, x1: f64, y1: f64) -> Box2 {
+    Box2 { lo: Point2 { x: x0, y: y0 }, hi: Point2 { x: x1, y: y1 } }
+}
+
+priv fn cell_area(cells: VoronoiCells, i: u64) -> f64 {
+    let start = cells.offsets[i]
+    let end = cells.offsets[i + 1]
+    if start == end { return 0.0 }
+    assert end >= start + 3
+    let x = cells.vertices[2 * start]
+    let y = cells.vertices[2 * start + 1]
+    let sum = 0.0
+    for j: u64 in start + 1..end - 1 {
+        let v = 2 * j
+        sum += (cells.vertices[v] - x) * (cells.vertices[v + 3] - y) -
+            (cells.vertices[v + 1] - y) * (cells.vertices[v + 2] - x)
+    }
+    sum * 0.5
+}
+
+priv fn squared_distance(p: Point2, q: Point2) -> f64 {
+    let dx = q.x - p.x
+    let dy = q.y - p.y
+    dx * dx + dy * dy
+}
+
+// Convex half-planes contain a polygon if they contain all its vertices.
+// Check every site independently, including those outside the window.
+priv fn verify_cells(xy: [f64], bounds: Box2) {
+    let .Some(cells) = voronoi_cells(xy, bounds) else { assert false; return }
+    let n = xy.len() / 2
+    assert cells.offsets.len() == n + 1 && cells.offsets[0] == 0
+    assert cells.vertices.len() == 2 * cells.offsets[n]
+    let area = 0.0
+    for i: u64 in 0..n {
+        let a = site_at(xy, i.to_u32())
+        let part = cell_area(cells, i)
+        if cells.offsets[i] != cells.offsets[i + 1] { assert part > 0.0 }
+        area += part
+        for j: u64 in cells.offsets[i]..cells.offsets[i + 1] {
+            let p = site_at(cells.vertices, j.to_u32())
+            assert bounds.lo.x <= p.x && p.x <= bounds.hi.x && bounds.lo.y <= p.y && p.y <= bounds.hi.y
+            let d = squared_distance(p, a)
+            for k: u64 in 0..n {
+                let b = site_at(xy, k.to_u32())
+                assert k >= i || b != a
+                assert d <= squared_distance(p, b) + 1e-10
+            }
+        }
+    }
+    let expected = (bounds.hi.x - bounds.lo.x) * (bounds.hi.y - bounds.lo.y)
+    assert (area - expected).abs() <= 1e-10 * expected
+}
+
+test "all Voronoi corners agree with exhaustive distances and cells cover the box" (seed: u64) {
+    verify_cells(grid_points(seed, 100, 12), window(0.5, 1.0, 9.0, 10.0))
+    verify_cells(uniform_points(seed, 70, 8.0), window(-4.0, -6.0, 4.0, 6.0))
+    verify_cells(circle_points(seed, 40), window(-2.0, -6.0, 8.0, 4.0))
+}
+
+test "Voronoi offsets preserve original IDs through duplicates and collinearity" {
+    let b = window(0.0, 0.0, 4.0, 4.0)
+    let .Some(empty) = voronoi_cells([], b) else { assert false; return }
+    assert empty.offsets == [0] && empty.vertices.is_empty()
+    let .Some(one) = voronoi_cells([8.0, 8.0, 8.0, 8.0], b) else { assert false; return }
+    assert one.offsets == [0, 4, 4]
+    assert one.vertices == [0.0, 0.0, 4.0, 0.0, 4.0, 4.0, 0.0, 4.0]
+    let xy: Vec<f64> = [2.0, 4.0, 2.0, 0.0, 2.0, 2.0, 2.0, 4.0, 2.0, 2.0]
+    let .Some(line) = voronoi_cells(xy, b) else { assert false; return }
+    assert line.offsets == [0, 4, 8, 12, 12, 12]
+    assert cell_area(line, 0) == 4.0 && cell_area(line, 1) == 4.0 && cell_area(line, 2) == 8.0
+    verify_cells([2.0, 2.0, 0.0, 0.0, 4.0, 4.0, 1.0, 1.0], b)
+    verify_cells([0.0, 0.0, 0.0, 4.0, 4.0, 0.0, 4.0, 4.0, 0.0, 4.0], b)
+}
+
+test "Voronoi empty intersections and contacts with the clipping rectangle have zero length" {
+    let b = window(0.0, 0.0, 1.0, 1.0)
+    let xy: Vec<f64> = [0.0, 0.0, 2.0, 0.0, 2.0, 2.0, -4.0, -4.0]
+    let .Some(cells) = voronoi_cells(xy, b) else { assert false; return }
+    assert cells.offsets == [0, 4, 4, 4, 4]
+    assert cell_area(cells, 0) == 1.0
+}
+
+test "Voronoi bisectors at large offsets and across wide boxes" {
+    let x: f64 = 1099511627776.0
+    let b = window(x, x, x + 4.0, x + 2.0)
+    let .Some(c) = voronoi_cells([x, x, x + 2.0, x], b) else { assert false; return }
+    assert cell_area(c, 0) == 2.0 && cell_area(c, 1) == 6.0
+    let wide = window(-1e60, -1.0, 1e60, 1.0)
+    let .Some(cells) = voronoi_cells([0.0, 0.0, 2.0, 0.0], wide) else { assert false; return }
+    assert cells.vertices[2] == 1.0 && cells.vertices[4] == 1.0
+}
+
+test "Voronoi input checks include empty site sets and off-screen sites" {
+    let b = window(0.0, 0.0, 1.0, 1.0)
+    assert voronoi_cells([2.0], b) is .None
+    assert voronoi_cells([std.f64.NAN, 1.0], b) is .None
+    assert voronoi_cells([1e-61, 0.0], b) is .None
+    assert voronoi_cells([], window(1.0, 0.0, 1.0, 1.0)) is .None
+    assert voronoi_cells([], window(0.0, 2.0, 1.0, 1.0)) is .None
+    assert voronoi_cells([], window(0.0, 0.0, std.f64.INFINITY, 1.0)) is .None
+}
