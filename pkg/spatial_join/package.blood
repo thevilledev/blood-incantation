@@ -1,0 +1,9 @@
+Package {
+    name: "incantation.spatial_join"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "incantation.geometry", caps: [] }
+        Dep { name: "incantation.rtree", caps: [] }
+    ]
+}

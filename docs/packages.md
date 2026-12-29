@@ -1,6 +1,6 @@
 # Package catalog
 
-All 48 libraries under `pkg/` are standalone pure Blood 0.0.25 packages with `caps: []`.
+All 49 libraries under `pkg/` are standalone pure Blood 0.0.25 packages with `caps: []`.
 
 ## Search & indexing
 
@@ -42,11 +42,12 @@ All 48 libraries under `pkg/` are standalone pure Blood 0.0.25 packages with `ca
 | --- | --- |
 | [bvh](../pkg/bvh) | Build a 3D triangle hierarchy for ray casts, closest points and signed distances. Use a closed, consistently oriented mesh for signed distance. |
 | [disjoint_set](../pkg/disjoint_set) | Union–find and Kruskal minimum spanning forests |
-| [geometry](../pkg/geometry) | Classify planar turns and batches of points against a ring, compute convex hulls and signed areas, and simplify polylines to points or source indices |
+| [geometry](../pkg/geometry) | Classify planar turns and batches of points against a ring or [a polygon with holes](polygons.md), compute convex hulls and signed areas, and simplify polylines to points or source indices |
 | [graph](graph.md) | Uniform and personalized PageRank, betweenness, all-pairs distances, minimum spanning forests, max flow, minimum-cost flow, k shortest simple routes, Leiden communities, Lengauer–Tarjan dominator trees, core numbers, triangle counts, transitivity, bridges, cut vertices, biconnected blocks, transitive reduction and critical paths |
 | [kdtree](kdtree.md) | Find exact nearest and radius neighbors and cluster points with DBSCAN |
 | [matching](../pkg/matching) | Find a maximum bipartite matching and minimum vertex cover or minimize rectangular assignment cost. Use large finite penalties for forbidden pairs. Check for selected penalties and loss of precision at extreme cost ranges. |
 | [rtree](rtree.md) | Search closed rectangles for intersections and nearest boxes. Build and query a packed Hilbert R-tree in caller-owned buffers. |
+| [spatial_join](polygons.md) | Find every polygon covering each point with an R-tree and exact ring tests, distinguishing boundaries from interiors |
 | [triangulation](../pkg/triangulation) | Compute exact orientation and in-circle signs, indexed convex hulls, and Delaunay triangulations with optional constraints. Pass interleaved x/y pairs. Check for an even length, at most `MAX_POINTS` pairs and `first_bad_coord(xy) == xy.len()` (zero or magnitudes from 1e-60 to 1e60). Duplicate positions use the lowest index. |
 
 ## Math, signals & stats
