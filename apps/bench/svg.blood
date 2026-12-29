@@ -1,0 +1,14 @@
+namespace bench
+
+priv fn run_svg() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let source = b"<svg viewBox='0 0 64 64'><linearGradient id='g'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient><circle cx='32' cy='32' r='28' fill='url(#g)' stroke='black' stroke-width='3'/></svg>"
+    let start = std.perf.now_ns()
+    let sum: u64 = 0
+    for _ in 0..100 {
+        let surface = incantation.svg.render(source, 512, 512) catch { _ => { assert false; return } }
+        sum += surface.pixels[(256 * 512 + 256) * 4 + 3].to_u64()
+    }
+    let elapsed = std.perf.now_ns() - start
+    assert sum == 25500
+    report("svg size=512x512 count=100 render_ns=$elapsed")?
+}

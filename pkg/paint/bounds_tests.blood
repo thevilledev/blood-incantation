@@ -1,0 +1,112 @@
+namespace incantation.paint
+
+priv fn approx(a: f64, b: f64, eps: f64) -> bool {
+    std.f64.abs(a - b) <= eps
+}
+
+test "non-finite gradient coordinates" {
+    // Verify floor64_fast / grad_lut_index slow-path guard on huge and non-finite t.
+    assert grad_lut_index(.Repeat, 1.0e20) == 0u64
+    assert grad_lut_index(.Reflect, -1.0e20) == 0u64
+    assert grad_lut_index(.Pad, 0.0 / 0.0) == 0u64
+    assert grad_lut_index(.Repeat, 1.0 / 0.0) == 0u64
+}
+
+test "svg: scan_zero_delta, composite_solid_span, write_grad_px, and pool bounds guards" {
+    // scan_zero_delta start > limit must not underflow under @overflow(wrap).
+    let d24 = Vec.filled<i32>(24, 0i32)
+    d24[16] = 1i32
+    assert scan_zero_delta(d24.view_of(), 5u64, 3u64) == 5u64
+    let d10 = Vec.filled<i32>(10, 0i32)
+    assert scan_zero_delta(d10.view_of(), 5u64, 3u64) == 5u64
+    assert scan_zero_delta(d10.view_of(), 5u64, 5u64) == 5u64
+    assert scan_zero_delta(d10.view_of(), 2u64, 20u64) == 2u64
+
+    // composite_solid_span shift/addition overflow guard.
+    let sentinel: u32 = 0xDEAD_BEEFu32
+    let buf = Vec.filled<u8>(16, 0u8)
+    put_px_buf(mut buf, 0u64, sentinel)
+    let big: u64 = 1u64 << 62u32
+    composite_solid_span(mut buf, 0u64, big, big + 1u64, 0xFF00_00FFu32)
+    assert std.bytes.load_u32_le(buf.view_of(), 0u64) == sentinel
+    composite_solid_span(mut buf, std.u64.MAX - 2u64, 0u64, 2u64, 0xFF00_00FFu32)
+    assert std.bytes.load_u32_le(buf.view_of(), 0u64) == sentinel
+
+    // write_grad_px checks scaled alpha after scale_premul.
+    let wp = Vec.filled<u8>(4, 0u8)
+    let wps = wp.slice_mut(0, 4)
+    std.bytes.store_u32_le_slice(mut wps, 0u64, 0x8010_2030u32)
+    write_grad_px(mut wps, 0u64, 0x01FF_FFFFu32, 1u32, false)
+    assert std.bytes.load_u32_le(wps, 0u64) == 0x8010_2030u32
+}
+
+test "svg: composite_solid_span_slice SIMD 32/64B and tail parity for lengths 0..=25" {
+    let srcs: [u32; 7] = [
+        0x0000_0000u32, 0x0101_0001u32, 0x7F7F_4010u32,
+        0x8020_4080u32, 0xFEFE_8001u32, 0xFFFF_8040u32, 0xFF00_0000u32,
+    ]
+    let total: u64 = 32
+    let x0: u64 = 3
+    for si in 0u64..7u64 {
+        let src = srcs[si]
+        let sa = src >> 24u32
+        let inv = 255u32 - sa
+        for span_len in 0u64..26u64 {
+            let x1 = x0 + span_len
+            let got = Vec.filled<u8>(total * 4, 0u8)
+            let exp = Vec.filled<u8>(total * 4, 0u8)
+            let gs = got.slice_mut(0, total * 4)
+            let es = exp.slice_mut(0, total * 4)
+            for k in 0u64..total {
+                let da = ((k * 37 + si * 19 + span_len * 7) & 0xFFu64).to_u32()
+                let dr = (k * 13).to_u32() % (da + 1u32)
+                let dg = (k * 29 + 5u64).to_u32() % (da + 1u32)
+                let db = (k * 53 + 11u64).to_u32() % (da + 1u32)
+                let dpx = dr | (dg << 8u32) | (db << 16u32) | (da << 24u32)
+                std.bytes.store_u32_le_slice(mut gs, k << 2u32, dpx)
+                let out_px = if k >= x0 && k < x1 {
+                    if sa == 0u32 { dpx } else if sa == 255u32 { src } else { blend_over_inv(dpx, src, inv) }
+                } else { dpx }
+                std.bytes.store_u32_le_slice(mut es, k << 2u32, out_px)
+            }
+            composite_solid_span_slice(mut gs, 0u64, x0, x1, src)
+            for k in 0u64..total {
+                assert std.bytes.load_u32_le(gs, k << 2u32) == std.bytes.load_u32_le(es, k << 2u32)
+            }
+        }
+    }
+}
+
+test "negative miter_limit and huge seg_normal" {
+    // Negative miter_limit must bevel rather than squaring to a positive bound.
+    let dst_neg: Vec<Pt> = []
+    let dst_bev: Vec<Pt> = []
+    push_outer_join(mut dst_neg, Pt { x: 0.0, y: 0.0 }, 10.0, Pt { x: 0.0, y: 1.0 }, Pt { x: 1.0, y: 0.0 }, .Miter, -4.0, true, 0.1)
+    push_outer_join(mut dst_bev, Pt { x: 0.0, y: 0.0 }, 10.0, Pt { x: 0.0, y: 1.0 }, Pt { x: 1.0, y: 0.0 }, .Bevel, 4.0, true, 0.1)
+    assert dst_neg.len() == dst_bev.len()
+    for i in 0u64..dst_neg.len() {
+        assert approx(dst_neg[i].x, dst_bev[i].x, 1e-12) && approx(dst_neg[i].y, dst_bev[i].y, 1e-12)
+    }
+
+    // seg_normal scales instead of overflowing dx*dx + dy*dy (vertical segment differs from (0, 1) fallback).
+    let n = seg_normal(Pt { x: 0.0, y: 0.0 }, Pt { x: 0.0, y: 1.0e200 })
+    assert approx(n.x, -1.0, 1e-12) && approx(n.y, 0.0, 1e-12)
+    let n_inf = seg_normal(Pt { x: 4.0, y: -1.0e308 }, Pt { x: 4.0, y: 1.0e308 })
+    assert approx(n_inf.x, -1.0, 1e-12) && approx(n_inf.y, 0.0, 1e-12)
+    let n_diag = seg_normal(Pt { x: -1.0e308, y: 0.0 }, Pt { x: 1.0e308, y: 1.0e308 })
+    assert approx(n_diag.x, -0.4472135954999579, 1e-12) && approx(n_diag.y, 0.8944271909999159, 1e-12)
+    let n_nan = seg_normal(Pt { x: std.f64.NAN, y: 0.0 }, Pt { x: 1.0, y: 0.0 })
+    assert n_nan.x == 0.0 && n_nan.y == 1.0
+}
+
+test "empty clip resets scratch" {
+    let full = ClipRect { x0: 0, y0: 0, x1: 100, y1: 100 }
+    // prepare_clipped_edges clears stale dirty-row bounds when the path is empty.
+    let empty_canvas = canvas_try_new(16, 16)?
+    let empty_path = path_buf_new(0)
+    let sc = raster_scratch_new(16, 16)
+    sc.min_y = 2
+    sc.max_y = 10
+    assert prepare_clipped_edges(empty_canvas, empty_path, tf_identity(), full, mut sc) is .None
+    assert sc.min_y >= sc.max_y
+}

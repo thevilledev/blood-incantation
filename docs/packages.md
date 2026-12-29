@@ -1,7 +1,21 @@
 # Package catalog
 
-Each of the 61 libraries under `pkg/` is a standalone Blood 0.0.25 package.
+Each of the 64 libraries under `pkg/` is a standalone Blood 0.0.25 package.
 All declare `caps: []` except `incantation.jpeg`, which declares `caps: [.Scheduler]`.
+
+## Drawing
+
+| Package | Use it for |
+| --- | --- |
+| [font](../pkg/font) | Read TrueType or CFF outlines, cmap, advances and legacy kerning from caller-supplied bytes |
+| [paint](../pkg/paint) | Construct and stroke paths, rasterize solids and linear gradients, and composite premultiplied RGBA layers |
+| [svg](../pkg/svg) | Render a bounded SVG subset with shapes, inline styles, local use references and linear gradients |
+
+The SVG reader accepts byte slices and does no I/O. It follows Blood 0.0.25's
+subset and skips unsupported elements. Callers requiring strict rejection
+must check for unsupported features first. Text, masks, clip paths, filters,
+patterns and radial gradients are outside this subset. Use
+`render_with` for caller limits on pixels, layers, visits and elapsed time.
 
 ## Search & indexing
 

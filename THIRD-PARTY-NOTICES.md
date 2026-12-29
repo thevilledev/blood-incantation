@@ -257,3 +257,17 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Graphics packages
+
+The SVG parser, rasterizer, stroke expander, gradient shader and tests in
+pkg/svg and pkg/paint are adapted from pkg/svg in Blood 0.0.25 at
+427981f4d5a53da52eaa1f70b75170bd23c2de46. Copyright (c) 2026 Anomaly.
+The MIT licence is in [LICENSES/Blood.txt](LICENSES/Blood.txt).
+
+The font reader in pkg/font and flattened outlines in pkg/paint/outline.blood
+are adapted from src/draw/font.blood and src/draw/raster.blood in
+[BloodMagick](https://github.com/thevilledev/BloodMagick/tree/254af95).
+Copyright 2026 The bloodmagick authors. The Apache 2.0 licence is in
+[LICENSES/BloodMagick.txt](LICENSES/BloodMagick.txt). The reader now accepts
+caller limits and no longer selects or opens fonts.

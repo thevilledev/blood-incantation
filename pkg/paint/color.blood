@@ -1,0 +1,47 @@
+namespace incantation.paint
+
+@derive(Copy, Eq)
+pub struct Rgba8 {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> Rgba8 { Rgba8 { r, g, b, a } }
+
+pub fn rgba_black() -> Rgba8 { Rgba8 { r: 0, g: 0, b: 0, a: 255 } }
+pub fn rgba_transparent() -> Rgba8 { Rgba8 { r: 0, g: 0, b: 0, a: 0 } }
+
+/// Exact rounded division by 255 for `x in 0..=65025`.
+@inline
+priv fn div255(x: u32) -> u32 {
+    let t = x + 128
+    (t + (t >> 8)) >> 8
+}
+
+/// Converts straight RGBA8 (scaled by `opacity` in `[0, 1]`) into packed
+/// premultiplied little-endian `0xAABBGGRR`.
+@inline
+pub fn pack_premul(c: Rgba8, opacity: f64) -> u32 {
+    let a = (c.a.to_f64() * clamp_f64(opacity, 0.0, 1.0) + 0.5).to_i32().to_u8()
+    pack_premul_rgba(Rgba8 { a, ..c })
+}
+
+@inline
+pub fn pack_premul_rgba(c: Rgba8) -> u32 {
+    let a = c.a.to_u32()
+    if a == 0 { return 0 }
+    if a == 255 {
+        return c.r.to_u32() | (c.g.to_u32() << 8) | (c.b.to_u32() << 16) | 0xFF00_0000
+    }
+    let pr = div255(c.r.to_u32() * a)
+    let pg = div255(c.g.to_u32() * a)
+    let pb = div255(c.b.to_u32() * a)
+    pr | (pg << 8) | (pb << 16) | (a << 24)
+}
+
+@inline
+pub fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    if !(v >= lo) { lo } else if v > hi { hi } else { v }
+}

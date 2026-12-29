@@ -1,0 +1,153 @@
+namespace incantation.paint
+
+test "build_edges caps huge cubics at MAX_RASTER_EDGES and closes the cut contour" {
+    let h: u64 = MAX_CANVAS_DIM
+    let far = h.to_f64()
+    let p = path_buf_new(1024)
+    p.move_to(0.0, 0.0)
+    for i in 0u64..1000u64 {
+        let y0 = if i % 2u64 == 0u64 { 0.0 } else { far }
+        let y1 = far - y0
+        p.cubic_to(-1.0e9, y0 * 0.75 + y1 * 0.25, -1.0e9, y0 * 0.25 + y1 * 0.75, 0.0, y1)
+    }
+    let sc = raster_scratch_new(1, h)
+    build_edges(p, tf_identity(), 1, h, mut sc)
+    assert sc.edges.len() <= MAX_RASTER_EDGES
+    assert sc.edges.len() >= MAX_RASTER_EDGES - RASTER_EDGE_RESERVE
+
+    // Up and down edges cancel only when the cut contour returns to its start.
+    let winding: f64 = 0.0
+    for e in sc.edges { winding += (e.dir * (e.y1 - e.y0)).to_f64() }
+    assert std.f64.abs(winding) < 1.0
+}
+
+test "build_edges caps subdivision of curves that produce no visible edges" {
+    let p = path_buf_new(2048)
+    p.move_to(0.0, 0.0)
+    for _ in 0u64..1000u64 {
+        p.cubic_to(1.0e9, 4.0, 1.0e9, 8.0, 0.0, 16.0)
+        p.cubic_to(1.0e9, 8.0, 1.0e9, 4.0, 0.0, 0.0)
+    }
+    let sc = raster_scratch_new(16, 16)
+    build_edges(p, tf_identity(), 16, 16, mut sc)
+    assert sc.curve_steps >= MAX_FILL_CURVE_STEPS
+    assert sc.curve_steps < MAX_FILL_CURVE_STEPS + 4096u64
+
+    // The limit is per fill, so a reused scratch still subdivides the next path.
+    let before = sc.curve_steps
+    let next = path_buf_new(2)
+    next.move_to(0.0, 0.0)
+    next.cubic_to(0.0, 16.0, 16.0, 16.0, 16.0, 0.0)
+    build_edges(next, tf_identity(), 16, 16, mut sc)
+    assert sc.curve_steps > before
+    assert sc.edges.len() > 2u64
+}
+
+test "stroke expansion saturates budget at MAX_STROKE_POINTS - 1 and on cap-triggered skips" {
+    let st = StrokeStyle { width: 2.0, cap: .Butt, join: .Bevel, miter_limit: 4.0 }
+    let sc = stroke_scratch_new()
+    let out = path_buf_new(0u64)
+    let emitted: u64 = 0u64
+
+    // Pre-fill `out` to exactly MAX_STROKE_POINTS - 1 (no room for the 2-slot Move+Close minimum).
+    for _ in 0u64..(MAX_STROKE_POINTS - 1u64) { out.close() }
+    sc.pts.push(Pt { x: 0.0, y: 0.0 })
+    sc.pts.push(Pt { x: 10.0, y: 0.0 })
+    emit_subpath_stroke(mut sc, false, st, 0.25, 0.0125, tf_identity(), mut emitted, mut out)
+    assert emitted == MAX_STROKE_POINTS
+    assert out.cmds.len() == MAX_STROKE_POINTS - 1u64
+
+    // Single-point round-cap skip at MAX_STROKE_POINTS - 5 also saturates the budget.
+    out.clear()
+    for _ in 0u64..(MAX_STROKE_POINTS - 5u64) { out.close() }
+    sc.pts.clear()
+    sc.pts.push(Pt { x: 5.0, y: 5.0 })
+    emitted = 0u64
+    let round_st = StrokeStyle { width: 2.0, cap: .Round, join: .Bevel, miter_limit: 4.0 }
+    emit_subpath_stroke(mut sc, false, round_st, 0.25, 0.0125, tf_identity(), mut emitted, mut out)
+    assert emitted == MAX_STROKE_POINTS
+    assert out.cmds.len() == MAX_STROKE_POINTS - 5u64
+}
+
+test "stroke expansion charges cubic flattening and stops after hitting MAX_STROKE_POINTS" {
+    let src = path_buf_new(0u64)
+    // Build an open polyline landing directly on MAX_STROKE_POINTS - 1 (2 * 131_071 + 1 = 262_143),
+    // followed by many huge cubic subpaths that must be skipped once the cap is reached.
+    src.move_to(0.0, 0.0)
+    for i in 1u64..131_071u64 {
+        src.line_to(i.to_f64() * 2.0, 0.0)
+    }
+    for _ in 0u64..500u64 {
+        src.move_to(0.0, 0.0)
+        src.cubic_to(1e9, 1.0, 1e9, 2.0, 0.0, 4.0)
+    }
+    let st = StrokeStyle { width: 2.0, cap: .Butt, join: .Bevel, miter_limit: 4.0 }
+    let sc = stroke_scratch_new()
+    let out = path_buf_new(0u64)
+    let total = expand_stroke_in(src, st, 0.25, tf_identity(), mut sc, mut out)
+    assert total == MAX_STROKE_POINTS
+    assert out.cmds.len() == MAX_STROKE_POINTS - 1u64
+
+    // Single unflushed subpath of high-curvature cubics saturates via flattening alone (empty output).
+    let curves = path_buf_new(0u64)
+    curves.move_to(0.0, 0.0)
+    for _ in 0u64..70u64 {
+        curves.cubic_to(1e9, 1.0, 1e9, 2.0, 0.0, 4.0)
+    }
+    let c_total = expand_stroke_in(curves, st, 0.25, tf_identity(), mut sc, mut out)
+    assert c_total == MAX_STROKE_POINTS
+    assert out.cmds.len() == 0u64
+}
+
+test "svg: expand_stroke caps output commands on large round-join zigzag" {
+    let p = path_buf_new(8192u64)
+    p.move_to(0.0, 0.0)
+    for i in 1u64..6000u64 {
+        let x = i.to_f64() * 20.0
+        let y = if (i & 1u64) == 0u64 { 0.0 } else { 100.0 }
+        p.line_to(x, y)
+    }
+    let st = StrokeStyle { width: 400.0, cap: .Round, join: .Round, miter_limit: 4.0 }
+    let sc = stroke_scratch_new()
+    let out = path_buf_new(256u64)
+    expand_stroke(p, st, 0.1, mut sc, mut out)
+    assert out.cmds.len() <= 262_144u64
+}
+
+test "svg: unpremul_word exact 65536 and unpremul_slice lanes" {
+    for a in 0u32..256u32 {
+        for c in 0u32..256u32 {
+            let px = c | (c << 8u32) | (c << 16u32) | (a << 24u32)
+            let got = unpremul_word(px)
+            let want = if a == 0u32 {
+                0u32
+            } else {
+                let r = (c * 255u32 + (a >> 1u32)) / a
+                if r > 255u32 { 255u32 } else { r }
+            }
+            assert (got & 0xFFu32) == want
+            assert ((got >> 8u32) & 0xFFu32) == want
+            assert ((got >> 16u32) & 0xFFu32) == want
+            assert (got >> 24u32) == a
+        }
+    }
+    // 8 uniform valid, 8 uniform overflow (r > a), 8 mixed alpha (incl. 0 and 255), 2 tail.
+    let words: [u32; 26] = [
+        0x80204060u32, 0x80102030u32, 0x80000080u32, 0x807F7F7Fu32,
+        0x80402010u32, 0x80010203u32, 0x80604020u32, 0x80333333u32,
+        0x800000FFu32, 0x80FF0000u32, 0x8000FF00u32, 0x80202020u32,
+        0x80101010u32, 0x80000000u32, 0x80808080u32, 0x80404040u32,
+        0x00000000u32, 0xFF112233u32, 0x01000001u32, 0xFE102030u32,
+        0x00123456u32, 0x7F304050u32, 0xFF000000u32, 0x40102030u32,
+        0x00000000u32, 0x40102030u32,
+    ]
+    let buf = Vec.filled<u8>(104, 0u8)
+    let ps = buf.slice_mut(0, 104)
+    for k in 0u64..26u64 { std.bytes.store_u32_le_slice(mut ps, k << 2u32, words[k]) }
+    unpremul_slice(mut ps)
+    for k in 0u64..26u64 {
+        let px = words[k]
+        let exp = if px == 0u32 || (px >> 24u32) == 255u32 { px } else { unpremul_word(px) }
+        assert std.bytes.load_u32_le(ps, k << 2u32) == exp
+    }
+}

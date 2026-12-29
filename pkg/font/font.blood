@@ -1,0 +1,501 @@
+/// Reading TrueType and OpenType fonts: enough to lay out a line of text and get its outlines.
+/// There is no hinting, so letters are slightly softer than FreeType's.
+namespace incantation.font
+
+@derive(Copy, Eq, Show)
+pub enum Error { InvalidFont, LimitExceeded }
+
+@derive(Copy)
+pub struct Options {
+    pub max_bytes: u64 = 134_217_728
+    pub max_components: u64 = 1024
+    pub max_points: u64 = 262_144
+}
+
+pub struct Font {
+    priv options: Options
+    priv d: Vec<u8>
+    priv units: f64
+    pub ascent: f64
+    pub descent: f64
+    pub line: f64
+    priv glyphs: u64
+    priv long_loca: bool
+    priv metrics: u64
+    priv hmtx: u64
+    priv loca: u64
+    priv glyf: u64
+    priv cmap: u64
+    priv cmap_kind: u64
+    priv kern: u64
+    priv cff: Option<Cff>
+}
+
+priv struct Cff { charstrings: Vec<(u64, u64)>, globals: Vec<(u64, u64)>, locals: Vec<Vec<(u64, u64)>>, select: Vec<u8> }
+
+@inline priv fn f16(d: [u8], at: u64) -> u64 { if at + 2 <= d.len() { d[at].to_u64() * 256 + d[at + 1].to_u64() } else { 0 } }
+@inline priv fn fi16(d: [u8], at: u64) -> f64 { f16(d, at).to_i16().to_f64() }
+@inline priv fn f32be(d: [u8], at: u64) -> u64 { f16(d, at) * 65536 + f16(d, at + 2) }
+
+priv fn table(d: [u8], base: u64, tag: str) -> u64 {
+    for i in 0..f16(d, base + 4) {
+        let e = base + 12 + i * 16
+        if e + 16 <= d.len() && std.bytes.eq(d[e..e + 4], tag) { return f32be(d, e + 8) }
+    }
+    0
+}
+
+pub fn load_font(move d: Vec<u8>) -> Font fails { Error } {
+    load_with(move d, Options {})?
+}
+
+pub fn load_with(move d: Vec<u8>, options: Options) -> Font fails { Error } {
+    if d.len() > options.max_bytes { fail .LimitExceeded }
+    let base = if d.len() > 16 && std.bytes.eq(d[0..4], b"ttcf") { f32be(d, 12) } else { 0 }
+    if base + 12 + f16(d, base + 4) * 16 > d.len() { fail .InvalidFont }
+    let head = table(d, base, "head")
+    let hhea = table(d, base, "hhea")
+    let maxp = table(d, base, "maxp")
+    let cmap = table(d, base, "cmap")
+    if head + 52 > d.len() || hhea + 36 > d.len() || maxp + 6 > d.len() || cmap + 4 > d.len() || head == 0 || hhea == 0 || maxp == 0 || cmap == 0 { fail Error.InvalidFont }
+    // The best character map: full Unicode, else the basic plane, else a symbol map.
+    let best: u64 = 0
+    let kind: u64 = 0
+    for i in 0..f16(d, cmap + 2) {
+        let p = f16(d, cmap + 4 + i * 8)
+        let e = f16(d, cmap + 6 + i * 8)
+        let at = cmap + f32be(d, cmap + 8 + i * 8)
+        let form = f16(d, at)
+        let rank: u64 = if form == 12 { 3 } else if form == 4 && !(p == 3 && e == 0) { 2 } else if form == 4 { 1 } else { 0 }
+        if rank > kind { kind = rank; best = at }
+    }
+    let units = std.num.max(f16(d, head + 18), 1).to_f64()
+    let cff_at = table(d, base, "CFF ")
+    let kern = table(d, base, "kern")
+    let f = Font {
+        options: options,
+        units: units, ascent: fi16(d, hhea + 4) / units, descent: fi16(d, hhea + 6) / units,
+        line: (fi16(d, hhea + 4) - fi16(d, hhea + 6) + fi16(d, hhea + 8)) / units
+        glyphs: f16(d, maxp + 4), long_loca: f16(d, head + 50) == 1, metrics: std.num.max(f16(d, hhea + 34), 1)
+        hmtx: table(d, base, "hmtx"), loca: table(d, base, "loca"), glyf: table(d, base, "glyf")
+        cmap: best, cmap_kind: kind, kern: kern, cff: .None, d: d
+    }
+    if cff_at > 0 {
+        if cff_at + 4 > f.d.len() { fail .InvalidFont }
+        let cff = read_cff(f.d, cff_at)
+        if cff.charstrings.is_empty() { fail .InvalidFont }
+        f.cff = .Some(cff)
+    }
+    if f.cff.is_none() && f.glyf == 0 { fail Error.InvalidFont }
+    f
+}
+
+pub fn Font.glyph(f: Font, code: u32) -> u64 {
+    let c = code.to_u64()
+    let t = f.cmap
+    if f.cmap_kind == 3 {
+        let lo: u64 = 0
+        let hi = f32be(f.d, t + 12)
+        while lo < hi {
+            let m = (lo + hi) / 2
+            let e = t + 16 + m * 12
+            if c < f32be(f.d, e) { hi = m } else if c > f32be(f.d, e + 4) { lo = m + 1 } else { return f32be(f.d, e + 8) + c - f32be(f.d, e) }
+        }
+        return 0
+    }
+    if f.cmap_kind == 0 || c > 65535 { return 0 }
+    let want = if f.cmap_kind == 1 && c < 256 { c + 0xf000 } else { c }
+    let segs = f16(f.d, t + 6) / 2
+    for i in 0..segs {
+        let end = f16(f.d, t + 14 + i * 2)
+        if want > end { continue }
+        let start = f16(f.d, t + 16 + segs * 2 + i * 2)
+        if want < start { return 0 }
+        let delta = f16(f.d, t + 16 + segs * 4 + i * 2)
+        let at = t + 16 + segs * 6 + i * 2
+        let range = f16(f.d, at)
+        if range == 0 { return (want + delta) % 65536 }
+        let g = f16(f.d, at + range + (want - start) * 2)
+        return if g == 0 { 0 } else { (g + delta) % 65536 }
+    }
+    0
+}
+
+pub fn Font.advance(f: Font, g: u64) -> f64 { f16(f.d, f.hmtx + std.num.min(g, f.metrics - 1) * 4).to_f64() / f.units }
+
+/// Kerning between two glyphs, from the old `kern` table only.
+pub fn Font.kerning(f: Font, a: u64, b: u64) -> f64 {
+    if a > 65535 || b > 65535 || f.kern == 0 || f16(f.d, f.kern) != 0 || f16(f.d, f.kern + 2) == 0 { return 0.0 }
+    let t = f.kern + 4
+    if f16(f.d, t + 4) >> 8 != 0 { return 0.0 }
+    let key = a * 65536 + b
+    let lo: u64 = 0
+    let hi = f16(f.d, t + 6)
+    while lo < hi {
+        let m = (lo + hi) / 2
+        let k = f32be(f.d, t + 14 + m * 6)
+        if key < k { hi = m } else if key > k { lo = m + 1 } else { return fi16(f.d, t + 18 + m * 6) / f.units }
+    }
+    0.0
+}
+
+/// Adds a glyph's outline with its origin at the affine map's origin. Units are ems, y down.
+pub fn Font.outline(f: Font, g: u64, m: [f64; 6], scale: f64, mut out: incantation.paint.Outline) fails { Error } {
+    if f.cff is .Some(c) {
+        run_charstring(f, c, g, m, scale, mut out)?
+        return
+    }
+    let budget = f.options
+    f.true_type(g, m, scale, mut out, 0, mut budget)?
+}
+
+priv fn Font.true_type(f: Font, g: u64, m: [f64; 6], scale: f64, mut out: incantation.paint.Outline, depth: u64, mut budget: Options) fails { Error } {
+    if g >= f.glyphs { return }
+    if depth > 6 || budget.max_components == 0 { fail .LimitExceeded }
+    budget.max_components -= 1
+    let a = if f.long_loca { f32be(f.d, f.loca + g * 4) } else { f16(f.d, f.loca + g * 2) * 2 }
+    let b = if f.long_loca { f32be(f.d, f.loca + g * 4 + 4) } else { f16(f.d, f.loca + g * 2 + 2) * 2 }
+    if b <= a { return }
+    if f.glyf + b > f.d.len() || b - a < 10 { fail .InvalidFont }
+    let at = f.glyf + a
+    let contours = f16(f.d, at).to_i16()
+    if contours < 0 {
+        let p = at + 10
+        for _ in 0..64 {
+            let flags = f16(f.d, p)
+            let child = f16(f.d, p + 2)
+            p += 4
+            let words = flags & 1 != 0
+            let dx = if words { fi16(f.d, p) } else { (f16(f.d, p) >> 8).to_u8().to_i8().to_f64() }
+            let dy = if words { fi16(f.d, p + 2) } else { (f16(f.d, p) & 255).to_u8().to_i8().to_f64() }
+            p += if words { 4 } else { 2 }
+            let t: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+            if flags & 8 != 0 {
+                t[0] = fi16(f.d, p) / 16384.0
+                t[3] = t[0]
+                p += 2
+            } else if flags & 0x40 != 0 {
+                t[0] = fi16(f.d, p) / 16384.0
+                t[3] = fi16(f.d, p + 2) / 16384.0
+                p += 4
+            } else if flags & 0x80 != 0 {
+                t[0] = fi16(f.d, p) / 16384.0
+                t[1] = -fi16(f.d, p + 2) / 16384.0
+                t[2] = -fi16(f.d, p + 4) / 16384.0
+                t[3] = fi16(f.d, p + 6) / 16384.0
+                p += 8
+            }
+            if flags & 2 != 0 {
+                t[4] = dx / f.units
+                t[5] = -dy / f.units
+            }
+            f.true_type(child, incantation.paint.then_affine(m, t), scale, mut out, depth + 1, mut budget)?
+            if flags & 0x20 == 0 { break }
+        }
+        return
+    }
+    let n = contours.to_u64()
+    if n == 0 { return }
+    let total = f16(f.d, at + 10 + (n - 1) * 2) + 1
+    if total > budget.max_points { fail .LimitExceeded }
+    budget.max_points -= total
+    let p = at + 10 + n * 2 + 2 + f16(f.d, at + 10 + n * 2)
+    let flags: Vec<u8> = []
+    while flags.len() < total && p < f.d.len() {
+        let v = f.d[p]
+        p += 1
+        flags.push(v)
+        if v & 8 != 0 && p < f.d.len() {
+            for _ in 0..f.d[p].to_u64() { flags.push(v) }
+            p += 1
+        }
+    }
+    if flags.len() != total { fail .InvalidFont }
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    for axis in 0..2 {
+        let short: u8 = if axis == 0 { 2 } else { 4 }
+        let same: u8 = if axis == 0 { 16 } else { 32 }
+        let v: f64 = 0.0
+        for i in 0..total {
+            if flags[i] & short != 0 {
+                let d = if p < f.d.len() { f.d[p].to_f64() } else { 0.0 }
+                p += 1
+                v += if flags[i] & same != 0 { d } else { -d }
+            } else if flags[i] & same == 0 {
+                v += fi16(f.d, p)
+                p += 2
+            }
+            if axis == 0 { xs.push(v / f.units) } else { ys.push(-v / f.units) }
+        }
+    }
+    let from: u64 = 0
+    for c in 0..n {
+        let end = f16(f.d, at + 10 + c * 2) + 1
+        if end > total || end <= from { fail .InvalidFont }
+        let k = end - from
+        let pts: Vec<(incantation.paint.Pt, bool)> = []
+        for i in from..end { pts.push((incantation.paint.apply_affine(m, incantation.paint.Pt { x: xs[i], y: ys[i] }), flags[i] & 1 != 0)) }
+        from = end
+        if k < 2 { continue }
+        // Start on the curve, or halfway between two control points.
+        let first = pts[0]
+        let last = pts[k - 1]
+        let start = if first.1 { first.0 } else if last.1 { last.0 } else { incantation.paint.Pt { x: (first.0.x + last.0.x) / 2.0, y: (first.0.y + last.0.y) / 2.0 } }
+        out.move_to(start.x, start.y)
+        let ctrl: Option<incantation.paint.Pt> = .None
+        for i in 0..k + 1 {
+            let q = if i < k { pts[i] } else { (start, true) }
+            if i == 0 && first.1 { continue }
+            if q.1 {
+                if ctrl is .Some(c0) { out.quad_to(c0.x, c0.y, q.0.x, q.0.y, scale) } else { out.line_to(q.0.x, q.0.y) }
+                ctrl = .None
+            } else {
+                if ctrl is .Some(c0) { out.quad_to(c0.x, c0.y, (c0.x + q.0.x) / 2.0, (c0.y + q.0.y) / 2.0, scale) }
+                ctrl = .Some(q.0)
+            }
+        }
+        out.close()
+    }
+}
+
+/// A CFF index: where each item starts and ends, and the position after it.
+priv fn cff_index(d: [u8], at: u64) -> (Vec<(u64, u64)>, u64) {
+    let n = f16(d, at)
+    let out: Vec<(u64, u64)> = []
+    if n == 0 || at + 3 > d.len() { return (out, at + 2) }
+    let size = d[at + 2].to_u64()
+    if size < 1 || size > 4 || at + 3 + (n + 1) * size > d.len() { return (out, d.len()) }
+    let base = at + 3 + (n + 1) * size - 1
+    let prev: u64 = 0
+    for i in 0..n + 1 {
+        let v: u64 = 0
+        for k in 0..size {
+            let p = at + 3 + i * size + k
+            v = v * 256 + (if p < d.len() { d[p].to_u64() } else { 0 })
+        }
+        if (i == 0 && v != 1) || v < prev || base + v > d.len() { return ([], d.len()) }
+        if i > 0 { out.push((base + prev, base + v)) }
+        prev = v
+    }
+    (out, base + prev)
+}
+
+/// The operands of one operator in a CFF dictionary.
+priv fn cff_dict(d: [u8], r: (u64, u64), want: u64) -> Vec<f64> {
+    let args: Vec<f64> = []
+    let p = r.0
+    while p < r.1 {
+        if args.len() > 512 { return [] }
+        let b = d[p].to_u64()
+        p += 1
+        if b <= 21 {
+            let op = b
+            if b == 12 && p < r.1 {
+                op = 1200 + d[p].to_u64()
+                p += 1
+            }
+            if op == want { return args }
+            args.clear()
+        } else if b == 28 { args.push(fi16(d, p)); p += 2 }
+        else if b == 29 { args.push(f32be(d, p).to_i32().to_f64()); p += 4 }
+        else if b == 30 {
+            // Real numbers don't occur in the entries read here.
+            while p < r.1 && d[p] & 15 != 15 { p += 1 }
+            p += 1
+            args.push(0.0)
+        }
+        else if b >= 32 && b <= 246 { args.push(b.to_f64() - 139.0) }
+        else if b >= 247 && b <= 250 && p < r.1 { args.push((b.to_f64() - 247.0) * 256.0 + d[p].to_f64() + 108.0); p += 1 }
+        else if b >= 251 && b <= 254 && p < r.1 { args.push(-(b.to_f64() - 251.0) * 256.0 - d[p].to_f64() - 108.0); p += 1 }
+    }
+    []
+}
+
+priv fn cff_locals(d: [u8], base: u64, dict: (u64, u64)) -> Vec<(u64, u64)> {
+    let p = cff_dict(d, dict, 18)
+    if p.len() < 2 || p[0] < 0.0 || p[1] < 0.0 { return [] }
+    let at = base + p[1].to_u64()
+    let s = cff_dict(d, (at, std.num.min(at + p[0].to_u64(), d.len())), 19)
+    if s.len() == 0 || s[0] < 0.0 { return [] }
+    cff_index(d, at + s[0].to_u64()).0
+}
+
+priv fn read_cff(d: [u8], at: u64) -> Cff {
+    let names = cff_index(d, at + d[at + 2].to_u64())
+    let tops = cff_index(d, names.1)
+    let strings = cff_index(d, tops.1)
+    let globals = cff_index(d, strings.1)
+    let out = Cff { charstrings: [], globals: globals.0, locals: [], select: [] }
+    if tops.0.len() == 0 { return out }
+    let top = tops.0[0]
+    let cs = cff_dict(d, top, 17)
+    if cs.len() == 0 || cs[0] < 0.0 { return out }
+    out.charstrings = cff_index(d, at + cs[0].to_u64()).0
+    let array = cff_dict(d, top, 1236)
+    if array.len() == 0 {
+        out.locals.push(cff_locals(d, at, top))
+        return out
+    }
+    if array[0] < 0.0 { out.charstrings.clear(); return out }
+    let dicts = cff_index(d, at + array[0].to_u64()).0
+    if dicts.len() > 256 { out.charstrings.clear(); return out }
+    let count: u64 = 0
+    for f in dicts {
+        let local = cff_locals(d, at, f)
+        count += local.len()
+        if count > 262_144 { out.charstrings.clear(); return out }
+        out.locals.push(move local)
+    }
+    let sel = cff_dict(d, top, 1237)
+    if sel.len() > 0 && sel[0] >= 0.0 {
+        let p = at + sel[0].to_u64()
+        let n = out.charstrings.len()
+        if p < d.len() && d[p] == 0 {
+            for i in 0..n { out.select.push(if p + 1 + i < d.len() { d[p + 1 + i] } else { 0 }) }
+        } else if p < d.len() && d[p] == 3 {
+            let ranges = f16(d, p + 1)
+            for r in 0..ranges {
+                let e = p + 3 + r * 3
+                let to = std.num.min(f16(d, e + 3), n)
+                while out.select.len() < to { out.select.push(if e + 2 < d.len() { d[e + 2] } else { 0 }) }
+            }
+        }
+    }
+    out
+}
+
+priv struct Pen { invalid: bool = false, x: f64 = 0.0, y: f64 = 0.0, open: bool = false, st: Vec<f64> = [], hints: u64 = 0, width: bool = false, steps: u64 = 0, done: bool = false }
+
+priv fn Pen.rel(mut p: Pen, m: [f64; 6], k: f64, dx: f64, dy: f64, mut out: incantation.paint.Outline) {
+    p.x += dx
+    p.y += dy
+    let q = incantation.paint.apply_affine(m, incantation.paint.Pt { x: p.x * k, y: -p.y * k })
+    out.line_to(q.x, q.y)
+}
+
+priv fn Pen.jump(mut p: Pen, m: [f64; 6], k: f64, dx: f64, dy: f64, mut out: incantation.paint.Outline) {
+    if p.open { out.close() }
+    p.open = true
+    p.x += dx
+    p.y += dy
+    let q = incantation.paint.apply_affine(m, incantation.paint.Pt { x: p.x * k, y: -p.y * k })
+    out.move_to(q.x, q.y)
+}
+
+priv fn Pen.curve(mut p: Pen, m: [f64; 6], k: f64, v: [f64; 6], scale: f64, mut out: incantation.paint.Outline) {
+    let x1 = p.x + v[0]
+    let y1 = p.y + v[1]
+    let x2 = x1 + v[2]
+    let y2 = y1 + v[3]
+    p.x = x2 + v[4]
+    p.y = y2 + v[5]
+    let a = incantation.paint.apply_affine(m, incantation.paint.Pt { x: x1 * k, y: -y1 * k })
+    let b = incantation.paint.apply_affine(m, incantation.paint.Pt { x: x2 * k, y: -y2 * k })
+    let c = incantation.paint.apply_affine(m, incantation.paint.Pt { x: p.x * k, y: -p.y * k })
+    out.cubic_to(a.x, a.y, b.x, b.y, c.x, c.y, scale)
+}
+
+priv fn run_charstring(f: Font, c: Cff, g: u64, m: [f64; 6], scale: f64, mut out: incantation.paint.Outline) fails { Error } {
+    if g >= c.charstrings.len() { return }
+    let fd = if g < c.select.len() { c.select[g].to_u64() } else { 0 }
+    let p = Pen {}
+    if fd < c.locals.len() { type2(f, c, c.locals[fd], c.charstrings[g], m, scale, mut p, mut out, 0) }
+    if p.invalid { fail .InvalidFont }
+    if p.steps > 200_000 { fail .LimitExceeded }
+    if p.open { out.close() }
+}
+
+/// Interprets a Type 2 charstring, leaving out flex variants other than plain `flex`.
+priv fn type2(f: Font, c: Cff, locals: Vec<(u64, u64)>, r: (u64, u64), m: [f64; 6], scale: f64, mut p: Pen, mut out: incantation.paint.Outline, depth: u64) {
+    let i = r.0
+    let k = 1.0 / f.units
+    while i < r.1 && !p.done && !p.invalid {
+        p.steps += 1
+        if p.steps > 200_000 { return }
+        let b = f.d[i].to_u64()
+        i += 1
+        if b >= 32 || b == 28 {
+            if p.st.len() > 192 { return }
+            let bytes: u64 = if b == 28 { 2 } else if b == 255 { 4 } else if b >= 247 { 1 } else { 0 }
+            if bytes > r.1 - i { p.invalid = true; return }
+            if b == 28 { p.st.push(fi16(f.d, i)); i += 2 }
+            else if b <= 246 { p.st.push(b.to_f64() - 139.0) }
+            else if b <= 250 { p.st.push((b.to_f64() - 247.0) * 256.0 + f.d[i].to_f64() + 108.0); i += 1 }
+            else if b <= 254 { p.st.push(-(b.to_f64() - 251.0) * 256.0 - f.d[i].to_f64() - 108.0); i += 1 }
+            else { p.st.push(f32be(f.d, i).to_i32().to_f64() / 65536.0); i += 4 }
+            continue
+        }
+        let s = p.st.clone()
+        let n = s.len()
+        match b {
+            1 | 3 | 18 | 23 => { p.hints += n / 2; p.width = true },
+            19 | 20 => {
+                p.hints += n / 2
+                p.width = true
+                i += (p.hints + 7) / 8
+            },
+            21 => { if n >= 2 { p.jump(m, k, s[n - 2], s[n - 1], mut out) } },
+            22 => { if n >= 1 { p.jump(m, k, s[n - 1], 0.0, mut out) } },
+            4 => { if n >= 1 { p.jump(m, k, 0.0, s[n - 1], mut out) } },
+            5 => { let j: u64 = 0; while j + 2 <= n { p.rel(m, k, s[j], s[j + 1], mut out); j += 2 } },
+            6 | 7 => { for j in 0..n { let flat = (j % 2 == 0) == (b == 6); p.rel(m, k, if flat { s[j] } else { 0.0 }, if flat { 0.0 } else { s[j] }, mut out) } },
+            8 => { let j: u64 = 0; while j + 6 <= n { p.curve(m, k, [s[j], s[j + 1], s[j + 2], s[j + 3], s[j + 4], s[j + 5]], scale, mut out); j += 6 } },
+            24 => {
+                let j: u64 = 0
+                while j + 8 <= n { p.curve(m, k, [s[j], s[j + 1], s[j + 2], s[j + 3], s[j + 4], s[j + 5]], scale, mut out); j += 6 }
+                if j + 2 <= n { p.rel(m, k, s[j], s[j + 1], mut out) }
+            },
+            25 => {
+                let j: u64 = 0
+                while j + 8 <= n { p.rel(m, k, s[j], s[j + 1], mut out); j += 2 }
+                if j + 6 <= n { p.curve(m, k, [s[j], s[j + 1], s[j + 2], s[j + 3], s[j + 4], s[j + 5]], scale, mut out) }
+            },
+            26 => {
+                let j: u64 = n % 4
+                let extra = if j == 1 { s[0] } else { 0.0 }
+                while j + 4 <= n { p.curve(m, k, [extra, s[j], s[j + 1], s[j + 2], 0.0, s[j + 3]], scale, mut out); extra = 0.0; j += 4 }
+            },
+            27 => {
+                let j: u64 = n % 4
+                let extra = if j == 1 { s[0] } else { 0.0 }
+                while j + 4 <= n { p.curve(m, k, [s[j], extra, s[j + 1], s[j + 2], s[j + 3], 0.0], scale, mut out); extra = 0.0; j += 4 }
+            },
+            30 | 31 => {
+                let j: u64 = 0
+                let flat = b == 31
+                while j + 4 <= n {
+                    let e = if n - j == 5 { s[j + 4] } else { 0.0 }
+                    if flat { p.curve(m, k, [s[j], 0.0, s[j + 1], s[j + 2], e, s[j + 3]], scale, mut out) }
+                    else { p.curve(m, k, [0.0, s[j], s[j + 1], s[j + 2], s[j + 3], e], scale, mut out) }
+                    flat = !flat
+                    j += 4
+                }
+            },
+            10 | 29 => {
+                if n == 0 || depth > 9 { return }
+                let subs = if b == 10 { locals } else { c.globals }
+                let bias = if subs.len() < 1240 { 107.0 } else if subs.len() < 33900 { 1131.0 } else { 32768.0 }
+                let at = s[n - 1] + bias
+                p.st.truncate(n - 1)
+                if at >= 0.0 && at.to_u64() < subs.len() { type2(f, c, locals, subs[at.to_u64()], m, scale, mut p, mut out, depth + 1) }
+                continue
+            },
+            11 => { return },
+            14 => { p.done = true },
+            12 => {
+                let op = if i < r.1 { f.d[i] } else { 0 }
+                i += 1
+                if op == 35 && n >= 12 {
+                    p.curve(m, k, [s[0], s[1], s[2], s[3], s[4], s[5]], scale, mut out)
+                    p.curve(m, k, [s[6], s[7], s[8], s[9], s[10], s[11]], scale, mut out)
+                } else if op == 34 && n >= 7 {
+                    p.curve(m, k, [s[0], 0.0, s[1], s[2], s[3], 0.0], scale, mut out)
+                    p.curve(m, k, [s[4], 0.0, s[5], -s[2], s[6], 0.0], scale, mut out)
+                }
+            },
+            _ => {},
+        }
+        p.st.clear()
+    }
+}

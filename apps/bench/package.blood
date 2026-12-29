@@ -9,6 +9,8 @@ Package {
         Dep { name: "regex", source: .Blood, caps: [] },
         Dep { name: "sketch", source: .Blood, caps: [] },
         Dep { name: "incantation.jpeg", caps: [.Scheduler] },
+        Dep { name: "incantation.svg" }
+        Dep { name: "incantation.paint" }
         Dep { name: "incantation.graph" },
         Dep { name: "incantation.aho_corasick" },
         Dep { name: "incantation.bm25" },
