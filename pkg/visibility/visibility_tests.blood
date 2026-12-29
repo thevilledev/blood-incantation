@@ -1,0 +1,20 @@
+namespace incantation.visibility
+
+test "surface endpoints, tangent and horizon-limited cone" {
+    let x = incantation.geometry3d.V { x: 1.0,y: 0.0,z: 0.0 }
+    let y = incantation.geometry3d.V { x: 0.0,y: 1.0,z: 0.0 }
+    let axes = incantation.geometry3d.V { x: 1.0,y: 1.0,z: 1.0 }
+    assert visible(x,x.scale(2.0),axes) ?? false
+    assert !(visible(x,x.scale(-2.0),axes) ?? true)
+    assert visible(x.add(y),x.sub(y),axes) ?? false
+    let .Some(p) = boundary(x.scale(2.0),x.scale(-1.0),axes,1.0,0.0) else { assert false; return }
+    assert (p.x-0.5).abs() < 1e-7 && (p.norm()-1.0).abs() < 1e-14
+    assert boundary(x.scale(2.0),x,axes,0.2,0.0) is .None
+}
+
+test "elevation crossings and endpoint contacts" {
+    let .Some(spans) = windows([0.0,2.0,4.0,5.0],[-1.0,1.0,-1.0,0.0],0.0) else { assert false; return }
+    assert spans.len() == 4 && spans[0] == 1.0 && spans[1] == 3.0
+    assert spans[2] == 5.0 && spans[3] == 5.0
+    assert windows([0.0,0.0],[0.0,1.0],0.0) is .None
+}
