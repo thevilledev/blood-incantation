@@ -23,3 +23,23 @@ local plane before polygon operations.
 Windows linearly interpolate a sampled scalar such as elevation, retaining
 closed intervals at or above a threshold. They cannot detect an event
 between samples that both lie on the same side of the threshold.
+
+## Reusing an observer
+
+`incantation.visibility.visible_batch(start, targets, axes, mut out)`
+returns one byte per interleaved target triple. A byte of 1 means visible.
+Invalid inputs return false and invalidate the destination.
+
+The [filtered predicate](https://www.cs.cmu.edu/~quake/robust.html)
+approach lets a cheap test decide clear cases. In unit-body coordinates,
+let `p` be the observer, `d` the segment displacement, `l = d·d` and
+`u = clamp(-p·d, 0, l)`. The closest point is `p + (u/l)d`. Expanding
+its squared radius minus one and multiplying through by `l` gives
+`(p·p − 1)l + u(2p·d + u)`.
+
+Use this test only for lengths up to 64 and displacement lengths at least
+1e-10. In that range, the individual terms after division by `l` have
+magnitudes below 16,384. A conservative band of 1e-9 in squared radius
+keeps cancellation near the limb and the surface tolerance on the original
+scalar path. Coincident endpoints, extreme scales and uncertain results
+all use that same fallback.
