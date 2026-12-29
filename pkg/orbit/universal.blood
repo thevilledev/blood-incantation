@@ -58,12 +58,12 @@ priv fn elliptic_root(edge: f64, value: f64, alpha: f64, radial: f64, time: f64)
         }
 
         // At a midpoint m, h = |m-x|. For this range of alpha and radial
-        // motion, F' > 0.58 and |F''| < 0.26. If |F(x)| < h/64 and h <= 1/8,
+        // motion, F' > 0.58 and |F''| < 0.26. If |F(x)| < h/32 and h <= 1/8,
         // F(m) has the opposite sign and its Newton step lands within
-        // (1/64 + 0.13*h)*h/0.58 < 0.055*h of x. The 10% guard will
+        // (1/32 + 0.13*h)*h/0.58 < 0.082*h of x. The 10% guard will
         // reject it. Replay just the midpoint arithmetic while this holds,
-        // leaving a wide margin for rounding near the root.
-        let limit = std.num.max(1e-12,64.0*y.abs())
+        // stopping early enough to allow for rounding near the root.
+        let limit = std.num.max(2.5e-13,32.0*y.abs())
         while (mid-x).abs() > limit && (mid-x).abs() <= 0.125 {
             if y < 0.0 { right = mid } else { left = mid }
             mid = 0.5*left + 0.5*right

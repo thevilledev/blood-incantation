@@ -1,0 +1,85 @@
+namespace incantation.orbit
+
+/// Try a local Taylor expansion for closely spaced samples on a mild
+/// ellipse. On false, discard the destination and use at for each time.
+/// Expect small rounding differences from evaluating each time separately.
+pub fn Propagator.try_dense(plan: Propagator, times: [f64], mut out: [f64]) -> bool {
+    if times.len() < 32 || out.len()%6 != 0 || out.len()/6 != times.len() ||
+            plan.radial.abs() > 0.125 || (1.0-plan.alpha).abs() > 0.125 { return false }
+    // Bound the scales as well as the dimensionless orbit. Outside this
+    // range use the original solver for its overflow and underflow behavior.
+    if plan.length < 1e-100 || plan.length > 1e100 ||
+            plan.speed < 1e-100 || plan.speed > 1e100 { return false }
+    let scale = plan.speed/plan.length
+    let epoch = times[times.len()/2]
+    if !(epoch.abs()*scale < plan.period-0.01) { return false }
+    // Limit the seventh-degree expansion to 1/128 of the initial
+    // dynamical time on either side of the independently solved anchor.
+    // Reject sparse calls cheaply before paying for the anchor solve.
+    if (times[0]-epoch).abs()*scale > 0.0078125 { return false }
+    let anchor: [f64; 6] = [0.0; 6]
+    if !plan.at(epoch,mut anchor) { return false }
+    let p = incantation.geometry3d.V.read(anchor)
+    let v = incantation.geometry3d.V.read(anchor[3..])
+    let r: [incantation.geometry3d.V; 9] = [p; 9]
+    r[0] = p.scale(1.0/plan.length)
+    r[1] = v.scale(1.0/plan.speed)
+    // In normalized time, r'' = -w*r, s = r.r and w = s^(-3/2).
+    // Equate polynomial coefficients in s*w' = -1.5*s'*w. This yields
+    // both position and its derivative without finite differences.
+    let s: [f64; 7] = [0.0; 7]
+    let w: [f64; 7] = [0.0; 7]
+    for n: u64 in 0..7 {
+        let k = n.to_f64()
+        for j: u64 in 0..=n { s[n] += r[j].dot(r[n-j]) }
+        if n == 0 {
+            if !(s[0] > 0.25 && s[0] < 4.0) { return false }
+            w[0] = 1.0/(s[0]*s[0].sqrt())
+        } else {
+            let sum: f64 = 0.0
+            for j: u64 in 1..=n { sum += (k+0.5*j.to_f64())*s[j]*w[n-j] }
+            w[n] = -sum/(k*s[0])
+        }
+        let a = r[0].scale(w[n])
+        for j: u64 in 1..=n { a = a.add(r[j].scale(w[n-j])) }
+        r[n+2] = a.scale(-1.0/((k+1.0)*(k+2.0)))
+    }
+
+    // Keep adjacent output components together during Horner evaluation.
+    let xy: [simd<f64, 2>; 8] = [pair(0.0); 8]
+    let zx: [simd<f64, 2>; 8] = [pair(0.0); 8]
+    let yz: [simd<f64, 2>; 8] = [pair(0.0); 8]
+    for i: u64 in 0..8 {
+        let a = if i == 0 { p } else { r[i].scale(plan.length) }
+        let b = if i == 0 { v } else { r[i+1].scale((i+1).to_f64()*plan.speed) }
+        xy[i] = std.simd.f64x2.from_array([a.x,a.y])
+        zx[i] = std.simd.f64x2.from_array([a.z,b.x])
+        yz[i] = std.simd.f64x2.from_array([b.y,b.z])
+    }
+    // A nonfinite sum, including benign overflow, requests a scalar retry.
+    let sum = pair(0.0)
+    for i: u64 in 0..times.len() {
+        if times[i] == 0.0 {
+            plan.r.write(mut out[6*i..6*i+3])
+            plan.v.write(mut out[6*i+3..6*i+6])
+            continue
+        }
+        let delta = (times[i]-epoch)*scale
+        if !(delta.abs() <= 0.0078125) { return false }
+        let h = pair(delta)
+        let a = xy[7]
+        let b = zx[7]
+        let c = yz[7]
+        for j: u64 in 0..7 {
+            a = std.simd.f64x2.fma(a,h,xy[6-j])
+            b = std.simd.f64x2.fma(b,h,zx[6-j])
+            c = std.simd.f64x2.fma(c,h,yz[6-j])
+        }
+        std.simd.f64x2.store_slice(a,mut out,6*i)
+        std.simd.f64x2.store_slice(b,mut out,6*i+2)
+        std.simd.f64x2.store_slice(c,mut out,6*i+4)
+        sum = sum+((a+b)+c)
+    }
+    let lanes = std.simd.f64x2.to_array(sum)
+    lanes[0].is_finite() && lanes[1].is_finite()
+}

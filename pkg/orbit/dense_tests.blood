@@ -1,0 +1,48 @@
+namespace incantation.orbit
+
+test "dense sampling across the period cut and the epoch preserves invariants" {
+    let count: u64 = 65
+    let times: Vec<f64> = Vec.filled(count,0.0)
+    let out: Vec<f64> = Vec.filled(count*6,0.0)
+    let one: [f64; 6] = [0.0; 6]
+    for alpha in [0.88f64,1.0,1.12] {
+        for radial in [-0.12f64,0.0,0.12] {
+            let rv: Vec<f64> = [1.0,-0.0,0.0,radial,(2.0-alpha-radial*radial).sqrt(),0.0]
+            let .Some(plan) = prepare(rv,1.0) else { assert false; return }
+            for center in [-1.0f64,0.0,0.5*plan.period] {
+                for i: u64 in 0..count {
+                    times[i] = center+(32.0-i.to_f64())/4096.0
+                }
+                times[2] = times[0]
+                assert plan.try_dense(times,mut out)
+                for i: u64 in 0..count {
+                    assert plan.at(times[i],mut one)
+                    for j: u64 in 0..6 {
+                        assert (one[j]-out[6*i+j]).abs() < 5e-14
+                        if times[i] == 0.0 { assert one[j].to_bits() == out[6*i+j].to_bits() }
+                    }
+                    let p = incantation.geometry3d.V.read(out[6*i..])
+                    let v = incantation.geometry3d.V.read(out[6*i+3..])
+                    assert (0.5*v.dot(v)-1.0/p.norm()+0.5*alpha).abs() < 5e-14
+                    assert (p.cross(v).z-rv[4]).abs() < 5e-14
+                }
+            }
+        }
+    }
+}
+
+test "dense sampling requests fallback outside the local interval" {
+    let times: Vec<f64> = Vec.filled(32,0.25)
+    let out: Vec<f64> = Vec.filled(192,0.0)
+    let .Some(plan) = prepare([1.0,0.0,0.0,0.0,1.0,0.0],1.0) else { assert false; return }
+    let .Some(open) = prepare([1.0,0.0,0.0,0.0,2.0,0.0],1.0) else { assert false; return }
+    assert !open.try_dense(times,mut out)
+    assert !plan.try_dense(times,mut out[0..191])
+    assert !plan.try_dense(times[0..31],mut out[0..186])
+    for t in [std.f64.NAN,std.f64.INFINITY,0.26,1e305] {
+        times[31] = t
+        assert !plan.try_dense(times,mut out)
+    }
+    times[16] = TAU
+    assert !plan.try_dense(times,mut out)
+}
