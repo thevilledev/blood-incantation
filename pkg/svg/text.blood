@@ -1,0 +1,334 @@
+/// Horizontal text layout. File selection stays with the caller.
+namespace incantation.svg
+
+pub enum TextError { Unsupported(str), Missing(str), Invalid, Limit }
+
+pub struct Request {
+    pub family: str = "sans-serif"
+    pub weight: u64 = 400
+    pub italic: bool = false
+    pub stretch: str = "normal"
+}
+
+priv struct Typography {
+    priv size: f64 = 16.0
+    priv anchor: f64 = 0.0
+    priv baseline: f64 = 0.0
+    priv shift: f64 = 0.0
+    priv sub: f64 = 0.0
+    priv sup: f64 = 0.0
+    priv letter: f64 = 0.0
+    priv word: f64 = 0.0
+    priv preserve: bool = false
+    priv decoration: u8 = 0
+    priv kern: bool = true
+    priv ligate: bool = true
+    priv rtl: bool = false
+    priv vertical: bool = false
+    priv hidden: bool = false
+    priv guide: Option<u64> = .None
+}
+
+priv struct TextFrame {
+    priv style: Typography = .{}
+    priv request: Request = .{}
+    priv x: Vec<f64> = []
+    priv y: Vec<f64> = []
+    priv dx: Vec<f64> = []
+    priv dy: Vec<f64> = []
+    priv angle: Vec<f64> = []
+    priv start: u64 = 0
+    priv pos: u64 = 0
+    priv font: u64 = 0
+    priv target: f64 = 0.0
+    priv stretch: bool = false
+    priv inside: bool = false
+    priv root: bool = false
+}
+
+priv struct Letter {
+    priv code: u32
+    priv style: Typography
+    priv request: u64
+    priv pos: u64
+    priv x: Option<f64> = .None
+    priv y: Option<f64> = .None
+    priv dx: f64 = 0.0
+    priv dy: f64 = 0.0
+    priv angle: f64 = 0.0
+    priv first: bool = false
+}
+
+@derive(Copy)
+priv struct TargetLength { priv start: u64, priv end: u64, priv width: f64, priv stretch: bool }
+
+pub struct TextPlan {
+    pub requests: Vec<Request> = []
+    priv chars: Vec<Letter> = []
+    priv lengths: Vec<TargetLength> = []
+    priv sources: Map<str, GuideSource> = Map.new()
+    priv guides: Vec<Guide> = []
+    priv options: Options = .{}
+    priv start_ns: u64 = 0
+}
+
+priv fn text_length(value: str, em: f64, reference: f64) -> f64 fails { TextError } {
+    let v = value.trim()
+    let bytes: [u8] = v
+    let .Some(pair) = parse_f64_at(bytes, 0, bytes.len) else { fail .Unsupported(value.clone()) }
+    let unit = v[pair.1..v.len()]
+    let n = match unit {
+        "em" => pair.0 * em,
+        "ex" => pair.0 * em * 0.5,
+        _ => parse_length(bytes, Span { start: 0, end: bytes.len }, reference, std.f64.NAN),
+    }
+    if !n.is_finite() || n.abs() > 1e7 { fail .Unsupported(value.clone()) }
+    n
+}
+
+priv fn text_values(value: str, em: f64, reference: f64) -> Vec<f64> fails { TextError } {
+    let out: Vec<f64> = []
+    if value.len() > 262144 { fail .Limit }
+    for t in value.replace(",", " ").replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ") {
+        if !t.is_empty() { out.push(text_length(t, em, reference)?) }
+    }
+    out
+}
+
+priv fn text_prop(mut f: TextFrame, key: str, value: str, w: f64, h: f64) fails { TextError } {
+    let v = value.trim()
+    if v == "inherit" || v.is_empty() { return }
+    let em = f.style.size
+    if (key == "letter-spacing" || key == "word-spacing") && v.ends_with("%") { fail .Unsupported("$key percentage") }
+    match key {
+        "font-family" => {
+            if v.len() > 512 { fail .Limit }
+            f.request.family = v.clone()
+        },
+        "font-weight" => {
+            f.request.weight = match v {
+                "normal" => 400, "bold" => 700,
+                "bolder" => if f.request.weight < 350 { 400 } else if f.request.weight < 550 { 700 } else { 900 },
+                "lighter" => if f.request.weight < 550 { 100 } else if f.request.weight < 750 { 400 } else { 700 },
+                _ => std.num.parse_u64(v) ?? 400,
+            }
+        },
+        "font-style" => { f.request.italic = v == "italic" || v == "oblique" },
+        "font-stretch" => { if v.len() > 32 { fail .Limit }; f.request.stretch = v.clone() },
+        "font-size" => {
+            f.style.size = match v {
+                "xx-small" => 9.0, "x-small" => 10.0, "small" => 13.0, "medium" => 16.0,
+                "large" => 18.0, "x-large" => 24.0, "xx-large" => 32.0,
+                "larger" => em * 1.2, "smaller" => em / 1.2,
+                _ => text_length(v, em, em)?,
+            }
+            if !f.style.size.is_finite() || f.style.size > 32768.0 { fail .Limit }
+            if f.style.size < 0.0 { fail .Unsupported("negative font-size") }
+        },
+        "font-kerning" => { f.style.kern = v != "none" },
+        "font-variant-ligatures" => { f.style.ligate = v != "none" },
+        "direction" => { f.style.rtl = v == "rtl" },
+        "writing-mode" => { f.style.vertical = v != "horizontal-tb" && v != "lr" && v != "lr-tb" },
+        "display" => { if v == "none" { f.style.hidden = true } },
+        "xml:space" => { f.style.preserve = v == "preserve" },
+        "text-anchor" => { f.style.anchor = match v { "middle" => 0.5, "end" => 1.0, _ => 0.0 } },
+        "baseline-shift" => {
+            f.style.shift += match v {
+                "sub" => { f.style.sub += em; 0.0 },
+                "super" => { f.style.sup += em; 0.0 },
+                "baseline" => 0.0,
+                _ => text_length(v, em, em)?,
+            }
+        },
+        "dominant-baseline" | "alignment-baseline" => {
+            f.style.baseline = match v {
+                "auto" | "alphabetic" | "baseline" => 0.0,
+                "middle" => 1.0, "central" => 2.0, "text-before-edge" | "text-top" => 3.0,
+                "text-after-edge" | "text-bottom" => 4.0,
+                _ => { fail .Unsupported("$key=$v") },
+            }
+        },
+        "letter-spacing" => { f.style.letter = if v == "normal" { 0.0 } else { text_length(v, em, em)? } },
+        "word-spacing" => { f.style.word = if v == "normal" { 0.0 } else { text_length(v, em, em)? } },
+        "text-decoration" => {
+            if v == "none" { f.style.decoration = 0 }
+            if v.contains("underline") { f.style.decoration |= 1 }
+            if v.contains("overline") { f.style.decoration |= 2 }
+            if v.contains("line-through") { f.style.decoration |= 4 }
+        },
+        "x" => { if f.inside { f.x = text_values(v, em, w)? } },
+        "y" => { if f.inside { f.y = text_values(v, em, h)? } },
+        "dx" => { if f.inside { f.dx = text_values(v, em, w)? } },
+        "dy" => { if f.inside { f.dy = text_values(v, em, h)? } },
+        "rotate" => {
+            if f.inside {
+                for c in v.chars() {
+                    if c == 37 || (c >= 65 && c <= 122 && c != 69 && c != 101) { fail .Unsupported("rotate angle units") }
+                }
+                f.angle = text_values(v, 1.0, 360.0)?
+            }
+        },
+        "textLength" => { if f.inside {
+                f.target = text_length(v, em, w)?
+                if f.target <= 0.0 { fail .Unsupported("nonpositive textLength") }
+            } },
+        "lengthAdjust" => { f.stretch = v == "spacingAndGlyphs" },
+        "glyph-orientation-horizontal" => { if v != "0" { fail .Unsupported(key.clone()) } },
+        "font" | "font-size-adjust" | "unicode-bidi" | "font-variant" | "kerning" => {
+            if v != "normal" && v != "auto" && v != "none" { fail .Unsupported(key.clone()) }
+        },
+        _ => {},
+    }
+}
+
+priv fn collect_letters(mut plan: TextPlan, stack: [TextFrame], text: str, start: u64) fails { TextError } {
+    let top = stack[stack.len() - 1]
+    if !top.inside || top.style.hidden { return }
+    if top.style.rtl { fail .Unsupported("right-to-left text") }
+    if top.style.vertical { fail .Unsupported("vertical text") }
+    for raw in text.chars() {
+        if (raw == 10 || raw == 13) && !top.style.preserve { continue }
+        let c: u32 = if raw == 10 || raw == 13 || raw == 9 { 32 } else { raw }
+        if !top.style.preserve && c == ' ' && (plan.chars.len() == start || plan.chars[plan.chars.len() - 1].code == ' ') { continue }
+        if (c >= 0x590 && c <= 0x10ff) || (c >= 0x1780 && c <= 0x18af) ||
+            (c >= 0x200c && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) ||
+            (c >= 0x2066 && c <= 0x2069) || (c >= 0xfb1d && c <= 0xfdff) || c >= 0xfe00 {
+            fail .Unsupported("complex, bidirectional or emoji text")
+        }
+        if c >= 0x300 && c <= 0x36f && (plan.chars.len() == start || plan.chars[plan.chars.len() - 1].pos != top.pos) {
+            fail .Unsupported("combining mark across text spans")
+        }
+        if plan.chars.len() >= 16384 { fail .Limit }
+        let ch = Letter { code: c, style: top.style.clone(), request: top.font, pos: top.pos, first: plan.chars.len() == start }
+        if plan.chars.len() > start && plan.chars[plan.chars.len() - 1].style.guide != ch.style.guide {
+            if ch.style.guide.is_none() {
+                if c == 32 && !top.style.preserve { continue }
+                fail .Unsupported("text following textPath")
+            }
+            ch.first = true
+        }
+        for f in stack {
+            if !f.inside { continue }
+            let i = plan.chars.len() - f.start
+            if i < f.x.len() { ch.x = .Some(f.x[i]) }
+            if i < f.y.len() && ch.style.guide.is_none() { ch.y = .Some(f.y[i]) }
+            if i < f.dx.len() { ch.dx = f.dx[i] }
+            if i < f.dy.len() { ch.dy = f.dy[i] }
+            if !f.angle.is_empty() { ch.angle = f.angle[std.num.min(i, f.angle.len() - 1)] }
+        }
+        plan.chars.push(ch)
+    }
+}
+
+/// Collect character addresses before shaping so parent lists include nested spans.
+priv fn check_text_limits(plan: TextPlan) fails { TextError } {
+    if plan.options.time_ns != std.u64.MAX && std.perf.now_ns() - plan.start_ns >= plan.options.time_ns { fail .Limit }
+}
+
+pub fn plan_text(data: [u8], w: f64, h: f64, options: Options = .{}) -> TextPlan fails { TextError } {
+    let scanner = xml.Scanner.with_options(xml_scanner_options())
+    scanner.push(data)
+    scanner.finish()
+    let plan = TextPlan { options, start_ns: if options.time_ns == std.u64.MAX { 0 } else { std.perf.now_ns() } }
+    check_text_limits(plan)?
+    let stack: Vec<TextFrame> = [.{}]
+    let start: u64 = 0
+    let attrs: Vec<XmlAttr> = []
+    let styles: Vec<XmlAttr> = []
+    let count: u64 = 0
+    loop {
+        let step = scanner.next() catch { _ => { fail .Invalid } }
+        let .Token { token } = step else { break }
+        count += 1
+        if count % 256 == 0 { check_text_limits(plan)? }
+        if count > 1000000 || count > options.max_visits || stack.len() > 256 { fail .Limit }
+        let buf = scanner.buffer()
+        let top = stack.len() - 1
+        match token.kind {
+            .EmptyTag => {
+                if span_eq(buf, Span { start: token.local_start, end: token.name_end }, "path") {
+                    attrs.clear()
+                    collect_token_attrs(token, buf, mut attrs) catch { _ => { fail .Limit } }
+                    remember_path(buf, attrs, mut plan)?
+                }
+                if span_eq(buf, Span { start: token.local_start, end: token.name_end }, "tref") { fail .Unsupported("tref") }
+            },
+            .StartTag => {
+                let name = std.text.from_utf8_lossy(buf[token.local_start..token.name_end])
+                if name == "tref" { fail .Unsupported(name) }
+                let root = name == "text"
+                if root && stack[top].inside { fail .Unsupported("nested text") }
+                if root { start = plan.chars.len() }
+                let f = TextFrame {
+                    style: stack[top].style.clone(), request: stack[top].request.clone(),
+                    start: plan.chars.len(), pos: token.local_start, root,
+                    inside: root || ((name == "tspan" || name == "textPath" || name == "a") && stack[top].inside),
+                }
+                if !stack[top].inside {
+                    f.style.sub = 0.0
+                    f.style.sup = 0.0
+                    f.style.shift = 0.0
+                }
+                if name == "metadata" || name == "desc" || name == "title" { f.style.hidden = true }
+                attrs.clear()
+                styles.clear()
+                collect_token_attrs(token, buf, mut attrs) catch { _ => { fail .Limit } }
+                if name == "path" { remember_path(buf, attrs, mut plan)? }
+                if name == "tspan" && find_attr(buf, attrs, "transform").is_some() { fail .Unsupported("transform on tspan") }
+                for a in attrs {
+                    if span_eq(buf, a.name, "style") { parse_style_into(buf, a.val, mut styles) }
+                }
+                for size in [true, false] {
+                    for a in attrs {
+                        if span_eq(buf, a.name, "font-size") != size || span_eq(buf, a.name, "style") { continue }
+                        let key = std.text.from_utf8_lossy(buf[a.name.start..a.name.end])
+                        if key == "d" || key == "points" || key == "href" || key == "xlink:href" { continue }
+                        text_prop(mut f, key, xml.decode(buf[a.val.start..a.val.end]), w, h)?
+                    }
+                    for a in styles {
+                        if span_eq(buf, a.name, "font-size") != size { continue }
+                        text_prop(mut f, std.text.from_utf8_lossy(buf[a.name.start..a.name.end]), xml.decode(buf[a.val.start..a.val.end]), w, h)?
+                    }
+                }
+                if f.inside && name == "textPath" {
+                    if f.style.guide.is_some() { fail .Unsupported("nested textPath") }
+                    f.style.guide = .Some(add_guide(buf, attrs, mut plan, f.style.size)?)
+                    f.x.clear()
+                    f.y.clear()
+                }
+                if f.inside {
+                    if plan.requests.len() >= 4096 { fail .Limit }
+                    f.font = plan.requests.len()
+                    plan.requests.push(f.request.clone())
+                }
+                stack.push(move f)
+            },
+            .EndTag => {
+                if top == 0 { fail .Invalid }
+                let f = stack.pop() catch { NotFound => { fail .Invalid } }
+                let n = plan.chars.len()
+                if f.root && n > start && plan.chars[n - 1].code == ' ' && !plan.chars[n - 1].style.preserve {
+                    plan.chars.truncate(n - 1)
+                }
+                if f.target > 0.0 { plan.lengths.push(TargetLength { start: f.start, end: plan.chars.len(), width: f.target, stretch: f.stretch }) }
+            },
+            .Text | .Cdata => {
+                if stack[top].inside {
+                    let bytes = buf[token.body_start..token.body_end]
+                    let text = if token.kind is .Text { xml.decode(bytes) } else { std.text.from_utf8_lossy(bytes) }
+                    collect_letters(mut plan, stack.view_of(), text, start)?
+                }
+            },
+            _ => {},
+        }
+    }
+    if stack.len() != 1 { fail .Invalid }
+    let work: u64 = 0
+    for g in mut plan.guides {
+        let source = g.direct
+        if source.is_none() { source = plan.sources.get_cloned(g.id) }
+        let .Some(path) = source else { fail .Unsupported("textPath target") }
+        measure_guide(data, path, mut g, mut work)?
+    }
+    plan
+}

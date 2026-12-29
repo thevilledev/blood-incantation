@@ -1,0 +1,194 @@
+/// OpenType Layout for horizontal Latin-script runs. All offsets are relative
+/// to the containing table, and every search has a bounded record count.
+namespace incantation.font
+
+priv fn coverage_index(d: [u8], at: u64, glyph: u64) -> Option<u64> {
+    let format = f16(d, at)
+    let step: u64 = if format == 1 { 2 } else { 6 }
+    let lo: u64 = 0
+    let hi = f16(d, at + 2)
+    if (format != 1 && format != 2) || at + 4 + hi * step > d.len() { return .None }
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let p = at + 4 + mid * step
+        let first = f16(d, p)
+        let last = if format == 1 { first } else { f16(d, p + 2) }
+        if glyph < first { hi = mid }
+        else if glyph > last { lo = mid + 1 }
+        else { return .Some(if format == 1 { mid } else { f16(d, p + 4) + glyph - first }) }
+    }
+    .None
+}
+
+priv fn glyph_class(d: [u8], at: u64, glyph: u64) -> u64 {
+    if f16(d, at) == 1 {
+        let start = f16(d, at + 2)
+        if glyph < start || glyph - start >= f16(d, at + 4) { return 0 }
+        return f16(d, at + 6 + (glyph - start) * 2)
+    }
+    if f16(d, at) != 2 { return 0 }
+    let lo: u64 = 0
+    let hi = f16(d, at + 2)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let p = at + 4 + mid * 6
+        if glyph < f16(d, p) { hi = mid }
+        else if glyph > f16(d, p + 2) { lo = mid + 1 }
+        else { return f16(d, p + 4) }
+    }
+    0
+}
+
+priv fn value_size(format: u64) -> u64 {
+    let n: u64 = 0
+    let bits = format
+    while bits != 0 { n += bits & 1; bits >>= 1 }
+    n * 2
+}
+
+/// PairPos formats 1 (explicit pairs) and 2 (class matrix).
+priv fn pair_adjustment(d: [u8], at: u64, first: u64, second: u64) -> Option<f64> {
+    let .Some(idx) = coverage_index(d, at + f16(d, at + 2), first) else { return .None }
+    let value = f16(d, at + 4)
+    if (value & 4) == 0 { return .None }
+    let step = value_size(value) + value_size(f16(d, at + 6))
+    let offset = value_size(value & 3)
+    if f16(d, at) == 1 {
+        if idx >= f16(d, at + 8) { return .None }
+        let set = at + f16(d, at + 10 + idx * 2)
+        let lo: u64 = 0
+        let hi = f16(d, set)
+        if set + 2 + hi * (step + 2) > d.len() { return .None }
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let p = set + 2 + mid * (step + 2)
+            let g = f16(d, p)
+            if second < g { hi = mid } else if second > g { lo = mid + 1 }
+            else { return .Some(fi16(d, p + 2 + offset)) }
+        }
+    } else if f16(d, at) == 2 {
+        let a = glyph_class(d, at + f16(d, at + 8), first)
+        let b = glyph_class(d, at + f16(d, at + 10), second)
+        let cols = f16(d, at + 14)
+        if a >= f16(d, at + 12) || b >= cols { return .None }
+        let p = at + 16 + (a * cols + b) * step
+        if p + step <= d.len() { return .Some(fi16(d, p + offset)) }
+    }
+    .None
+}
+
+priv fn ligature(d: [u8], at: u64, glyphs: [u64]) -> Option<(u64, u64)> {
+    if glyphs.len() < 2 || f16(d, at) != 1 { return .None }
+    let .Some(idx) = coverage_index(d, at + f16(d, at + 2), glyphs[0]) else { return .None }
+    if idx >= f16(d, at + 4) { return .None }
+    let set = at + f16(d, at + 6 + idx * 2)
+    let count = f16(d, set)
+    if count > 256 || set + 2 + count * 2 > d.len() { return .None }
+    for i in 0..count {
+        let p = set + f16(d, set + 2 + i * 2)
+        let n = f16(d, p + 2)
+        if n < 2 || n > 32 || n > glyphs.len() || p + 2 + n * 2 > d.len() { continue }
+        let matches = for j in 1..n {
+            if glyphs[j] != f16(d, p + 2 + j * 2) { break false }
+        } else { true }
+        if matches { return .Some((f16(d, p), n)) }
+    }
+    .None
+}
+
+priv fn mark_position(d: [u8], at: u64, base: u64, mark: u64) -> Option<(f64, f64)> {
+    if f16(d, at) != 1 { return .None }
+    let .Some(mi) = coverage_index(d, at + f16(d, at + 2), mark) else { return .None }
+    let .Some(bi) = coverage_index(d, at + f16(d, at + 4), base) else { return .None }
+    let classes = f16(d, at + 6)
+    let marks = at + f16(d, at + 8)
+    let bases = at + f16(d, at + 10)
+    if mi >= f16(d, marks) || bi >= f16(d, bases) { return .None }
+    let kind = f16(d, marks + 2 + mi * 4)
+    if kind >= classes { return .None }
+    let m = marks + f16(d, marks + 4 + mi * 4)
+    let b = bases + f16(d, bases + 2 + (bi * classes + kind) * 2)
+    if m == marks || b == bases || m + 6 > d.len() || b + 6 > d.len() { return .None }
+    .Some((fi16(d, b + 2) - fi16(d, m + 2), fi16(d, b + 4) - fi16(d, m + 4)))
+}
+
+priv fn tagged_record(d: [u8], list: u64, tag: str) -> u64 {
+    let n = f16(d, list)
+    if n > 1024 || list + 2 + n * 6 > d.len() { return 0 }
+    for i in 0..n {
+        let p = list + 2 + i * 6
+        if std.bytes.eq(d[p..p + 4], tag) { return list + f16(d, p + 4) }
+    }
+    0
+}
+
+/// Select only features enabled in the default language system for the script.
+priv fn lookups(d: [u8], at: u64, feature: str, kind: u64) -> Vec<u64> fails { Error } {
+    let out: Vec<u64> = []
+    if at == 0 || f16(d, at) != 1 { return out }
+    let scripts = at + f16(d, at + 4)
+    let features = at + f16(d, at + 6)
+    let list = at + f16(d, at + 8)
+    let script = tagged_record(d, scripts, "latn")
+    if script == 0 { script = tagged_record(d, scripts, "DFLT") }
+    if script == 0 || f16(d, script) == 0 { return out }
+    let lang = script + f16(d, script)
+    let n = f16(d, lang + 4)
+    if n > 1024 { fail .LimitExceeded }
+    let visits: u64 = 0
+    for i in 0..n {
+        let idx = f16(d, lang + 6 + i * 2)
+        let p = features + 2 + idx * 6
+        if idx >= f16(d, features) || p + 6 > d.len() || !std.bytes.eq(d[p..p + 4], feature) { continue }
+        let f = features + f16(d, p + 4)
+        for j in 0..f16(d, f + 2) {
+            visits += 1
+            if visits > 1024 { fail .LimitExceeded }
+            let k = f16(d, f + 4 + j * 2)
+            if k >= f16(d, list) { continue }
+            let lookup = list + f16(d, list + 2 + k * 2)
+            let ty = f16(d, lookup)
+            let extension: u64 = if feature == "liga" { 7 } else { 9 }
+            if ty != kind && ty != extension { continue }
+            for q in 0..f16(d, lookup + 4) {
+                visits += 1
+                if visits > 1024 || out.len() >= 128 { fail .LimitExceeded }
+                let sub = lookup + f16(d, lookup + 6 + q * 2)
+                if ty == extension {
+                    if f16(d, sub) != 1 || f16(d, sub + 2) != kind { continue }
+                    sub += f32be(d, sub + 4)
+                }
+                if sub + 4 <= d.len() { out.push(sub) }
+            }
+        }
+    }
+    out
+}
+
+/// Horizontal adjustment in ems, preferring GPOS over legacy kern.
+pub fn Font.pair(f: Font, left: u64, right: u64) -> f64 {
+    for sub in f.pairs {
+        if pair_adjustment(f.d, sub, left, right) is .Some(dx) { return dx / f.units }
+    }
+    if f.pairs.is_empty() { f.kerning(left, right) } else { 0.0 }
+}
+
+/// Returns replacement glyph and number of input glyphs consumed.
+pub fn Font.ligate(f: Font, glyphs: [u64]) -> Option<(u64, u64)> {
+    for sub in f.ligatures {
+        if ligature(f.d, sub, glyphs) is .Some(hit) {
+            if hit.0 < f.glyphs { return .Some(hit) }
+        }
+    }
+    .None
+}
+
+/// Origin of the combining mark relative to the base, in ems, positive y down.
+pub fn Font.mark_offset(f: Font, base: u64, mark: u64) -> Option<(f64, f64)> {
+    for sub in f.marks {
+        if mark_position(f.d, sub, base, mark) is .Some(offset) {
+            return .Some((offset.0 / f.units, -offset.1 / f.units))
+        }
+    }
+    .None
+}

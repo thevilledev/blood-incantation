@@ -13,9 +13,18 @@ pub struct Options {
 }
 
 pub struct Font {
+    priv pairs: Vec<u64>
+    priv marks: Vec<u64>
+    priv ligatures: Vec<u64>
     priv options: Options
     priv d: Vec<u8>
     priv units: f64
+    pub x_height: f64
+    pub underline: f64
+    pub thickness: f64
+    pub strike: f64
+    pub superscript: f64
+    pub subscript: f64
     pub ascent: f64
     pub descent: f64
     pub line: f64
@@ -72,7 +81,20 @@ pub fn load_with(move d: Vec<u8>, options: Options) -> Font fails { Error } {
     let units = std.num.max(f16(d, head + 18), 1).to_f64()
     let cff_at = table(d, base, "CFF ")
     let kern = table(d, base, "kern")
+    let gpos = table(d, base, "GPOS")
+    let gsub = table(d, base, "GSUB")
+    let os = table(d, base, "OS/2")
+    let post = table(d, base, "post")
     let f = Font {
+        x_height: if os != 0 && f16(d, os) >= 2 { fi16(d, os + 86) / units } else { 0.0 }
+        underline: if post != 0 { -fi16(d, post + 8) / units } else { 0.0 }
+        thickness: if post != 0 { fi16(d, post + 10) / units } else { 0.0 }
+        superscript: if os != 0 { fi16(d, os + 24) / units } else { 0.0 }
+        subscript: if os != 0 { fi16(d, os + 16) / units } else { 0.0 }
+        strike: if os != 0 { fi16(d, os + 28) / units } else { 0.0 }
+        pairs: lookups(d, gpos, "kern", 2)?
+        marks: lookups(d, gpos, "mark", 4)?
+        ligatures: lookups(d, gsub, "liga", 4)?
         options: options,
         units: units, ascent: fi16(d, hhea + 4) / units, descent: fi16(d, hhea + 6) / units,
         line: (fi16(d, hhea + 4) - fi16(d, hhea + 6) + fi16(d, hhea + 8)) / units

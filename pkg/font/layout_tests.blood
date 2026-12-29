@@ -1,0 +1,34 @@
+namespace incantation.font
+
+priv fn words(values: [u16]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for v in values { b.push_u16_be(v) }
+    b.into_vec()
+}
+
+test "pair positioning format one uses signed advances and coverage" {
+    let data = words([1, 18, 4, 0, 1, 12, 1, 9, 65436, 1, 1, 5])
+    assert pair_adjustment(data, 0, 5, 9) == .Some(-100.0)
+    assert pair_adjustment(data, 0, 6, 9).is_none()
+    assert pair_adjustment(data[0..11], 0, 5, 9).is_none()
+}
+
+test "ligatures match the full component sequence or leave it alone" {
+    let data = words([1, 18, 1, 8, 1, 4, 30, 2, 6, 1, 1, 5])
+    assert ligature(data, 0, [5, 6, 7]) == .Some((30, 2))
+    assert ligature(data, 0, [5, 7]).is_none()
+    assert ligature(data, 0, [5]).is_none()
+}
+
+test "mark to base placement subtracts the mark anchor" {
+    let data = words([1, 12, 18, 1, 24, 36, 1, 1, 6, 1, 1, 5, 1, 0, 6, 1, 30, 20, 1, 4, 1, 230, 420])
+    assert mark_position(data, 0, 5, 6) == .Some((200.0, 400.0))
+    assert mark_position(data, 0, 6, 5).is_none()
+}
+
+test "class kerning looks up a signed matrix entry" {
+    let data = words([2, 24, 4, 0, 30, 38, 2, 2, 0, 0, 0, 65516, 1, 1, 5, 1, 5, 1, 1, 1, 7, 1, 1])
+    assert pair_adjustment(data, 0, 5, 7) == .Some(-20.0)
+    assert pair_adjustment(data, 0, 5, 6) == .Some(0.0)
+    assert pair_adjustment(data, 0, 4, 7).is_none()
+}
