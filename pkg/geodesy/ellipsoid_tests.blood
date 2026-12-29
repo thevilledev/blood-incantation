@@ -1,0 +1,15 @@
+namespace incantation.geodesy
+
+test "axis, centre, sphere, date line and antipodes" {
+    let zero = XYZ { x: 0.0,y: 0.0,z: 0.0 }
+    assert geodetic(zero,1.0,0.0) is .None
+    let .Some((pole,h)) = geodetic(XYZ { x: 0.0,y: 0.0,z: 2.0 },1.0,0.0) else { assert false; return }
+    assert pole.lat == 90.0 && h == 1.0
+    let p = LonLat { lon: 179.0, lat: 0.0 }
+    let q = LonLat { lon: -179.0, lat: 0.0 }
+    let .Some((d,b)) = inverse_geodesic(p,q,RADIUS,1.0/298.257223563) else { assert false; return }
+    assert (d-222638.98158655).abs() < 1e-6 && b == 90.0
+    let .Some(end) = destination(p,b,d,RADIUS,1.0/298.257223563) else { assert false; return }
+    assert (end.lon-q.lon).abs() < 1e-10
+    assert inverse_geodesic(p,LonLat { lon: -1.0, lat: 0.0 },1.0,0.0) is .None
+}

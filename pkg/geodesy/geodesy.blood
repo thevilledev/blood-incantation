@@ -85,12 +85,15 @@ pub fn split_antimeridian(a: LonLat, b: LonLat) -> Option<(Segment, Option<Segme
 /// Geodetic longitude, latitude and ellipsoidal height to Earth-centred,
 /// Earth-fixed Cartesian coordinates on the WGS84 ellipsoid.
 pub fn ecef(p: LonLat, height: f64) -> Option<XYZ> {
-    if !valid(p) || !height.is_finite() { return .None }
-    let f = 1.0 / 298.257223563
+    cartesian(p,height,RADIUS,1.0 / 298.257223563)
+}
+
+pub fn cartesian(p: LonLat, height: f64, a: f64, f: f64) -> Option<XYZ> {
+    if !valid(p) || !height.is_finite() || !ellipsoid_ok(a,f) { return .None }
     let e2 = f * (2.0 - f)
     let (sl, cl) = (p.lon * RAD).sin_cos()
     let (sp, cp) = (p.lat * RAD).sin_cos()
-    let n = RADIUS / (1.0 - e2 * sp * sp).sqrt()
+    let n = a / (1.0 - e2 * sp * sp).sqrt()
     let equatorial = (n + height) * cp
     .Some(XYZ { x: equatorial * cl, y: equatorial * sl, z: (n * (1.0 - e2) + height) * sp })
 }
@@ -104,7 +107,11 @@ pub struct Frame {
 }
 
 pub fn Frame.new(p: LonLat, height: f64) -> Option<Frame> {
-    let .Some(origin) = ecef(p, height) else { return .None }
+    Frame.on_ellipsoid(p,height,RADIUS,1.0 / 298.257223563)
+}
+
+pub fn Frame.on_ellipsoid(p: LonLat, height: f64, a: f64, f: f64) -> Option<Frame> {
+    let .Some(origin) = cartesian(p,height,a,f) else { return .None }
     let (sl, cl) = (p.lon * RAD).sin_cos()
     let (sp, cp) = (p.lat * RAD).sin_cos()
     .Some(Frame {
