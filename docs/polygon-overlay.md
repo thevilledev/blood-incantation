@@ -1,9 +1,9 @@
-# Plan for polygon overlay
+# Polygon overlay
 
-Union, intersection and difference are proposed operations. There is no
-overlay API yet. Two pieces need independent tests first. The splitter
-must give every crossing a single identity, and the ring builder must
-recover shells and holes from the split edges.
+Call `incantation.overlay.overlay(ax, ar, ap, bx, br, bp, operation)`
+with `.Union`, `.Intersection` or `.Difference` (A minus B). The
+returned structure owns vertices, ring offsets and polygon offsets.
+Invalid topology or an unrepresentable result gives `.None`.
 
 ## Input and result
 
@@ -20,7 +20,36 @@ For example, adjacent unit squares sharing an edge have union area two,
 empty intersection and a difference equal to the first square. For an
 empty result, both offset arrays contain only zero.
 
-## 1. Split every segment at all contacts
+## Boundary extraction
+
+The R-tree finds possible contacts. Split collinear overlaps at existing
+endpoints. Compute proper crossings as exact rational coordinates from
+the original binary64 values and sort distinct nodes along each edge.
+The [splitter](../pkg/overlay/split.blood) rejects distinct nodes that
+would round to the same point.
+
+For every atomic interval, test its exact midpoint against each polygon.
+A coincident edge assigns material to its left when normalized. Otherwise
+both sides have the same coverage. Union those coverages within each
+operand and keep the interval precisely when the chosen operation gives
+different results on its two sides.
+
+Walk the selected edges clockwise from the incoming twin, with material on
+the left. Begin each ring with its least vertex. Shells are counterclockwise
+and holes clockwise. Each hole belongs to the smallest enclosing shell.
+The kernel checks rounded edge contacts and orientation. It rejects
+pinched boundaries that would require a repeated vertex in one ring.
+This implementation favors small and medium inputs. Candidate generation
+is indexed, but fragment classification and output validation can take
+quadratic time in the size of the split arrangement.
+
+## Further checks and alternative face traversal
+
+The original design below describes an alternative for larger arrangements
+and additional acceptance tests. The current implementation classifies
+individual fragments directly.
+
+### 1. Split every segment at all contacts
 
 1. Remove repeated closing vertices and consecutive duplicates. Assign
    each directed edge an operand, polygon, ring and source edge ID.
@@ -48,7 +77,7 @@ segments at one point, nearly parallel edges, signed zeros, large offsets
 and distinct intersections closer than one floating-point step. Compare
 small cases with exact rational arithmetic in a test harness.
 
-## 2. Recover faces and rings
+### 2. Recover faces and rings
 
 Create two directed half-edges for each fragment. At each node sort the
 outgoing directions by half-plane and exact cross-product sign. To walk
@@ -68,7 +97,7 @@ classification with the original. Include disconnected squares, an
 island inside a hole, polygons touching at a single corner, shared edges
 with opposite directions and coincident polygons.
 
-## 3. Select faces and publish the result
+### 3. Select faces and publish the result
 
 | Operation | Keep the face when |
 |---|---|

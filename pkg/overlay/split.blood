@@ -1,0 +1,153 @@
+/// Planar set operations. A node has one exact identity across all source
+/// edges, even when three or more lines meet away from a binary64 point.
+namespace incantation.overlay
+
+priv struct Node {
+    priv x: rational.Rational
+    priv y: rational.Rational
+    priv p: incantation.geometry.Point
+}
+
+@derive(Copy)
+priv struct Source {
+    priv a: u64
+    priv b: u64
+    priv polygon: u64
+    priv ring: u64
+}
+
+priv fn number(x: f64) -> rational.Rational {
+    rational.Rational.from_f64(x) ?? rational.Rational.zero()
+}
+
+priv fn intern(mut nodes: Vec<Node>, move x: rational.Rational, move y: rational.Rational) -> Option<u64> {
+    let p = incantation.geometry.Point { x: x.to_f64(), y: y.to_f64() }
+    for i: u64 in 0..nodes.len() {
+        let q = nodes[i].p
+        if p.x == q.x && p.y == q.y {
+            // Different exact vertices cannot be exported as a single vertex.
+            if x.cmp(nodes[i].x) != .Equal || y.cmp(nodes[i].y) != .Equal { return .None }
+            return .Some(i)
+        }
+    }
+    nodes.push(Node { x: move x, y: move y, p })
+    .Some(nodes.len()-1)
+}
+
+priv fn orientation(a: Node,b: Node,c: Node) -> rational.Rational {
+    let u = b.x.sub(a.x).mul(c.y.sub(a.y))
+    let v = b.y.sub(a.y).mul(c.x.sub(a.x))
+    u.sub(v)
+}
+
+priv fn compare(a: Node,b: Node) -> Ordering {
+    let order = a.x.cmp(b.x)
+    if order == .Equal { a.y.cmp(b.y) } else { order }
+}
+
+priv fn source_edges(data: incantation.geometry.Polygons, xy: [f64], rings: [u64], offsets: [u64],
+        base: u64, mut nodes: Vec<Node>, mut edges: Vec<Source>) -> bool {
+    for k: u64 in 0..data.len() {
+        let prior: Vec<Vec<incantation.geometry.Point>> = []
+        for j: u64 in offsets[k]..offsets[k+1] {
+            let points: Vec<incantation.geometry.Point> = []
+            let ids: Vec<u64> = []
+            for i: u64 in rings[j]..rings[j+1] {
+                let .Some(id) = intern(mut nodes,number(xy[2*i]),number(xy[2*i+1])) else { return false }
+                if ids.is_empty() || ids[ids.len()-1] != id {
+                    ids.push(id)
+                    points.push(nodes[id].p)
+                }
+            }
+            if ids.len() > 1 && ids[0] == ids[ids.len()-1] {
+                ids.truncate(ids.len()-1)
+                points.truncate(points.len()-1)
+            }
+            let seen: Set<u64> = Set.new()
+            for id in ids { if !seen.insert(id) { return false } }
+            let .Some(area) = incantation.geometry.signed_area(points) else { return false }
+            if area == 0.0 { return false }
+            let shell = j == offsets[k]
+            if !shell {
+                for r: u64 in 0..prior.len() {
+                    let .Some(at) = incantation.geometry.locate(prior[r],points[0]) else { return false }
+                    if r == 0 && at != .Inside { return false }
+                    if r != 0 && (at != .Outside ||
+                        !(incantation.geometry.locate(points,prior[r][0]) is .Some(.Outside))) { return false }
+                }
+            }
+            // Normalize all boundaries so material is on the left.
+            for i: u64 in 0..ids.len() {
+                let u = ids[i]
+                let v = ids[(i+1)%ids.len()]
+                let forward = (area > 0.0) == shell
+                edges.push(Source {
+                    a: if forward { u } else { v }, b: if forward { v } else { u },
+                    polygon: base+k, ring: j
+                })
+            }
+            prior.push(move points)
+        }
+    }
+    true
+}
+
+priv fn segment(e: Source, nodes: [Node]) -> incantation.geometry.Segment {
+    incantation.geometry.Segment { a: nodes[e.a].p, b: nodes[e.b].p }
+}
+
+priv fn on(s: incantation.geometry.Segment, p: incantation.geometry.Point) -> bool {
+    p.x >= std.num.min(s.a.x,s.b.x) && p.x <= std.num.max(s.a.x,s.b.x) &&
+    p.y >= std.num.min(s.a.y,s.b.y) && p.y <= std.num.max(s.a.y,s.b.y) &&
+    (incantation.geometry.turn(s.a,s.b,p) is .Some(.Straight))
+}
+
+priv fn crossing(a: Node,b: Node,c: Node,d: Node) -> Option<(rational.Rational,rational.Rational)> {
+    let u = orientation(c,d,a)
+    let v = orientation(c,d,b)
+    let t = u.div(u.sub(v)) catch { std.DivByZero {..} => { return .None } }
+    .Some((a.x.add(t.mul(b.x.sub(a.x))),a.y.add(t.mul(b.y.sub(a.y)))))
+}
+
+priv fn split(edges: [Source], mut nodes: Vec<Node>) -> Option<Vec<Vec<u64>>> {
+    let cuts: Vec<Vec<u64>> = []
+    let boxes: Vec<incantation.rtree.Rect> = []
+    for e in edges {
+        cuts.push([e.a,e.b])
+        let s = segment(e,nodes)
+        boxes.push(incantation.rtree.Rect {
+            min_x: std.num.min(s.a.x,s.b.x), min_y: std.num.min(s.a.y,s.b.y),
+            max_x: std.num.max(s.a.x,s.b.x), max_y: std.num.max(s.a.y,s.b.y)
+        })
+    }
+    let .Some(tree) = incantation.rtree.Tree.build(boxes,16) else { return .None }
+    for i: u64 in 0..edges.len() {
+        let a = edges[i]
+        let s = segment(a,nodes)
+        for j in tree.intersecting(boxes[i]) {
+            if j <= i { continue }
+            let b = edges[j]
+            let t = segment(b,nodes)
+            let .Some(contact) = incantation.geometry.segment_intersection(s,t) else { return .None }
+            if contact is .Disjoint { continue }
+            if a.polygon == b.polygon {
+                if a.ring != b.ring || !(a.a == b.b || a.b == b.a) || contact is .Overlap(_) {
+                    return .None
+                }
+                continue
+            }
+            let endpoint = false
+            if on(s,t.a) { cuts[i].push(b.a); endpoint = true }
+            if on(s,t.b) { cuts[i].push(b.b); endpoint = true }
+            if on(t,s.a) { cuts[j].push(a.a); endpoint = true }
+            if on(t,s.b) { cuts[j].push(a.b); endpoint = true }
+            if !endpoint {
+                let .Some((x,y)) = crossing(nodes[a.a],nodes[a.b],nodes[b.a],nodes[b.b]) else { return .None }
+                let .Some(id) = intern(mut nodes,move x,move y) else { return .None }
+                cuts[i].push(id)
+                cuts[j].push(id)
+            }
+        }
+    }
+    .Some(move cuts)
+}

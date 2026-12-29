@@ -94,3 +94,31 @@ pub fn locate_polygon(vertices: [f64], rings: [u64], queries: [f64]) -> Option<V
     for p in points { labels.push(classify(data, 0, p)) }
     .Some(move labels)
 }
+
+/// Query one polygon in unchanged packed arrays already checked by
+/// Polygons.from_xy. Inspect only the candidate rings, with bounds checked
+/// before every indexed read so malformed offsets cannot trap.
+pub fn locate_packed(xy: [f64], rings: [u64], polygons: [u64], id: u64, p: Point) -> Option<Location> {
+    if polygons.len() < 2 || id >= polygons.len()-1 || !accepted(p) { return .None }
+    let first = polygons[id]
+    let end = polygons[id+1]
+    if first >= end || end >= rings.len() { return .None }
+    for j: u64 in first..end {
+        let start = rings[j]
+        let stop = rings[j+1]
+        if start >= stop || stop > xy.len()/2 || stop-start < 3 { return .None }
+        let inside = false
+        let a = Point { x: xy[2*stop-2], y: xy[2*stop-1] }
+        for i: u64 in start..stop {
+            let b = Point { x: xy[2*i], y: xy[2*i+1] }
+            if between(p.y,a.y,b.y) {
+                let det = determinant(a,b,p)
+                if det == 0.0 && between(p.x,a.x,b.x) { return .Some(.Boundary) }
+                if (a.y > p.y) != (b.y > p.y) && (det > 0.0) == (b.y > a.y) { inside = !inside }
+            }
+            a = b
+        }
+        if inside != (j == first) { return .Some(.Outside) }
+    }
+    .Some(.Inside)
+}

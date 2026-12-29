@@ -1,0 +1,50 @@
+namespace incantation.spatial_join
+
+/// Build once into caller-owned arrays sized by rtree.packed_size.
+pub fn packed_build(xy: [f64], rings: [u64], polygons: [u64], fanout: u64,
+        mut boxes: [f64], mut links: [u64]) -> bool {
+    let .Some(data) = incantation.geometry.Polygons.from_xy(xy,rings,polygons) else { return false }
+    let items: Vec<f64> = []
+    for i: u64 in 0..data.len() {
+        let b = bounds(data.shell(i))
+        items.push(b.min_x)
+        items.push(b.min_y)
+        items.push(b.max_x)
+        items.push(b.max_y)
+    }
+    incantation.rtree.packed_build(items,fanout,mut boxes,mut links)
+}
+
+pub struct Matches {
+    pub offsets: Vec<u64>
+    pub ids: Vec<u64>
+    pub labels: Vec<i8>
+}
+
+/// Use unmodified inputs and buffers from packed_build. Only candidate
+/// rings are visited. Keep results ordered by the original polygon ID.
+pub fn packed_query(xy: [f64], rings: [u64], polygons: [u64], boxes: [f64],
+        links: [u64], queries: [f64]) -> Option<Matches> {
+    if polygons.is_empty() || queries.len()%2 != 0 { return .None }
+    let matches = Matches { offsets: [0], ids: [], labels: [] }
+    let candidates: Vec<u64> = []
+    for i: u64 in 0..queries.len()/2 {
+        let p = incantation.geometry.Point { x: queries[2*i], y: queries[2*i+1] }
+        candidates.clear()
+        let ok = incantation.rtree.visit_packed(polygons.len()-1,boxes,links,point_box(p)) { id =>
+            candidates.push(id)
+            true
+        }
+        if !ok { return .None }
+        candidates.sort()
+        for id in candidates {
+            let .Some(at) = incantation.geometry.locate_packed(xy,rings,polygons,id,p) else { return .None }
+            if at != .Outside {
+                matches.ids.push(id)
+                matches.labels.push(if at == .Inside { 2 } else { 1 })
+            }
+        }
+        matches.offsets.push(matches.ids.len())
+    }
+    .Some(move matches)
+}
