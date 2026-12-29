@@ -100,3 +100,5 @@ from a spatial index to `Sample.consider`.
 [Affine transforms and rotations](transforms.md)
 
 [Analytic intersections and distances](primitives.md)
+
+[Ellipsoid coordinates and geodesics](ellipsoid.md)

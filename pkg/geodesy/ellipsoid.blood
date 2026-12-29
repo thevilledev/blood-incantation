@@ -1,0 +1,119 @@
+namespace incantation.geodesy
+
+priv fn ellipsoid_ok(a: f64, f: f64) -> bool {
+    a > 0.0 && a.is_finite() && f >= 0.0 && f <= 0.02
+}
+
+pub fn Frame.from_enu(frame: Frame, p: XYZ) -> Option<XYZ> {
+    let q = XYZ {
+        x: frame.origin.x + frame.east.x*p.x + frame.north.x*p.y + frame.up.x*p.z
+        y: frame.origin.y + frame.east.y*p.x + frame.north.y*p.y + frame.up.y*p.z
+        z: frame.origin.z + frame.east.z*p.x + frame.north.z*p.y + frame.up.z*p.z
+    }
+    if q.x.is_finite() && q.y.is_finite() && q.z.is_finite() { .Some(q) } else { .None }
+}
+
+/// Iterate the ellipsoid normal. Project onto it for height even at the poles.
+pub fn geodetic(p: XYZ, a: f64, f: f64) -> Option<(LonLat,f64)> {
+    let rho = p.x.hypot(p.y)
+    if !ellipsoid_ok(a,f) || !rho.is_finite() || !p.z.is_finite() ||
+        rho.hypot(p.z) <= a*f*(2.0-f)/(1.0-f) { return .None }
+    let lon = if rho == 0.0 { 0.0 } else { p.y.atan2(p.x)/RAD }
+    let e = f*(2.0-f)
+    let phi = p.z.atan2(rho*(1.0-e))
+    for _ in 0..64 {
+        let (s,c) = phi.sin_cos()
+        let w = (1.0-e*s*s).sqrt()
+        let next = (p.z+e*a*s/w).atan2(rho)
+        if (next-phi).abs() <= 2e-15 {
+            return .Some((LonLat { lon, lat: phi/RAD }, rho*c+p.z*s-a*w))
+        }
+        phi = next
+    }
+    .None
+}
+
+pub fn ned_enu(p: XYZ) -> XYZ { XYZ { x: p.y, y: p.x, z: -p.z } }
+
+// Vincenty (1975), equations 3, 4 and 6. The reduced latitude moves
+// the angular iteration to the auxiliary sphere.
+priv fn reduced(lat: f64, f: f64) -> f64 {
+    let (s,c) = (lat*RAD).sin_cos()
+    ((1.0-f)*s).atan2(c)
+}
+
+priv fn series(c2: f64, f: f64) -> (f64,f64) {
+    let u = c2*f*(2.0-f)/((1.0-f)*(1.0-f))
+    (1.0+u/16384.0*(4096.0+u*(-768.0+u*(320.0-175.0*u))),
+        u/1024.0*(256.0+u*(-128.0+u*(74.0-47.0*u))))
+}
+
+priv fn delta(b: f64, s: f64, c: f64, m: f64) -> f64 {
+    b*s*(m+b/4.0*(c*(2.0*m*m-1.0)-b*m/6.0*(4.0*s*s-3.0)*(4.0*m*m-3.0)))
+}
+
+priv fn correction(f: f64, sa: f64, c2: f64, sigma: f64, m: f64) -> f64 {
+    let k = f*c2/16.0*(4.0+f*(4.0-3.0*c2))
+    (1.0-k)*f*sa*(sigma+k*sigma.sin()*(m+k*sigma.cos()*(2.0*m*m-1.0)))
+}
+
+priv fn wrap(lon: f64) -> f64 {
+    if lon.abs() <= 180.0 { lon } else { (lon+180.0).rem_euclid(360.0)-180.0 }
+}
+
+/// Distance and initial azimuth clockwise from north. Reject nonconvergence
+/// near antipodes rather than returning a spherical approximation.
+pub fn inverse_geodesic(p: LonLat, q: LonLat, a: f64, f: f64) -> Option<(f64,f64)> {
+    if !valid(p) || !valid(q) || !ellipsoid_ok(a,f) { return .None }
+    let l = wrap(q.lon-p.lon)*RAD
+    if p.lat == q.lat && (l == 0.0 || p.lat.abs() == 90.0) { return .Some((0.0,0.0)) }
+    if p.lat == -q.lat && (wrap(q.lon-p.lon).abs() == 180.0 || p.lat.abs() == 90.0) { return .None }
+    let (s1,c1) = reduced(p.lat,f).sin_cos()
+    let (s2,c2) = reduced(q.lat,f).sin_cos()
+    let lam = l
+    for _ in 0..100 {
+        let (sl,cl) = lam.sin_cos()
+        let x = c2*sl
+        let y = c1*s2-s1*c2*cl
+        let s = x.hypot(y)
+        let c = s1*s2+c1*c2*cl
+        if s == 0.0 { return .None }
+        let sigma = s.atan2(c)
+        let sa = c1*x/s
+        let ca2 = std.num.max(0.0,1.0-sa*sa)
+        let m = if ca2 < 1e-24 { 0.0 } else { c-2.0*s1*s2/ca2 }
+        let next = l+correction(f,sa,ca2,sigma,m)
+        if (next-lam).abs() <= 1e-14 {
+            let (aa,b) = series(ca2,f)
+            return .Some((a*(1.0-f)*aa*(sigma-delta(b,s,c,m)),(x.atan2(y)/RAD).rem_euclid(360.0)))
+        }
+        lam = next
+    }
+    .None
+}
+
+pub fn destination(p: LonLat, azimuth: f64, distance: f64, a: f64, f: f64) -> Option<LonLat> {
+    if !valid(p) || !ellipsoid_ok(a,f) || !azimuth.is_finite() ||
+        !(distance >= 0.0 && distance.is_finite()) { return .None }
+    if distance == 0.0 { return .Some(p) }
+    let (s1,c1) = reduced(p.lat,f).sin_cos()
+    let (st,ct) = (azimuth*RAD).sin_cos()
+    let sa = c1*st
+    let ca2 = 1.0-sa*sa
+    let start = s1.atan2(c1*ct)
+    let (aa,b) = series(ca2,f)
+    let arc = distance/(a*(1.0-f)*aa)
+    let sigma = arc
+    for _ in 0..64 {
+        let (s,c) = sigma.sin_cos()
+        let m = (2.0*start+sigma).cos()
+        let next = arc+delta(b,s,c,m)
+        if (next-sigma).abs() <= 1e-14 {
+            let lat = (s1*c+c1*s*ct).atan2((1.0-f)*sa.hypot(s1*s-c1*c*ct))
+            let lon = (s*st).atan2(c1*c-s1*s*ct)-correction(f,sa,ca2,sigma,m)
+            return .Some(LonLat { lon: wrap(p.lon+lon/RAD), lat: lat/RAD })
+        }
+        sigma = next
+    }
+    .None
+}
