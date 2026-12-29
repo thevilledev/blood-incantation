@@ -1,0 +1,125 @@
+/// WGS84 positions in degrees, longitude first. All lengths are metres.
+namespace incantation.geodesy
+
+pub const RADIUS: f64 = 6378137.0
+pub const MAX_LAT: f64 = 85.0511287798066
+pub const EXTENT: f64 = 20037508.342789244
+priv const RAD: f64 = 0.017453292519943295
+
+@derive(Copy)
+pub struct LonLat { pub lon: f64, pub lat: f64 }
+
+@derive(Copy)
+pub struct XY { pub x: f64, pub y: f64 }
+
+@derive(Copy)
+pub struct XYZ { pub x: f64, pub y: f64, pub z: f64 }
+
+@derive(Copy)
+pub struct Bounds { pub west: f64, pub south: f64, pub east: f64, pub north: f64 }
+
+priv fn valid(p: LonLat) -> bool { p.lon.abs() <= 180.0 && p.lat.abs() <= 90.0 }
+
+/// Spherical Web Mercator restricted to the square XYZ world. Keep both
+/// representations of the antimeridian so either tile edge can be drawn.
+pub fn mercator(p: LonLat) -> Option<XY> {
+    if !valid(p) || p.lat.abs() > MAX_LAT { return .None }
+    let s = (p.lat * RAD).sin()
+    // atanh(sin(phi)), retaining relative accuracy near the equator.
+    let y = 0.5 * RADIUS * (s.log1p() - (-s).log1p())
+    let northing = if p.lat.abs() == MAX_LAT {
+        if p.lat < 0.0 { -EXTENT } else { EXTENT }
+    } else { std.num.clamp(y, -EXTENT, EXTENT) }
+    .Some(XY { x: p.lon * RAD * RADIUS, y: northing })
+}
+
+pub fn inverse_mercator(p: XY) -> Option<LonLat> {
+    if !(p.x.abs() <= EXTENT && p.y.abs() <= EXTENT) { return .None }
+    let m = p.y / RADIUS
+    let sinh = 0.5 * (m.expm1() - (-m).expm1())
+    .Some(LonLat {
+        lon: std.num.clamp(p.x / RADIUS / RAD, -180.0, 180.0)
+        lat: std.num.clamp(sinh.atan() / RAD, -MAX_LAT, MAX_LAT)
+    })
+}
+
+/// XYZ slippy map tiles. Column x increases east, row y increases south.
+/// Evaluate each edge by its integer address so neighbours agree exactly.
+pub fn tile_bounds(z: u64, x: u64, y: u64) -> Option<Bounds> {
+    if z > 30 { return .None }
+    let n: u64 = 1 << z
+    if x >= n || y >= n { return .None }
+    let step = 2.0 / n.to_f64()
+    .Some(Bounds {
+        west: (x.to_f64() * step - 1.0) * EXTENT
+        south: (1.0 - (y + 1).to_f64() * step) * EXTENT
+        east: ((x + 1).to_f64() * step - 1.0) * EXTENT
+        north: (1.0 - y.to_f64() * step) * EXTENT
+    })
+}
+
+@derive(Copy)
+pub struct Segment { pub a: LonLat, pub b: LonLat }
+
+/// Follow the shorter longitude difference, interpolating latitude linearly
+/// in degrees. Exactly 180 degrees keeps the given direction. A segment
+/// starting or ending on the date line needs only one representation.
+pub fn split_antimeridian(a: LonLat, b: LonLat) -> Option<(Segment, Option<Segment>)> {
+    if !valid(a) || !valid(b) { return .None }
+    if (b.lon - a.lon).abs() <= 180.0 { return .Some((Segment { a, b }, .None)) }
+    let edge: f64 = if a.lon > 0.0 { 180.0 } else { -180.0 }
+    let left = (edge - a.lon).abs()
+    let right = (edge + b.lon).abs()
+    if right == 0.0 {
+        return .Some((Segment { a, b: LonLat { lon: edge, lat: b.lat } }, .None))
+    }
+    if left == 0.0 {
+        return .Some((Segment { a: LonLat { lon: -edge, lat: a.lat }, b }, .None))
+    }
+    let lat = a.lat + (b.lat - a.lat) * (left / (left + right))
+    let first = Segment { a, b: LonLat { lon: edge, lat } }
+    let second = Segment { a: LonLat { lon: -edge, lat }, b }
+    .Some((first, .Some(second)))
+}
+
+/// Geodetic longitude, latitude and ellipsoidal height to Earth-centred,
+/// Earth-fixed Cartesian coordinates on the WGS84 ellipsoid.
+pub fn ecef(p: LonLat, height: f64) -> Option<XYZ> {
+    if !valid(p) || !height.is_finite() { return .None }
+    let f = 1.0 / 298.257223563
+    let e2 = f * (2.0 - f)
+    let (sl, cl) = (p.lon * RAD).sin_cos()
+    let (sp, cp) = (p.lat * RAD).sin_cos()
+    let n = RADIUS / (1.0 - e2 * sp * sp).sqrt()
+    let equatorial = (n + height) * cp
+    .Some(XYZ { x: equatorial * cl, y: equatorial * sl, z: (n * (1.0 - e2) + height) * sp })
+}
+
+/// An orthonormal east, north, up frame anchored at a geodetic position.
+pub struct Frame {
+    priv origin: XYZ
+    priv east: XYZ
+    priv north: XYZ
+    priv up: XYZ
+}
+
+pub fn Frame.new(p: LonLat, height: f64) -> Option<Frame> {
+    let .Some(origin) = ecef(p, height) else { return .None }
+    let (sl, cl) = (p.lon * RAD).sin_cos()
+    let (sp, cp) = (p.lat * RAD).sin_cos()
+    .Some(Frame {
+        origin
+        east: XYZ { x: -sl, y: cl, z: 0.0 }
+        north: XYZ { x: -sp * cl, y: -sp * sl, z: cp }
+        up: XYZ { x: cp * cl, y: cp * sl, z: sp }
+    })
+}
+
+priv fn dot(a: XYZ, b: XYZ) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+pub fn Frame.to_enu(frame: Frame, p: XYZ) -> Option<XYZ> {
+    let d = XYZ { x: p.x - frame.origin.x, y: p.y - frame.origin.y, z: p.z - frame.origin.z }
+    let q = XYZ { x: dot(d, frame.east), y: dot(d, frame.north), z: dot(d, frame.up) }
+    if !(q.x.is_finite() && q.y.is_finite() && q.z.is_finite()) { return .None }
+    .Some(q)
+}
