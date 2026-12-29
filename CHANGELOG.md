@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add indexed hulls, exact predicates and constrained Delaunay in `triangulation`, and 3D mesh queries in `bvh`.
 - Add the offline `heapsnap` CLI with JSON reports, retaining paths and a CI growth limit.
 - Serve redacted heap reports to coding agents with `heapsnap mcp DIR` on Linux.
 - Generate single-token transformer PTX with f16 matrix weights and cached grouped-query attention.

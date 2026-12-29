@@ -1,0 +1,132 @@
+namespace incantation.triangulation
+
+test "no points, one point and two points give no triangles" {
+    let none: Vec<f64> = []
+    assert delaunay(none).triangle_count() == 0
+    let one: Vec<f64> = [1.0, 2.0]
+    assert delaunay(one).triangle_count() == 0
+    let two: Vec<f64> = [1.0, 2.0, 3.0, 4.0]
+    let t = delaunay(two)
+    assert t.triangle_count() == 0
+    assert t.duplicate_count() == 0
+    let pair: Vec<f64> = [1.0, 2.0, 1.0, 2.0]
+    let same = delaunay(pair)
+    assert same.duplicate_count() == 1
+    assert same.canonical(1) == 0
+}
+
+test "points on one line give no triangles and count duplicates" {
+    let xy: Vec<f64> = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 1.0, 1.0, 5.0, 5.0]
+    let t = delaunay(xy)
+    assert t.triangle_count() == 0
+    assert t.duplicate_count() == 1
+    assert t.canonical(3) == 1
+}
+
+test "three points give one counter-clockwise triangle" {
+    let xy: Vec<f64> = [0.0, 0.0, 0.0, 1.0, 1.0, 0.0]
+    let t = delaunay(xy)
+    assert t.triangle_count() == 1
+    let tri: Vec<u32> = t.triangles()
+    assert orient_idx(xy, tri[0], tri[1], tri[2]) == 1
+    assert mesh_fault(t, xy) == 0
+}
+
+test "a duplicate maps to the lowest index" {
+    let xy: Vec<f64> = [0.0, 0.0, 4.0, 0.0, 0.0, 4.0, 4.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0]
+    let t = delaunay(xy)
+    assert t.duplicate_count() == 3
+    assert t.canonical(3) == 1
+    assert t.canonical(5) == 0
+    assert t.canonical(6) == 4
+    assert t.canonical(4) == 4
+    assert t.triangle_count() == 3
+    assert mesh_fault(t, xy) == 0
+}
+
+test "a square lattice triangulates fully" {
+    let xy: Vec<f64> = lattice(9, 7)
+    let t = delaunay(xy)
+    assert mesh_fault(t, xy) == 0
+    assert t.triangle_count() == 2 * 8 * 6
+    assert mesh_area2(t, xy) == 2 * 8 * 6
+    assert circles_empty(t, xy)
+}
+
+test "points on a hull edge become hull vertices" {
+    // A triangle with three more points along its bottom edge and one beyond its end.
+    let xy: Vec<f64> = [0.0, 0.0, 4.0, 0.0, 2.0, 3.0, 1.0, 0.0, 2.0, 0.0, 3.0, 0.0, 6.0, 0.0]
+    let t = delaunay(xy)
+    assert mesh_fault(t, xy) == 0
+    assert t.triangle_count() == 5
+    assert t.hull_edge_count() == 7
+}
+
+test "grid points triangulate to the hull's area" (seed: u64) {
+    let xy: Vec<f64> = grid_points(seed, 150, 10)
+    let t = delaunay(xy)
+    assert mesh_fault(t, xy) == 0
+    assert circles_empty(t, xy)
+    assert mesh_area2(t, xy) == hull_area2(xy)
+}
+
+test "scattered points triangulate with empty circles" (seed: u64) {
+    let scale: f64 = if seed % 3 == 0 { 1.0e55 } else if seed % 3 == 1 { 1.0e-55 } else { 1.0 }
+    let xy: Vec<f64> = uniform_points(seed + 10, 250, scale)
+    let t = delaunay(xy)
+    assert t.duplicate_count() == 0
+    assert mesh_fault(t, xy) == 0
+    assert circles_empty(t, xy)
+}
+
+test "points near one circle triangulate with empty circles" (seed: u64) {
+    let xy: Vec<f64> = circle_points(seed + 20, 120)
+    let t = delaunay(xy)
+    assert mesh_fault(t, xy) == 0
+    assert circles_empty(t, xy)
+}
+
+test "points exactly on one circle triangulate" {
+    // The twelve integer points at distance 5 from a far-off centre, plus the centre.
+    let xy: Vec<f64> = [
+        1005.0, 2000.0, 1004.0, 2003.0, 1003.0, 2004.0, 1000.0, 2005.0, 997.0, 2004.0, 996.0, 2003.0,
+        995.0, 2000.0, 996.0, 1997.0, 997.0, 1996.0, 1000.0, 1995.0, 1003.0, 1996.0, 1004.0, 1997.0,
+    ]
+    let t = delaunay(xy)
+    assert mesh_fault(t, xy) == 0
+    assert t.triangle_count() == 10
+    assert circles_empty(t, xy)
+    xy.push(1000.0)
+    xy.push(2000.0)
+    let u = delaunay(xy)
+    assert mesh_fault(u, xy) == 0
+    assert u.triangle_count() == 12
+}
+
+test "mostly collinear points with one off the line triangulate" {
+    let xy: Vec<f64> = Vec.with_capacity(42)
+    for i in 0..20 {
+        xy.push(i.to_f64())
+        xy.push(2.0 * i.to_f64())
+    }
+    xy.push(7.0)
+    xy.push(0.0)
+    let t = delaunay(xy)
+    assert mesh_fault(t, xy) == 0
+    assert t.triangle_count() == 19
+}
+
+test "many copies of few points triangulate" (seed: u64) {
+    let xy: Vec<f64> = grid_points(seed + 30, 400, 3)
+    let t = delaunay(xy)
+    assert mesh_fault(t, xy) == 0
+    assert t.point_count() - t.duplicate_count() <= 9
+}
+
+test "a larger scattered set keeps its structure" {
+    let xy: Vec<f64> = uniform_points(99, 4000, 1.0)
+    let t = delaunay(xy)
+    // mesh_fault is quadratic in the hull size only here; skip the brute-force circle check.
+    assert t.duplicate_count() == 0
+    assert t.triangle_count() + t.hull_edge_count() + 2 == 2 * 4000
+}

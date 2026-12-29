@@ -1,0 +1,58 @@
+namespace incantation.triangulation
+
+/// A point in the plane.
+@derive(Copy, Eq)
+pub struct Point2 {
+    pub x: f64
+    pub y: f64
+}
+
+/// An axis-aligned rectangle. Empty when `lo.x > hi.x`.
+@derive(Copy, Eq)
+pub struct Box2 {
+    pub lo: Point2
+    pub hi: Point2
+}
+
+/// The largest coordinate magnitude the exact predicates support.
+pub const MAX_COORD: f64 = 1.0e60
+
+/// The smallest nonzero coordinate magnitude the exact predicates support.
+pub const MIN_COORD: f64 = 1.0e-60
+
+/// Whether `x` is a coordinate the exact predicates handle without overflow or underflow:
+/// zero, or finite with a magnitude from `MIN_COORD` to `MAX_COORD`. NaN and infinities are not.
+@inline
+pub fn coord_ok(x: f64) -> bool {
+    let a: f64 = x.abs()
+    a == 0.0 || (a >= MIN_COORD && a <= MAX_COORD)
+}
+
+/// The index of the first coordinate in `xs` that fails `coord_ok`, or `xs.len()` if all pass.
+pub fn first_bad_coord(xs: [f64]) -> u64 {
+    for i in 0..xs.len() {
+        if !coord_ok(xs[i]) { return i }
+    }
+    xs.len()
+}
+
+/// The bounding rectangle of interleaved `x, y` coordinates. Empty input gives an empty box.
+pub fn bounds2(xy: [f64]) -> Box2 {
+    let n: u64 = xy.len() / 2
+    if n == 0 {
+        return Box2 { lo: Point2 { x: 1.0, y: 1.0 }, hi: Point2 { x: -1.0, y: -1.0 } }
+    }
+    let lox: f64 = xy[0]
+    let loy: f64 = xy[1]
+    let hix: f64 = lox
+    let hiy: f64 = loy
+    for i in 1..n {
+        let x: f64 = xy[2 * i]
+        let y: f64 = xy[2 * i + 1]
+        if x < lox { lox = x }
+        if x > hix { hix = x }
+        if y < loy { loy = y }
+        if y > hiy { hiy = y }
+    }
+    Box2 { lo: Point2 { x: lox, y: loy }, hi: Point2 { x: hix, y: hiy } }
+}

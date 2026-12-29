@@ -1,0 +1,267 @@
+/// Constrained Delaunay triangulation: forcing segments into a Delaunay triangulation.
+///
+/// A segment is inserted by flipping away the edges it crosses (Sloan, "A fast algorithm for
+/// generating constrained Delaunay triangulations", 1993), then flipping the new edges until
+/// they are Delaunay again. No points are added, so segments may meet only at points of the
+/// triangulation. A segment through a point is split there.
+namespace incantation.triangulation
+
+/// A constraint segment crosses an earlier one. `u` and `v` are the ends of the constrained edge
+/// in the way.
+@derive(Copy, Eq, Show)
+pub struct Crossing {
+    pub u: u32
+    pub v: u32
+}
+
+/// The corner whose opposite edge runs from vertex `u` to vertex `w`, or `v.len()` if they are
+/// not joined.
+priv fn Triangulation.edge_from(t: Triangulation, u: u32, w: u32) -> u64 {
+    let start: u64 = t.corner_of[u.to_u64()].to_u64()
+    let c: u64 = start
+    let turns: u64 = 0
+    while turns <= t.v.len() {
+        if t.v[next(c)] == w { return prev(c) }
+        c = next(t.adj[next(c)].to_u64())
+        if c == start { break }
+        turns += 1
+    }
+    t.v.len()
+}
+
+@inline
+priv fn Triangulation.constrain(mut t: Triangulation, e: u64) {
+    let f: u64 = t.adj[e].to_u64()
+    t.con[e] = 1
+    t.con[f] = 1
+}
+
+/// Whether `r`, which is on the line from `a` through `b`, is on `b`'s side of `a`.
+priv fn ahead(xy: [f64], a: u32, b: u32, r: u32) -> bool {
+    let ax: f64 = xy[2 * a.to_u64()]
+    let bx: f64 = xy[2 * b.to_u64()]
+    let rx: f64 = xy[2 * r.to_u64()]
+    if ax != bx { return (rx > ax) == (bx > ax) && rx != ax }
+    let ay: f64 = xy[2 * a.to_u64() + 1]
+    let by: f64 = xy[2 * b.to_u64() + 1]
+    let ry: f64 = xy[2 * r.to_u64() + 1]
+    (ry > ay) == (by > ay) && ry != ay
+}
+
+/// Constrains the first piece of the segment from `a` to `b` and returns the vertex where that
+/// piece ends: `b`, or an earlier vertex the segment passes through.
+priv fn Triangulation.advance(mut t: Triangulation, xy: [f64], a: u32, b: u32) -> u32 fails { Crossing } {
+    let bx: f64 = xy[2 * b.to_u64()]
+    let by: f64 = xy[2 * b.to_u64() + 1]
+    let start: u64 = t.corner_of[a.to_u64()].to_u64()
+    let c: u64 = start
+    let turns: u64 = 0
+    while turns <= t.v.len() {
+        let r: u32 = t.v[next(c)]
+        let l: u32 = t.v[prev(c)]
+        if r == b {
+            t.constrain(prev(c))
+            return b
+        }
+        if r != GHOST {
+            let right: i32 = side(xy, a, r, bx, by)
+            // `side(a, r, b)` is positive when b is left of a->r, so r is right of a->b.
+            if right == 0 && ahead(xy, a, b, r) {
+                t.constrain(prev(c))
+                return r
+            }
+            if l != GHOST && right > 0 && side(xy, a, l, bx, by) < 0 {
+                return t.cut(xy, a, b, c)?
+            }
+        }
+        c = next(t.adj[next(c)].to_u64())
+        if c == start { break }
+        turns += 1
+    }
+    // Unreachable in a sound triangulation: `b` is somewhere around `a`.
+    assert false
+    b
+}
+
+/// Forces the segment from `a` towards `b` through the triangles it crosses, starting with the
+/// triangle at corner `c` of `a`. Returns the vertex where the forced edge ends.
+priv fn Triangulation.cut(mut t: Triangulation, xy: [f64], a: u32, b: u32, c: u64) -> u32 fails { Crossing } {
+    let bx: f64 = xy[2 * b.to_u64()]
+    let by: f64 = xy[2 * b.to_u64() + 1]
+    // Pairs of vertices: the edges the segment crosses.
+    let crossed: Vec<u32> = Vec.with_capacity(16)
+    let target: u32 = b
+    let e: u64 = c
+    while true {
+        if t.con[e] != 0 { fail Crossing { u: t.v[next(e)], v: t.v[prev(e)] } }
+        crossed.push(t.v[next(e)])
+        crossed.push(t.v[prev(e)])
+        let f: u64 = t.adj[e].to_u64()
+        let d: u32 = t.v[f]
+        assert d != GHOST
+        if d == b { break }
+        // Positive when d is right of a->b.
+        let right: i32 = side(xy, a, d, bx, by)
+        if right == 0 {
+            target = d
+            break
+        }
+        e = if right < 0 { next(f) } else { prev(f) }
+    }
+    let tx: f64 = xy[2 * target.to_u64()]
+    let ty: f64 = xy[2 * target.to_u64() + 1]
+
+    // Flip crossed edges until none crosses. An edge whose quadrilateral is not convex waits.
+    let made: Vec<u32> = Vec.with_capacity(crossed.len())
+    let count: u64 = crossed.len() / 2
+    let budget: u64 = 16 * count * count + 64
+    let head: u64 = 0
+    while 2 * head < crossed.len() {
+        assert budget > 0
+        budget -= 1
+        let u: u32 = crossed[2 * head]
+        let w: u32 = crossed[2 * head + 1]
+        head += 1
+        let g: u64 = t.edge_from(u, w)
+        let p: u32 = t.v[g]
+        let d: u32 = t.v[t.adj[g].to_u64()]
+        let convex: bool = orient_idx(xy, p, u, d) > 0 && orient_idx(xy, d, w, p) > 0
+        if !convex {
+            crossed.push(u)
+            crossed.push(w)
+            continue
+        }
+        flip_edge(mut t, g)
+        let ends: bool = p == a || p == target || d == a || d == target
+        let sp: i32 = if ends { 0 } else { side(xy, a, p, tx, ty) }
+        let sd: i32 = if ends { 0 } else { side(xy, a, d, tx, ty) }
+        if (sp > 0 && sd < 0) || (sp < 0 && sd > 0) {
+            crossed.push(p)
+            crossed.push(d)
+        } else {
+            made.push(p)
+            made.push(d)
+        }
+    }
+    let forced: u64 = t.edge_from(a, target)
+    t.constrain(forced)
+
+    // Make the new edges Delaunay again, leaving constraints alone.
+    let changed: bool = true
+    while changed {
+        changed = false
+        for i in 0..made.len() / 2 {
+            let u: u32 = made[2 * i]
+            let w: u32 = made[2 * i + 1]
+            let g: u64 = t.edge_from(u, w)
+            if g >= t.v.len() || t.con[g] != 0 { continue }
+            let p: u32 = t.v[g]
+            let d: u32 = t.v[t.adj[g].to_u64()]
+            if p == GHOST || d == GHOST { continue }
+            if should_flip(t, xy, g) {
+                flip_edge(mut t, g)
+                made[2 * i] = p
+                made[2 * i + 1] = d
+                changed = true
+            }
+        }
+    }
+    target
+}
+
+/// Makes the segment between points `a` and `b` a chain of edges, and marks them as constraints
+/// that later insertions may not cross. Coinciding points count as one; a segment between two
+/// of them does nothing. Where the segment passes through other points it is split there.
+///
+/// Fails with `Crossing` if the segment crosses an earlier constraint anywhere but at a point of
+/// the triangulation. The triangulation stays sound, but the part of the segment before the
+/// crossing remains constrained.
+pub fn Triangulation.insert_segment(mut t: Triangulation, xy: [f64], a: u32, b: u32) fails { Crossing } {
+    let from: u32 = t.canon[a.to_u64()]
+    let to: u32 = t.canon[b.to_u64()]
+    if t.v.len() == 0 { return }
+    while from != to {
+        from = t.advance(xy, from, to)?
+    }
+}
+
+/// Whether points `a` and `b` are joined by a constrained edge.
+pub fn Triangulation.is_constrained(t: Triangulation, a: u32, b: u32) -> bool {
+    if t.v.len() == 0 { return false }
+    let from: u32 = t.canon[a.to_u64()]
+    let to: u32 = t.canon[b.to_u64()]
+    if from == to { return false }
+    let e: u64 = t.edge_from(from, to)
+    e < t.v.len() && t.con[e] != 0
+}
+
+/// For each triangle slot, how many constraint edges separate it from the outside; ghost
+/// triangles are at depth 0.
+priv fn Triangulation.depths(t: Triangulation) -> Vec<u32> {
+    let m: u64 = t.v.len() / 3
+    let unset: u32 = 0xFFFF_FFFF
+    let depth: Vec<u32> = Vec.filled(m, unset)
+    let layer: Vec<u32> = Vec.with_capacity(64)
+    for i in 0..m {
+        let c: u64 = 3 * i
+        if t.v[c] == GHOST || t.v[c + 1] == GHOST || t.v[c + 2] == GHOST {
+            depth[i] = 0
+            layer.push(i.to_u32())
+        }
+    }
+    let d: u32 = 0
+    while layer.len() > 0 {
+        let beyond: Vec<u32> = Vec.with_capacity(64)
+        let at: u64 = 0
+        while at < layer.len() {
+            let c: u64 = 3 * layer[at].to_u64()
+            at += 1
+            for k in 0..3 {
+                let n: u64 = t.adj[c + k].to_u64() / 3
+                if depth[n] != unset { continue }
+                if t.con[c + k] == 0 {
+                    depth[n] = d
+                    layer.push(n.to_u32())
+                } else {
+                    beyond.push(n.to_u32())
+                }
+            }
+        }
+        d += 1
+        layer.clear()
+        for i in 0..beyond.len() {
+            let n: u64 = beyond[i].to_u64()
+            if depth[n] == unset {
+                depth[n] = d
+                layer.push(n.to_u32())
+            }
+        }
+    }
+    depth
+}
+
+/// Writes the triangles enclosed by constraints to `out` and returns how many there are. A
+/// triangle is enclosed if a path from it to the outside crosses an odd number of constraint
+/// edges, so a loop inside a loop is a hole. `out` needs room for `3 * triangle_count()` indices.
+pub fn Triangulation.write_interior(t: Triangulation, mut out: [u32]) -> u64 {
+    let depth: Vec<u32> = t.depths()
+    let m: u64 = 0
+    for i in 0..depth.len() {
+        if depth[i] % 2 == 1 {
+            let c: u64 = 3 * i
+            out[3 * m] = t.v[c]
+            out[3 * m + 1] = t.v[c + 1]
+            out[3 * m + 2] = t.v[c + 2]
+            m += 1
+        }
+    }
+    m
+}
+
+/// The triangles enclosed by constraints; see `write_interior`.
+pub fn Triangulation.interior(t: Triangulation) -> Vec<u32> {
+    let out: Vec<u32> = Vec.filled(3 * t.triangle_count(), 0)
+    let m: u64 = t.write_interior(mut out)
+    out.truncate(3 * m)
+    out
+}

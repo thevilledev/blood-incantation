@@ -1,0 +1,927 @@
+/// A bounding volume hierarchy over a triangle mesh, and the queries that use it: ray casts,
+/// closest points and signed distances.
+///
+/// The hierarchy is plain arrays that the caller owns, so it can be stored, copied or mapped from
+/// a file. A mesh is `verts` (three coordinates per vertex) and `faces` (three vertex indices per
+/// triangle). The hierarchy over it is:
+///
+/// - `boxes`: six numbers per node, the low corner then the high corner of its bounding box.
+/// - `links`: two numbers per node. `(0, c)` is an inner node whose children are nodes `c` and
+///   `c + 1`. `(n, s)` with `n > 0` is a leaf holding triangles `order[s .. s + n]`.
+/// - `order`: the triangle indices, arranged so that each leaf's triangles are together.
+///
+/// Node 0 is the root. A child's index is always greater than its parent's.
+namespace incantation.bvh
+
+/// The most triangles a leaf holds, unless more have the same centre.
+pub const BVH_LEAF_SIZE: u64 = 4
+
+/// How many buckets the builder sorts triangles into when choosing a split.
+priv const SAH_BINS: u64 = 16
+
+/// "No triangle", as a face index.
+pub const NO_FACE: u32 = 0xFFFF_FFFF
+
+@inline
+priv fn p3(xs: [f64], i: u64) -> Point3 {
+    Point3 { x: xs[3 * i], y: xs[3 * i + 1], z: xs[3 * i + 2] }
+}
+
+@inline
+priv fn sub3(a: Point3, b: Point3) -> Point3 {
+    Point3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+@inline
+priv fn add3(a: Point3, b: Point3) -> Point3 {
+    Point3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+@inline
+priv fn scale3(a: Point3, s: f64) -> Point3 {
+    Point3 { x: a.x * s, y: a.y * s, z: a.z * s }
+}
+
+@inline
+priv fn dot3(a: Point3, b: Point3) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+@inline
+priv fn cross3(a: Point3, b: Point3) -> Point3 {
+    Point3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+
+@inline
+priv fn axis3(a: Point3, k: u64) -> f64 {
+    if k == 0 { a.x } else if k == 1 { a.y } else { a.z }
+}
+
+/// `a` scaled to length 1, or zero if it has no length.
+priv fn unit3(a: Point3) -> Point3 {
+    let len: f64 = dot3(a, a).sqrt()
+    if len > 0.0 && len.is_finite() { scale3(a, 1.0 / len) } else { Point3 { x: 0.0, y: 0.0, z: 0.0 } }
+}
+
+/// The most nodes a hierarchy over `face_count` triangles can have.
+pub fn bvh_max_nodes(face_count: u64) -> u64 {
+    if face_count == 0 { 0 } else { 2 * face_count - 1 }
+}
+
+/// Half the surface area of the box from `lo` to `hi`.
+@inline
+priv fn half_area(lo: [f64], hi: [f64], at: u64) -> f64 {
+    let dx: f64 = hi[at] - lo[at]
+    let dy: f64 = hi[at + 1] - lo[at + 1]
+    let dz: f64 = hi[at + 2] - lo[at + 2]
+    dx * dy + dy * dz + dz * dx
+}
+
+/// Builds the hierarchy for a mesh into `boxes`, `links` and `order`, and returns the number of
+/// nodes. `boxes` needs `6 * bvh_max_nodes(n)` slots, `links` `2 * bvh_max_nodes(n)` and `order`
+/// `n`, for `n` triangles. Vertex indices must be in range and coordinates finite.
+pub fn bvh_build(verts: [f64], faces: [u32], mut boxes: [f64], mut links: [u32], mut order: [u32]) -> u64 {
+    let nf: u64 = faces.len() / 3
+    if nf == 0 { return 0 }
+    // Each triangle's box, low corner then high corner.
+    let tb: Vec<f64> = Vec.filled(6 * nf, 0.0)
+    for f in 0..nf {
+        for k in 0..3 {
+            let a: f64 = verts[3 * faces[3 * f].to_u64() + k]
+            let b: f64 = verts[3 * faces[3 * f + 1].to_u64() + k]
+            let c: f64 = verts[3 * faces[3 * f + 2].to_u64() + k]
+            tb[6 * f + k] = std.f64.min(a, std.f64.min(b, c))
+            tb[6 * f + 3 + k] = std.f64.max(a, std.f64.max(b, c))
+        }
+        order[f] = f.to_u32()
+    }
+    let bin_lo: [f64; 48] = [0.0; 48]
+    let bin_hi: [f64; 48] = [0.0; 48]
+    let bin_n: [u64; 16] = [0u64; 16]
+    let acc_lo: [f64; 3] = [0.0; 3]
+    let acc_hi: [f64; 3] = [0.0; 3]
+    let left_cost: [f64; 16] = [0.0; 16]
+    // Pending work: node, first triangle, one past the last.
+    let todo: Vec<u64> = Vec.with_capacity(192)
+    todo.push(0)
+    todo.push(0)
+    todo.push(nf)
+    let nodes: u64 = 1
+    while todo.len() > 0 {
+        let top: u64 = todo.len()
+        let end: u64 = todo[top - 1]
+        let start: u64 = todo[top - 2]
+        let node: u64 = todo[top - 3]
+        todo.truncate(top - 3)
+
+        // The box of the triangles, and the box of their centres (kept doubled).
+        let inf: f64 = std.f64.INFINITY
+        let lo: [f64; 3] = [inf, inf, inf]
+        let hi: [f64; 3] = [-inf, -inf, -inf]
+        let clo: [f64; 3] = [inf, inf, inf]
+        let chi: [f64; 3] = [-inf, -inf, -inf]
+        for i in start..end {
+            let f: u64 = order[i].to_u64()
+            for k in 0..3 {
+                let a: f64 = tb[6 * f + k]
+                let b: f64 = tb[6 * f + 3 + k]
+                if a < lo[k] { lo[k] = a }
+                if b > hi[k] { hi[k] = b }
+                let c: f64 = a + b
+                if c < clo[k] { clo[k] = c }
+                if c > chi[k] { chi[k] = c }
+            }
+        }
+        for k in 0..3 {
+            boxes[6 * node + k] = lo[k]
+            boxes[6 * node + 3 + k] = hi[k]
+        }
+        let count: u64 = end - start
+        if count <= BVH_LEAF_SIZE {
+            links[2 * node] = count.to_u32()
+            links[2 * node + 1] = start.to_u32()
+            continue
+        }
+
+        // Split across the axis along which the centres spread most.
+        let axis: u64 = 0
+        if chi[1] - clo[1] > chi[axis] - clo[axis] { axis = 1 }
+        if chi[2] - clo[2] > chi[axis] - clo[axis] { axis = 2 }
+        let spread: f64 = chi[axis] - clo[axis]
+        let mid: u64 = start
+        if spread > 0.0 && spread.is_finite() {
+            let base: f64 = clo[axis]
+            let scale: f64 = SAH_BINS.to_f64() / spread
+            for b in 0..SAH_BINS {
+                bin_n[b] = 0
+                for k in 0..3 {
+                    bin_lo[3 * b + k] = inf
+                    bin_hi[3 * b + k] = -inf
+                }
+            }
+            for i in start..end {
+                let f: u64 = order[i].to_u64()
+                let b: u64 = bin_of(tb[6 * f + axis] + tb[6 * f + 3 + axis], base, scale)
+                bin_n[b] += 1
+                for k in 0..3 {
+                    if tb[6 * f + k] < bin_lo[3 * b + k] { bin_lo[3 * b + k] = tb[6 * f + k] }
+                    if tb[6 * f + 3 + k] > bin_hi[3 * b + k] { bin_hi[3 * b + k] = tb[6 * f + 3 + k] }
+                }
+            }
+            // Cost of putting buckets 0..=b on the left, then of the rest on the right.
+            let n_left: u64 = 0
+            for k in 0..3 {
+                acc_lo[k] = inf
+                acc_hi[k] = -inf
+            }
+            for b in 0..SAH_BINS {
+                n_left += bin_n[b]
+                for k in 0..3 {
+                    if bin_lo[3 * b + k] < acc_lo[k] { acc_lo[k] = bin_lo[3 * b + k] }
+                    if bin_hi[3 * b + k] > acc_hi[k] { acc_hi[k] = bin_hi[3 * b + k] }
+                }
+                left_cost[b] = if n_left > 0 { half_area(acc_lo, acc_hi, 0) * n_left.to_f64() } else { inf }
+            }
+            let n_right: u64 = 0
+            for k in 0..3 {
+                acc_lo[k] = inf
+                acc_hi[k] = -inf
+            }
+            let best: f64 = inf
+            let best_bin: u64 = SAH_BINS
+            let b: u64 = SAH_BINS - 1
+            while b > 0 {
+                n_right += bin_n[b]
+                for k in 0..3 {
+                    if bin_lo[3 * b + k] < acc_lo[k] { acc_lo[k] = bin_lo[3 * b + k] }
+                    if bin_hi[3 * b + k] > acc_hi[k] { acc_hi[k] = bin_hi[3 * b + k] }
+                }
+                b -= 1
+                if n_right > 0 && n_right < count {
+                    let cost: f64 = left_cost[b] + half_area(acc_lo, acc_hi, 0) * n_right.to_f64()
+                    if cost < best {
+                        best = cost
+                        best_bin = b
+                    }
+                }
+            }
+            if best_bin < SAH_BINS {
+                let i: u64 = start
+                let j: u64 = end
+                while i < j {
+                    let f: u64 = order[i].to_u64()
+                    if bin_of(tb[6 * f + axis] + tb[6 * f + 3 + axis], base, scale) <= best_bin {
+                        i += 1
+                    } else {
+                        j -= 1
+                        let swap: u32 = order[i]
+                        order[i] = order[j]
+                        order[j] = swap
+                    }
+                }
+                mid = i
+            }
+        }
+        // Triangles with one centre can't be told apart: halve them as they are.
+        if mid == start || mid == end { mid = start + count / 2 }
+        let child: u64 = nodes
+        nodes += 2
+        links[2 * node] = 0
+        links[2 * node + 1] = child.to_u32()
+        todo.push(child + 1)
+        todo.push(mid)
+        todo.push(end)
+        todo.push(child)
+        todo.push(start)
+        todo.push(mid)
+    }
+    nodes
+}
+
+/// The bucket for a doubled centre coordinate `c`.
+@inline
+priv fn bin_of(c: f64, base: f64, scale: f64) -> u64 {
+    std.num.min(((c - base) * scale).to_u64(), SAH_BINS - 1)
+}
+
+/// Whether `boxes`, `links` and `order` are a hierarchy over the mesh `verts`, `faces`: every
+/// triangle is in exactly one leaf, every node but the root has one parent with a smaller index,
+/// every leaf's box contains its triangles and every other box contains its children's boxes.
+/// Queries on a hierarchy that passes cannot loop forever, read out of bounds or miss a triangle.
+pub fn bvh_valid(verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32]) -> bool {
+    let face_count: u64 = faces.len() / 3
+    let vert_count: u64 = verts.len() / 3
+    let nodes: u64 = links.len() / 2
+    if faces.len() % 3 != 0 || verts.len() % 3 != 0 { return false }
+    if links.len() % 2 != 0 || boxes.len() != 6 * nodes || order.len() != face_count { return false }
+    if face_count == 0 { return nodes == 0 }
+    if nodes == 0 || nodes > bvh_max_nodes(face_count) { return false }
+    let seen: Vec<u8> = Vec.filled(face_count, 0)
+    let parents: Vec<u8> = Vec.filled(nodes, 0)
+    let covered: u64 = 0
+    for i in 0..nodes {
+        let n: u64 = links[2 * i].to_u64()
+        let s: u64 = links[2 * i + 1].to_u64()
+        if n == 0 {
+            if s <= i || s + 1 >= nodes { return false }
+            if !box_within(boxes, s, i) || !box_within(boxes, s + 1, i) { return false }
+            parents[s] += 1
+            parents[s + 1] += 1
+        } else {
+            if s > face_count || n > face_count - s { return false }
+            for j in s..s + n {
+                let f: u64 = order[j].to_u64()
+                if f >= face_count || seen[f] != 0 { return false }
+                seen[f] = 1
+                for k in 0..3 {
+                    let v: u64 = faces[3 * f + k].to_u64()
+                    if v >= vert_count { return false }
+                    for a in 0..3 {
+                        let x: f64 = verts[3 * v + a]
+                        // Written so that a NaN bound fails.
+                        if !(x >= boxes[6 * i + a] && x <= boxes[6 * i + 3 + a]) { return false }
+                    }
+                }
+            }
+            covered += n
+        }
+    }
+    if covered != face_count || parents[0] != 0 { return false }
+    for i in 1..nodes {
+        if parents[i] != 1 { return false }
+    }
+    true
+}
+
+/// Whether node `inner`'s box lies within node `outer`'s. False if a bound is NaN.
+priv fn box_within(boxes: [f64], inner: u64, outer: u64) -> bool {
+    for a in 0..3 {
+        if !(boxes[6 * inner + a] >= boxes[6 * outer + a]) { return false }
+        if !(boxes[6 * inner + 3 + a] <= boxes[6 * outer + 3 + a]) { return false }
+    }
+    true
+}
+
+/// A ray's hit on a mesh.
+@derive(Copy)
+pub struct RayHit {
+    /// Distance along the ray in units of its direction's length; infinite if it misses.
+    pub t: f64
+    /// The triangle hit, or `NO_FACE`.
+    pub face: u32
+    /// The hit point's weights on the triangle's second and third vertices. The first vertex has
+    /// weight `1 - w1 - w2`.
+    pub w1: f64
+    pub w2: f64
+}
+
+/// A ray prepared for the watertight triangle test: its dominant axis and the shear that turns
+/// its direction into the unit z axis.
+priv struct Ray {
+    o: Point3
+    d: Point3
+    inv: Point3
+    kx: u64
+    ky: u64
+    kz: u64
+    sx: f64
+    sy: f64
+    sz: f64
+}
+
+priv fn ray_new(o: Point3, d: Point3) -> Ray {
+    let kz: u64 = 0
+    if d.y.abs() > axis3(d, kz).abs() { kz = 1 }
+    if d.z.abs() > axis3(d, kz).abs() { kz = 2 }
+    let kx: u64 = (kz + 1) % 3
+    let ky: u64 = (kx + 1) % 3
+    // Keep the winding of triangles when the dominant direction is negative.
+    if axis3(d, kz) < 0.0 {
+        let s: u64 = kx
+        kx = ky
+        ky = s
+    }
+    let dz: f64 = axis3(d, kz)
+    Ray {
+        o,
+        d,
+        inv: Point3 { x: 1.0 / d.x, y: 1.0 / d.y, z: 1.0 / d.z },
+        kx,
+        ky,
+        kz,
+        sx: axis3(d, kx) / dz,
+        sy: axis3(d, ky) / dz,
+        sz: 1.0 / dz,
+    }
+}
+
+/// `a * b - c * d`, or if that rounds to zero, a value with the exact sign of the true result.
+@inline
+priv fn edge_fn(a: f64, b: f64, c: f64, d: f64) -> f64 {
+    let ab = a * b
+    let cd = c * d
+    let r = ab - cd
+    if r != 0.0 { return r }
+    // Equal rounded products cancel. Recover their residuals with a
+    // single rounding each, keeping reversed edges antisymmetric.
+    a.fma(b, -ab) - c.fma(d, -cd)
+}
+
+/// Tests the ray against triangle `f` and records the hit in `best` if it is nearer.
+///
+/// This is the watertight test of Woop, Benthin and Wald: the triangle is sheared into the ray's
+/// frame, and the three edge functions are computed the same way for both triangles sharing an
+/// edge, so a ray cannot slip between them. A ray exactly through an edge or vertex hits.
+priv fn ray_triangle(verts: [f64], faces: [u32], f: u64, r: Ray, mut best: RayHit) {
+    let a: Point3 = sub3(p3(verts, faces[3 * f].to_u64()), r.o)
+    let b: Point3 = sub3(p3(verts, faces[3 * f + 1].to_u64()), r.o)
+    let c: Point3 = sub3(p3(verts, faces[3 * f + 2].to_u64()), r.o)
+    let az: f64 = axis3(a, r.kz)
+    let bz: f64 = axis3(b, r.kz)
+    let cz: f64 = axis3(c, r.kz)
+    let ax: f64 = axis3(a, r.kx) - r.sx * az
+    let ay: f64 = axis3(a, r.ky) - r.sy * az
+    let bx: f64 = axis3(b, r.kx) - r.sx * bz
+    let by: f64 = axis3(b, r.ky) - r.sy * bz
+    let cx: f64 = axis3(c, r.kx) - r.sx * cz
+    let cy: f64 = axis3(c, r.ky) - r.sy * cz
+    let u: f64 = edge_fn(cx, by, cy, bx)
+    let v: f64 = edge_fn(ax, cy, ay, cx)
+    let w: f64 = edge_fn(bx, ay, by, ax)
+    if (u < 0.0 || v < 0.0 || w < 0.0) && (u > 0.0 || v > 0.0 || w > 0.0) { return }
+    let det: f64 = u + v + w
+    if det == 0.0 || !det.is_finite() { return }
+    let t_scaled: f64 = u * (r.sz * az) + v * (r.sz * bz) + w * (r.sz * cz)
+    let t: f64 = t_scaled / det
+    // Also false for NaN.
+    if !(t >= 0.0 && t < best.t) { return }
+    best.t = t
+    best.face = f.to_u32()
+    best.w1 = v / det
+    best.w2 = w / det
+}
+
+/// Where the ray enters box `node`, or infinity if it misses the box or enters beyond `limit`.
+priv fn ray_box(boxes: [f64], node: u64, r: Ray, limit: f64) -> f64 {
+    let t0: f64 = 0.0
+    let t1: f64 = limit
+    for k in 0..3 {
+        let o: f64 = axis3(r.o, k)
+        let d: f64 = axis3(r.d, k)
+        let lo: f64 = boxes[6 * node + k]
+        let hi: f64 = boxes[6 * node + 3 + k]
+        if d == 0.0 {
+            if o < lo || o > hi { return std.f64.INFINITY }
+        } else {
+            let inv: f64 = axis3(r.inv, k)
+            let near: f64 = (if d > 0.0 { lo } else { hi } - o) * inv
+            // Widened a little so rounding can't make the ray miss a box it grazes.
+            let far: f64 = (if d > 0.0 { hi } else { lo } - o) * inv * 1.0000000000000009
+            if near > t0 { t0 = near }
+            if far < t1 { t1 = far }
+            if !(t0 <= t1) { return std.f64.INFINITY }
+        }
+    }
+    t0
+}
+
+/// The first hit of the ray from `o` along `d` on the mesh. `d` need not have unit length; `t`
+/// is measured in multiples of it. Both sides of a triangle can be hit. `todo` is scratch space.
+pub fn bvh_ray_cast(
+    verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32],
+    o: Point3, d: Point3, mut todo: Vec<u32>,
+) -> RayHit {
+    let best: RayHit = RayHit { t: std.f64.INFINITY, face: NO_FACE, w1: 0.0, w2: 0.0 }
+    if links.len() == 0 || (d.x == 0.0 && d.y == 0.0 && d.z == 0.0) { return best }
+    let r: Ray = ray_new(o, d)
+    todo.clear()
+    if ray_box(boxes, 0, r, best.t) < std.f64.INFINITY { todo.push(0) }
+    while todo.len() > 0 {
+        let node: u64 = todo[todo.len() - 1].to_u64()
+        todo.truncate(todo.len() - 1)
+        let n: u64 = links[2 * node].to_u64()
+        let s: u64 = links[2 * node + 1].to_u64()
+        if n > 0 {
+            for i in s..s + n {
+                ray_triangle(verts, faces, order[i].to_u64(), r, mut best)
+            }
+            continue
+        }
+        // Visit the nearer child first, so the farther one is more often skipped.
+        let ta: f64 = ray_box(boxes, s, r, best.t)
+        let tb: f64 = ray_box(boxes, s + 1, r, best.t)
+        let hit_a: bool = ta <= best.t && ta < std.f64.INFINITY
+        let hit_b: bool = tb <= best.t && tb < std.f64.INFINITY
+        if hit_a && hit_b {
+            if ta <= tb {
+                todo.push((s + 1).to_u32())
+                todo.push(s.to_u32())
+            } else {
+                todo.push(s.to_u32())
+                todo.push((s + 1).to_u32())
+            }
+        } else if hit_a {
+            todo.push(s.to_u32())
+        } else if hit_b {
+            todo.push((s + 1).to_u32())
+        }
+    }
+    best
+}
+
+/// `bvh_ray_cast` without the hierarchy: tests every triangle. For checking results.
+pub fn ray_cast_brute(verts: [f64], faces: [u32], o: Point3, d: Point3) -> RayHit {
+    let best: RayHit = RayHit { t: std.f64.INFINITY, face: NO_FACE, w1: 0.0, w2: 0.0 }
+    if d.x == 0.0 && d.y == 0.0 && d.z == 0.0 { return best }
+    let r: Ray = ray_new(o, d)
+    for f in 0..faces.len() / 3 {
+        ray_triangle(verts, faces, f, r, mut best)
+    }
+    best
+}
+
+/// Casts one ray per row of `origins` and `dirs` (three coordinates each). Writes four numbers
+/// per ray to `out`: `t`, `w1`, `w2` and the face index, with `t` infinite and face -1 on a miss.
+pub fn bvh_ray_cast_batch(
+    verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32],
+    origins: [f64], dirs: [f64], mut out: [f64],
+)
+    requires origins.len() % 3 == 0 && dirs.len() == origins.len() && 3 * out.len() == 4 * origins.len()
+{
+    let todo: Vec<u32> = Vec.with_capacity(64)
+    for i in 0..out.len() / 4 {
+        let hit: RayHit = bvh_ray_cast(verts, faces, boxes, links, order, p3(origins, i), p3(dirs, i), mut todo)
+        out[4 * i] = hit.t
+        out[4 * i + 1] = hit.w1
+        out[4 * i + 2] = hit.w2
+        out[4 * i + 3] = if hit.face == NO_FACE { -1.0 } else { hit.face.to_f64() }
+    }
+}
+
+/// The part of a triangle a closest point lies on.
+pub const ON_FACE: u32 = 0
+pub const ON_VERTEX_A: u32 = 1
+pub const ON_VERTEX_B: u32 = 2
+pub const ON_VERTEX_C: u32 = 3
+pub const ON_EDGE_AB: u32 = 4
+pub const ON_EDGE_BC: u32 = 5
+pub const ON_EDGE_CA: u32 = 6
+
+/// The nearest point of a mesh to a query point.
+@derive(Copy)
+pub struct Closest {
+    pub point: Point3
+    /// The squared distance from the query; infinite if the mesh has no triangles.
+    pub dist2: f64
+    /// The triangle the point is on, or `NO_FACE`.
+    pub face: u32
+    /// Which part of that triangle: one of the `ON_*` constants.
+    pub feature: u32
+}
+
+/// A triangle is a sliver, handled by projection, if the squared sine of the angle between
+/// two of its sides is at most this: thinner than about one part in a million. That includes
+/// every triangle with no area, whose plane is meaningless.
+priv const SLIVER: f64 = 1.0e-12
+
+/// Whether the triangle with sides `ab` and `ac` and normal `n = ab x ac` is a sliver.
+@inline
+priv fn is_sliver(ab: Point3, ac: Point3, n: Point3) -> bool {
+    // Written so that a triangle with a side of no length is one.
+    !(dot3(n, n) > SLIVER * dot3(ab, ab) * dot3(ac, ac))
+}
+
+/// The point of segment `a`-`b` nearest to `p`, and which of `at_a`, `at_b` and `between` it is.
+priv fn closest_on_segment(a: Point3, b: Point3, p: Point3, at_a: u32, at_b: u32, between: u32) -> (Point3, u32) {
+    let ab: Point3 = sub3(b, a)
+    let len2: f64 = dot3(ab, ab)
+    if !(len2 > 0.0) { return (a, at_a) }
+    let t: f64 = dot3(sub3(p, a), ab) / len2
+    if t <= 0.0 { return (a, at_a) }
+    if t >= 1.0 { return (b, at_b) }
+    (add3(a, scale3(ab, t)), between)
+}
+
+/// Each cross component is a 2D orientation determinant. Allow for the
+/// rounding of the coordinate differences, products and subtraction before
+/// normalizing. A thin face still has a normal if any component is reliable.
+priv fn face_cross(a: Point3, b: Point3, c: Point3) -> Point3 {
+    let u = sub3(b, a)
+    let v = sub3(c, a)
+    let n = cross3(u, v)
+    let bound = 4.0e-16
+    if n.x.abs() <= bound * ((u.y * v.z).abs() + (u.z * v.y).abs()) &&
+       n.y.abs() <= bound * ((u.z * v.x).abs() + (u.x * v.z).abs()) &&
+       n.z.abs() <= bound * ((u.x * v.y).abs() + (u.y * v.x).abs()) {
+        return Point3 { x: 0.0, y: 0.0, z: 0.0 }
+    }
+    n
+}
+
+/// Test the projection against the three oriented edges without dividing
+/// by a nearly cancelling Gram determinant. A zero normal falls through
+/// to the segment tests, as does a projection on the boundary.
+priv fn closest_on_sliver(a: Point3, b: Point3, c: Point3, p: Point3) -> (Point3, u32) {
+    let n = unit3(face_cross(a, b, c))
+    let q = sub3(p, scale3(n, dot3(sub3(p, a), n)))
+    if dot3(cross3(sub3(b, a), sub3(q, a)), n) > 0.0 &&
+       dot3(cross3(sub3(c, b), sub3(q, b)), n) > 0.0 &&
+       dot3(cross3(sub3(a, c), sub3(q, c)), n) > 0.0 {
+        return (q, ON_FACE)
+    }
+    let (q0, f0) = closest_on_segment(a, b, p, ON_VERTEX_A, ON_VERTEX_B, ON_EDGE_AB)
+    let (q1, f1) = closest_on_segment(b, c, p, ON_VERTEX_B, ON_VERTEX_C, ON_EDGE_BC)
+    let (q2, f2) = closest_on_segment(c, a, p, ON_VERTEX_C, ON_VERTEX_A, ON_EDGE_CA)
+    let e0: f64 = dot3(sub3(p, q0), sub3(p, q0))
+    let e1: f64 = dot3(sub3(p, q1), sub3(p, q1))
+    let e2: f64 = dot3(sub3(p, q2), sub3(p, q2))
+    if e0 <= e1 && e0 <= e2 { return (q0, f0) }
+    if e1 <= e2 { return (q1, f1) }
+    (q2, f2)
+}
+
+/// The point of triangle `a`, `b`, `c` nearest to `p`, and the part of the triangle it is on.
+/// After Ericson, "Real-Time Collision Detection", section 5.1.5, whose formulas divide by the
+/// triangle's area. Thin triangles use the projection test above.
+priv fn closest_on_triangle(a: Point3, b: Point3, c: Point3, p: Point3) -> (Point3, u32) {
+    let ab: Point3 = sub3(b, a)
+    let ac: Point3 = sub3(c, a)
+    if is_sliver(ab, ac, cross3(ab, ac)) { return closest_on_sliver(a, b, c, p) }
+    let ap: Point3 = sub3(p, a)
+    let d1: f64 = dot3(ab, ap)
+    let d2: f64 = dot3(ac, ap)
+    if d1 <= 0.0 && d2 <= 0.0 { return (a, ON_VERTEX_A) }
+    let bp: Point3 = sub3(p, b)
+    let d3: f64 = dot3(ab, bp)
+    let d4: f64 = dot3(ac, bp)
+    if d3 >= 0.0 && d4 <= d3 { return (b, ON_VERTEX_B) }
+    let vc: f64 = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let den: f64 = d1 - d3
+        if !(den > 0.0) { return closest_on_sliver(a, b, c, p) }
+        return (add3(a, scale3(ab, d1 / den)), ON_EDGE_AB)
+    }
+    let cp: Point3 = sub3(p, c)
+    let d5: f64 = dot3(ab, cp)
+    let d6: f64 = dot3(ac, cp)
+    if d6 >= 0.0 && d5 <= d6 { return (c, ON_VERTEX_C) }
+    let vb: f64 = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let den: f64 = d2 - d6
+        if !(den > 0.0) { return closest_on_sliver(a, b, c, p) }
+        return (add3(a, scale3(ac, d2 / den)), ON_EDGE_CA)
+    }
+    let va: f64 = d3 * d6 - d5 * d4
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        let den: f64 = (d4 - d3) + (d5 - d6)
+        if !(den > 0.0) { return closest_on_sliver(a, b, c, p) }
+        return (add3(b, scale3(sub3(c, b), (d4 - d3) / den)), ON_EDGE_BC)
+    }
+    let sum: f64 = va + vb + vc
+    // Underflow or overflow can still leave nothing to divide by.
+    if !(sum > 0.0) || !sum.is_finite() { return closest_on_sliver(a, b, c, p) }
+    let v: f64 = vb / sum
+    let w: f64 = vc / sum
+    (add3(a, add3(scale3(ab, v), scale3(ac, w))), ON_FACE)
+}
+
+/// Updates `best` if triangle `f` has a point nearer to `p`.
+priv fn closest_triangle(verts: [f64], faces: [u32], f: u64, p: Point3, mut best: Closest) {
+    let a: Point3 = p3(verts, faces[3 * f].to_u64())
+    let b: Point3 = p3(verts, faces[3 * f + 1].to_u64())
+    let c: Point3 = p3(verts, faces[3 * f + 2].to_u64())
+    let (q, feature) = closest_on_triangle(a, b, c, p)
+    let diff: Point3 = sub3(p, q)
+    let d2: f64 = dot3(diff, diff)
+    if d2 < best.dist2 {
+        best.point = q
+        best.dist2 = d2
+        best.face = f.to_u32()
+        best.feature = feature
+    }
+}
+
+/// The squared distance from `p` to box `node`; 0 inside it.
+priv fn box_dist2(boxes: [f64], node: u64, p: Point3) -> f64 {
+    let total: f64 = 0.0
+    for k in 0..3 {
+        let x: f64 = axis3(p, k)
+        let lo: f64 = boxes[6 * node + k]
+        let hi: f64 = boxes[6 * node + 3 + k]
+        let gap: f64 = if x < lo { lo - x } else if x > hi { x - hi } else { 0.0 }
+        total += gap * gap
+    }
+    total
+}
+
+/// The point of the mesh nearest to `p`. `todo` is scratch space.
+pub fn bvh_closest(
+    verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32], p: Point3, mut todo: Vec<u32>,
+) -> Closest {
+    let best: Closest = Closest { point: p, dist2: std.f64.INFINITY, face: NO_FACE, feature: ON_FACE }
+    if links.len() == 0 { return best }
+    todo.clear()
+    todo.push(0)
+    while todo.len() > 0 {
+        let node: u64 = todo[todo.len() - 1].to_u64()
+        todo.truncate(todo.len() - 1)
+        if box_dist2(boxes, node, p) >= best.dist2 { continue }
+        let n: u64 = links[2 * node].to_u64()
+        let s: u64 = links[2 * node + 1].to_u64()
+        if n > 0 {
+            for i in s..s + n {
+                closest_triangle(verts, faces, order[i].to_u64(), p, mut best)
+            }
+            continue
+        }
+        let da: f64 = box_dist2(boxes, s, p)
+        let db: f64 = box_dist2(boxes, s + 1, p)
+        if da <= db {
+            if db < best.dist2 { todo.push((s + 1).to_u32()) }
+            if da < best.dist2 { todo.push(s.to_u32()) }
+        } else {
+            if da < best.dist2 { todo.push(s.to_u32()) }
+            if db < best.dist2 { todo.push((s + 1).to_u32()) }
+        }
+    }
+    best
+}
+
+/// `bvh_closest` without the hierarchy: tests every triangle. For checking results.
+pub fn closest_brute(verts: [f64], faces: [u32], p: Point3) -> Closest {
+    let best: Closest = Closest { point: p, dist2: std.f64.INFINITY, face: NO_FACE, feature: ON_FACE }
+    for f in 0..faces.len() / 3 {
+        closest_triangle(verts, faces, f, p, mut best)
+    }
+    best
+}
+
+/// Finds the nearest mesh point to each row of `queries` (three coordinates each). Writes five
+/// numbers per query to `out`: the point, its distance and the face index.
+pub fn bvh_closest_batch(
+    verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32], queries: [f64], mut out: [f64],
+)
+    requires queries.len() % 3 == 0 && 3 * out.len() == 5 * queries.len()
+{
+    let todo: Vec<u32> = Vec.with_capacity(64)
+    for i in 0..out.len() / 5 {
+        let near: Closest = bvh_closest(verts, faces, boxes, links, order, p3(queries, i), mut todo)
+        out[5 * i] = near.point.x
+        out[5 * i + 1] = near.point.y
+        out[5 * i + 2] = near.point.z
+        out[5 * i + 3] = near.dist2.sqrt()
+        out[5 * i + 4] = if near.face == NO_FACE { -1.0 } else { near.face.to_f64() }
+    }
+}
+
+/// What `mesh_normals` learns about a mesh.
+@derive(Copy)
+pub struct MeshInfo {
+    /// Whether every edge is shared by exactly two triangles that run along it in opposite
+    /// directions: the mesh is a closed surface with consistent winding.
+    pub closed: bool
+    /// Six times the enclosed volume: positive if the triangles are counter-clockwise seen from
+    /// outside. Meaningful only for a closed mesh.
+    pub volume6: f64
+}
+
+/// Find the representative vertex, shortening the path on each lookup.
+priv fn component_root(mut parents: [u64], vertex: u64) -> u64 {
+    let v = vertex
+    while parents[v] != v {
+        parents[v] = parents[parents[v]]
+        v = parents[v]
+    }
+    v
+}
+
+/// Use a local tetrahedron apex for each connected component. Measuring
+/// a small component from a distant vertex can cancel its entire volume.
+priv fn component_origins(faces: [u32], mut parents: Vec<u64>, vertex_count: u64) {
+    for v in 0..vertex_count { parents.push(v) }
+    for f in 0..faces.len() / 3 {
+        let root = component_root(mut parents, faces[3 * f].to_u64())
+        for k in 1..3 {
+            let other = component_root(mut parents, faces[3 * f + k].to_u64())
+            if root < other {
+                parents[other] = root
+            } else {
+                parents[root] = other
+                root = other
+            }
+        }
+    }
+}
+
+/// Accumulate (a - origin) dot normal as six products. Subtracting the
+/// coordinates first can erase a small face offset when the tip is far away.
+/// Retain the residuals of both the products and the running sum.
+priv fn add_volume(sum: f64, correction: f64, a: Point3, origin: Point3, normal: Point3) -> (f64, f64) {
+    let total = sum
+    let error = correction
+    for k in 0..3 {
+        let n = axis3(normal, k)
+        let terms: [f64; 2] = [axis3(a, k), -axis3(origin, k)]
+        for x in terms {
+            let product = x * n
+            let next = total + product
+            let added = next - total
+            error += (total - (next - added)) + (product - added)
+            error += x.fma(n, -product)
+            total = next
+        }
+    }
+    (total, error)
+}
+
+/// Computes the angle-weighted pseudonormals that `bvh_signed_distance` needs, after Bærentzen
+/// and Aanæs: for each triangle edge, the sum of the unit normals of the triangles sharing it
+/// (`edge_n`, nine numbers per triangle for edges ab, bc, ca), and for each vertex, the sum of the
+/// unit normals of the triangles around it, weighted by their angle there (`vert_n`, three
+/// numbers per vertex). Zero-area faces contribute nothing. Also reports
+/// whether the mesh is closed.
+pub fn mesh_normals(verts: [f64], faces: [u32], mut edge_n: [f64], mut vert_n: [f64]) -> MeshInfo
+    requires edge_n.len() == 3 * faces.len() && vert_n.len() == verts.len()
+{
+    let nf: u64 = faces.len() / 3
+    for x in mut vert_n { x = 0.0 }
+    for x in mut edge_n { x = 0.0 }
+    let unit: Vec<f64> = Vec.filled(3 * nf, 0.0)
+    // Reuse the edge sort buffer for the component lookup.
+    let keys: Vec<u64> = Vec.with_capacity(3 * nf)
+    component_origins(faces, mut keys, verts.len() / 3)
+    let volume6: f64 = 0.0
+    let correction: f64 = 0.0
+    for f in 0..nf {
+        let ia: u64 = faces[3 * f].to_u64()
+        let ib: u64 = faces[3 * f + 1].to_u64()
+        let ic: u64 = faces[3 * f + 2].to_u64()
+        let a: Point3 = p3(verts, ia)
+        let b: Point3 = p3(verts, ib)
+        let c: Point3 = p3(verts, ic)
+        let normal = face_cross(a, b, c)
+        let tip = component_root(mut keys, ia)
+        // Faces containing the tip span exactly zero volume.
+        if tip != ia && tip != ib && tip != ic {
+            let (sum, error) = add_volume(volume6, correction, a, p3(verts, tip), normal)
+            volume6 = sum
+            correction = error
+        }
+        let n = unit3(normal)
+        unit[3 * f] = n.x
+        unit[3 * f + 1] = n.y
+        unit[3 * f + 2] = n.z
+        add_weighted(mut vert_n, ia, n, corner_angle(a, b, c))
+        add_weighted(mut vert_n, ib, n, corner_angle(b, c, a))
+        add_weighted(mut vert_n, ic, n, corner_angle(c, a, b))
+    }
+    // Pair up the two sides of every edge by sorting edges by their end points.
+    keys.clear()
+    let which: Vec<u32> = Vec.with_capacity(3 * nf)
+    for f in 0..nf {
+        for k in 0..3 {
+            let u: u64 = faces[3 * f + k].to_u64()
+            let w: u64 = faces[3 * f + (k + 1) % 3].to_u64()
+            keys.push(if u < w { (u << 32) | w } else { (w << 32) | u })
+            which.push((3 * f + k).to_u32())
+        }
+    }
+    which.sort_unstable_by { x, y =>
+        let kx: u64 = keys[x.to_u64()]
+        let ky: u64 = keys[y.to_u64()]
+        if kx < ky { Ordering.Less } else if kx > ky { Ordering.Greater } else if x < y { Ordering.Less } else if x > y { Ordering.Greater } else { Ordering.Equal }
+    }
+    let closed: bool = nf > 0
+    let at: u64 = 0
+    while at < which.len() {
+        let run: u64 = at + 1
+        while run < which.len() && keys[which[run].to_u64()] == keys[which[at].to_u64()] { run += 1 }
+        // The pseudonormal of an edge is the sum over the triangles on it.
+        let sum: Point3 = Point3 { x: 0.0, y: 0.0, z: 0.0 }
+        for i in at..run {
+            sum = add3(sum, p3(unit, which[i].to_u64() / 3))
+        }
+        for i in at..run {
+            let e: u64 = which[i].to_u64()
+            edge_n[3 * e] = sum.x
+            edge_n[3 * e + 1] = sum.y
+            edge_n[3 * e + 2] = sum.z
+        }
+        if run - at != 2 {
+            closed = false
+        } else {
+            // The two triangles must traverse the edge in opposite directions.
+            let e0: u64 = which[at].to_u64()
+            let e1: u64 = which[at + 1].to_u64()
+            if faces[e0] == faces[e1] || faces[e0] == faces[e0 - e0 % 3 + (e0 % 3 + 1) % 3] { closed = false }
+        }
+        at = run
+    }
+    MeshInfo { closed, volume6: volume6 + correction }
+}
+
+/// The angle at `a` in triangle `a`, `b`, `c`.
+priv fn corner_angle(a: Point3, b: Point3, c: Point3) -> f64 {
+    let u: Point3 = sub3(b, a)
+    let v: Point3 = sub3(c, a)
+    let x: Point3 = cross3(u, v)
+    std.f64.atan2(dot3(x, x).sqrt(), dot3(u, v))
+}
+
+priv fn add_weighted(mut xs: [f64], i: u64, n: Point3, w: f64) {
+    xs[3 * i] += n.x * w
+    xs[3 * i + 1] += n.y * w
+    xs[3 * i + 2] += n.z * w
+}
+
+/// The pseudonormal of the part of triangle `face` that a closest point lies on.
+priv fn feature_normal(verts: [f64], faces: [u32], edge_n: [f64], vert_n: [f64], near: Closest) -> Point3 {
+    let f: u64 = near.face.to_u64()
+    if near.feature == ON_FACE {
+        let a: Point3 = p3(verts, faces[3 * f].to_u64())
+        let b: Point3 = p3(verts, faces[3 * f + 1].to_u64())
+        let c: Point3 = p3(verts, faces[3 * f + 2].to_u64())
+        return face_cross(a, b, c)
+    }
+    if near.feature <= ON_VERTEX_C {
+        return p3(vert_n, faces[3 * f + (near.feature - ON_VERTEX_A).to_u64()].to_u64())
+    }
+    p3(edge_n, 3 * f + (near.feature - ON_EDGE_AB).to_u64())
+}
+
+/// The nearest mesh point to `p`, and the distance to it with a sign: negative inside the mesh,
+/// positive outside. The mesh must be closed and `edge_n`, `vert_n` come from `mesh_normals`.
+/// Pass `inward` if the triangles are clockwise seen from outside.
+pub fn bvh_signed_distance(
+    verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32],
+    edge_n: [f64], vert_n: [f64], inward: bool, p: Point3, mut todo: Vec<u32>,
+) -> (Closest, f64) {
+    let near: Closest = bvh_closest(verts, faces, boxes, links, order, p, mut todo)
+    if near.face == NO_FACE { return (near, std.f64.INFINITY) }
+    let dist: f64 = near.dist2.sqrt()
+    let n: Point3 = feature_normal(verts, faces, edge_n, vert_n, near)
+    let s: f64 = dot3(sub3(p, near.point), n)
+    let outside: bool = if inward { s < 0.0 } else { s > 0.0 }
+    (near, if outside || s == 0.0 { dist } else { -dist })
+}
+
+/// `bvh_signed_distance` for each row of `queries`. Writes five numbers per query to `out`: the
+/// nearest point, the signed distance and the face index.
+pub fn bvh_signed_distance_batch(
+    verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32],
+    edge_n: [f64], vert_n: [f64], inward: bool, queries: [f64], mut out: [f64],
+)
+    requires queries.len() % 3 == 0 && 3 * out.len() == 5 * queries.len()
+{
+    let todo: Vec<u32> = Vec.with_capacity(64)
+    for i in 0..out.len() / 5 {
+        let (near, signed) = bvh_signed_distance(
+            verts, faces, boxes, links, order, edge_n, vert_n, inward, p3(queries, i), mut todo,
+        )
+        out[5 * i] = near.point.x
+        out[5 * i + 1] = near.point.y
+        out[5 * i + 2] = near.point.z
+        out[5 * i + 3] = signed
+        out[5 * i + 4] = if near.face == NO_FACE { -1.0 } else { near.face.to_f64() }
+    }
+}

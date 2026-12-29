@@ -1,0 +1,29 @@
+namespace incantation.triangulation
+
+test "batch predicates agree with single calls" (seed: u64) {
+    let n: u64 = 10000
+    let a: Vec<f64> = grid_points(seed + 70, n, 6)
+    let b: Vec<f64> = grid_points(seed + 71, n, 6)
+    let c: Vec<f64> = grid_points(seed + 72, n, 6)
+    let d: Vec<f64> = grid_points(seed + 73, n, 6)
+    let o: Vec<i8> = Vec.filled(n, 9)
+    let k: Vec<i8> = Vec.filled(n, 9)
+    orient2d_batch(a, b, c, mut o)
+    incircle_batch(a, b, c, d, mut k)
+    let zeros: u64 = 0
+    for i in 0..n {
+        let j: u64 = 2 * i
+        assert o[i].to_i32() == orient2d_xy(a[j], a[j + 1], b[j], b[j + 1], c[j], c[j + 1])
+        assert k[i].to_i32() == incircle_xy(a[j], a[j + 1], b[j], b[j + 1], c[j], c[j + 1], d[j], d[j + 1])
+        if o[i] == 0 { zeros += 1 }
+    }
+    assert zeros > 0
+}
+
+test "batch predicates accept no rows" {
+    let none: Vec<f64> = []
+    let out: Vec<i8> = []
+    orient2d_batch(none, none, none, mut out)
+    incircle_batch(none, none, none, none, mut out)
+    assert out.len() == 0
+}

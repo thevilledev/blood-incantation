@@ -1,0 +1,191 @@
+/// Shared helpers for the triangulation tests: point generators and invariant checks.
+namespace incantation.triangulation
+
+/// `n` points with integer coordinates from 0 to `span - 1`: many coincide, line up or share
+/// circles.
+priv fn grid_points(seed: u64, n: u64, span: u64) -> Vec<f64> {
+    let r = std.rand.seeded(seed)
+    let xy: Vec<f64> = Vec.with_capacity(2 * n)
+    for _ in 0..n {
+        xy.push(r.below(span).to_f64())
+        xy.push(r.below(span).to_f64())
+    }
+    xy
+}
+
+/// `n` points spread evenly over a square of side `scale`.
+priv fn uniform_points(seed: u64, n: u64, scale: f64) -> Vec<f64> {
+    let r = std.rand.seeded(seed)
+    let xy: Vec<f64> = Vec.with_capacity(2 * n)
+    for _ in 0..n {
+        xy.push(r.range_f64(-1.0, 1.0) * scale)
+        xy.push(r.range_f64(-1.0, 1.0) * scale)
+    }
+    xy
+}
+
+/// `n` points near one circle, as close to it as rounding allows.
+priv fn circle_points(seed: u64, n: u64) -> Vec<f64> {
+    let r = std.rand.seeded(seed)
+    let xy: Vec<f64> = Vec.with_capacity(2 * n)
+    for _ in 0..n {
+        let (sn, cs) = std.f64.sin_cos(r.range_f64(0.0, std.f64.TAU))
+        xy.push(3.0 + 2.0 * cs)
+        xy.push(-1.0 + 2.0 * sn)
+    }
+    xy
+}
+
+/// Every point of a `w` by `h` lattice.
+priv fn lattice(w: u64, h: u64) -> Vec<f64> {
+    let xy: Vec<f64> = Vec.with_capacity(2 * w * h)
+    for j in 0..h {
+        for i in 0..w {
+            xy.push(i.to_f64())
+            xy.push(j.to_f64())
+        }
+    }
+    xy
+}
+
+/// Twice the signed area of triangle `a`, `b`, `c`, exact for small integer coordinates.
+priv fn area2(xy: [f64], a: u32, b: u32, c: u32) -> i64 {
+    let ax: i64 = xy[2 * a.to_u64()].to_i64()
+    let ay: i64 = xy[2 * a.to_u64() + 1].to_i64()
+    let bx: i64 = xy[2 * b.to_u64()].to_i64()
+    let by: i64 = xy[2 * b.to_u64() + 1].to_i64()
+    let cx: i64 = xy[2 * c.to_u64()].to_i64()
+    let cy: i64 = xy[2 * c.to_u64() + 1].to_i64()
+    (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+}
+
+/// 0 if `hull` is the convex hull of `xy`, otherwise a code for the first rule it breaks.
+priv fn hull_fault(xy: [f64], hull: [u32]) -> u64 {
+    let n: u64 = xy.len() / 2
+    let h: u64 = hull.len()
+    if h < 3 { return 0 }
+    for i in 0..h {
+        let a: u32 = hull[i]
+        let b: u32 = hull[(i + 1) % h]
+        let c: u32 = hull[(i + 2) % h]
+        // Every corner turns left.
+        if orient_idx(xy, a, b, c) <= 0 { return 1 }
+        // No point is outside any edge.
+        for p in 0..n {
+            if orient_idx(xy, a, b, p.to_u32()) < 0 { return 2 }
+        }
+    }
+    // It starts at the leftmost point, lowest first.
+    for p in 0..n {
+        if cmp_lex(xy, p.to_u32(), hull[0]) is .Less && !same_point(xy, p.to_u32(), hull[0]) { return 3 }
+    }
+    0
+}
+
+@inline
+priv fn is_ghost(t: Triangulation, c: u64) -> bool {
+    t.v[c] == GHOST || t.v[c + 1] == GHOST || t.v[c + 2] == GHOST
+}
+
+/// 0 if the mesh is a sound triangulation of `xy` that is Delaunay away from its constraints,
+/// otherwise a code for the first rule it breaks.
+priv fn mesh_fault(t: Triangulation, xy: [f64]) -> u64 {
+    let n: u64 = xy.len() / 2
+    if t.v.len() % 3 != 0 || t.adj.len() != t.v.len() || t.con.len() != t.v.len() { return 1 }
+    if t.v.len() == 0 { return 0 }
+    let ghosts: u64 = 0
+    let c: u64 = 0
+    while c < t.v.len() {
+        let g: u64 = 0
+        for k in 0..3 {
+            if t.v[c + k] == GHOST { g += 1 }
+        }
+        if g > 1 { return 2 }
+        ghosts += g
+        // Real triangles turn counter-clockwise.
+        if g == 0 && orient_idx(xy, t.v[c], t.v[c + 1], t.v[c + 2]) <= 0 { return 3 }
+        for k in 0..3 {
+            let e: u64 = c + k
+            let f: u64 = t.adj[e].to_u64()
+            // Both sides agree on the edge and its constraint.
+            if f >= t.v.len() || t.adj[f].to_u64() != e || f - f % 3 == c { return 4 }
+            if t.v[next(e)] != t.v[prev(f)] || t.v[prev(e)] != t.v[next(f)] { return 5 }
+            if t.con[e] != t.con[f] { return 6 }
+            let p: u32 = t.v[e]
+            let a: u32 = t.v[next(e)]
+            let b: u32 = t.v[prev(e)]
+            let d: u32 = t.v[f]
+            if p == GHOST {
+                // A hull edge: its other side is real, and no point lies beyond it.
+                if d == GHOST { return 7 }
+                for q in 0..n {
+                    if orient_idx(xy, a, b, q.to_u32()) > 0 { return 8 }
+                }
+            } else if a != GHOST && b != GHOST && d != GHOST && t.con[e] == 0 {
+                // An inner edge: the far vertex is not inside this triangle's circle.
+                let i: u64 = 2 * p.to_u64()
+                let j: u64 = 2 * a.to_u64()
+                let l: u64 = 2 * b.to_u64()
+                let m: u64 = 2 * d.to_u64()
+                if incircle_xy(xy[i], xy[i + 1], xy[j], xy[j + 1], xy[l], xy[l + 1], xy[m], xy[m + 1]) > 0 {
+                    return 9
+                }
+            }
+        }
+        c += 3
+    }
+    if ghosts != t.ghosts { return 10 }
+    // Euler's formula for a triangulated disc.
+    let used: u64 = n - t.dups
+    if t.triangle_count() + ghosts + 2 != 2 * used { return 11 }
+    for i in 0..n {
+        let q: u32 = t.canon[i]
+        if q.to_u64() > i || t.canon[q.to_u64()] != q || !same_point(xy, i.to_u32(), q) { return 12 }
+        let at: u32 = t.corner_of[q.to_u64()]
+        if at == GHOST || t.v[at.to_u64()] != q { return 13 }
+        if q.to_u64() != i && t.corner_of[i] != GHOST { return 14 }
+    }
+    0
+}
+
+/// Whether no point lies strictly inside the circle of any triangle. Slow: for small inputs.
+priv fn circles_empty(t: Triangulation, xy: [f64]) -> bool {
+    let n: u64 = xy.len() / 2
+    let c: u64 = 0
+    while c < t.v.len() {
+        if !is_ghost(t, c) {
+            let i: u64 = 2 * t.v[c].to_u64()
+            let j: u64 = 2 * t.v[c + 1].to_u64()
+            let l: u64 = 2 * t.v[c + 2].to_u64()
+            for q in 0..n {
+                if incircle_xy(xy[i], xy[i + 1], xy[j], xy[j + 1], xy[l], xy[l + 1], xy[2 * q], xy[2 * q + 1]) > 0 {
+                    return false
+                }
+            }
+        }
+        c += 3
+    }
+    true
+}
+
+/// Twice the total area of the triangles, for integer coordinates.
+priv fn mesh_area2(t: Triangulation, xy: [f64]) -> i64 {
+    let total: i64 = 0
+    let c: u64 = 0
+    while c < t.v.len() {
+        if !is_ghost(t, c) { total += area2(xy, t.v[c], t.v[c + 1], t.v[c + 2]) }
+        c += 3
+    }
+    total
+}
+
+/// Twice the area of the convex hull, for integer coordinates.
+priv fn hull_area2(xy: [f64]) -> i64 {
+    let hull: Vec<u32> = convex_hull(xy)
+    let total: i64 = 0
+    if hull.len() < 3 { return 0 }
+    for i in 1..hull.len() - 1 {
+        total += area2(xy, hull[0], hull[i], hull[i + 1])
+    }
+    total
+}

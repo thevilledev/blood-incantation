@@ -1,0 +1,246 @@
+/// Predicate signs against exact rational arithmetic.
+namespace incantation.triangulation
+
+priv fn q(x: f64) -> rational.Rational {
+    rational.Rational.from_f64(x) ?? rational.Rational.zero()
+}
+
+priv fn orient_oracle(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> i32 {
+    let l = q(ax).sub(q(cx)).mul(q(by).sub(q(cy)))
+    let r = q(ay).sub(q(cy)).mul(q(bx).sub(q(cx)))
+    l.sub(r).signum().to_i32()
+}
+
+priv fn incircle_oracle(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, dx: f64, dy: f64) -> i32 {
+    let adx = q(ax).sub(q(dx))
+    let ady = q(ay).sub(q(dy))
+    let bdx = q(bx).sub(q(dx))
+    let bdy = q(by).sub(q(dy))
+    let cdx = q(cx).sub(q(dx))
+    let cdy = q(cy).sub(q(dy))
+    let alift = adx.mul(adx).add(ady.mul(ady))
+    let blift = bdx.mul(bdx).add(bdy.mul(bdy))
+    let clift = cdx.mul(cdx).add(cdy.mul(cdy))
+    let ta = alift.mul(bdx.mul(cdy).sub(cdx.mul(bdy)))
+    let tb = blift.mul(cdx.mul(ady).sub(adx.mul(cdy)))
+    let tc = clift.mul(adx.mul(bdy).sub(bdx.mul(ady)))
+    ta.add(tb).add(tc).signum().to_i32()
+}
+
+/// 2^k for k from -1022 to 1023.
+priv fn pow2(k: i64) -> f64 {
+    std.f64.from_bits((1023 + k).to_u64() << 52)
+}
+
+/// `x` moved `k` representable values up (down if `k` is negative). Zero stays zero.
+priv fn nudge(x: f64, k: i64) -> f64 {
+    if x == 0.0 { return x }
+    let bits: i64 = x.to_bits().to_i64()
+    if x > 0.0 { std.f64.from_bits((bits + k).to_u64()) } else { std.f64.from_bits((bits - k).to_u64()) }
+}
+
+priv fn check_orient(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> bool {
+    let want: i32 = orient_oracle(ax, ay, bx, by, cx, cy)
+    orient2d_xy(ax, ay, bx, by, cx, cy) == want && orient2d_exact(ax, ay, bx, by, cx, cy) == want
+}
+
+priv fn check_incircle(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, dx: f64, dy: f64) -> bool {
+    let want: i32 = incircle_oracle(ax, ay, bx, by, cx, cy, dx, dy)
+    incircle_xy(ax, ay, bx, by, cx, cy, dx, dy) == want && incircle_exact(ax, ay, bx, by, cx, cy, dx, dy) == want
+}
+
+test "orient2d knows left from right" {
+    assert orient2d(Point2 { x: 0.0, y: 0.0 }, Point2 { x: 1.0, y: 0.0 }, Point2 { x: 0.0, y: 1.0 }) == 1
+    assert orient2d(Point2 { x: 0.0, y: 0.0 }, Point2 { x: 0.0, y: 1.0 }, Point2 { x: 1.0, y: 0.0 }) == -1
+    assert orient2d(Point2 { x: 0.0, y: 0.0 }, Point2 { x: 1.0, y: 1.0 }, Point2 { x: 2.0, y: 2.0 }) == 0
+}
+
+test "incircle knows inside from outside" {
+    let a = Point2 { x: 0.0, y: 0.0 }
+    let b = Point2 { x: 1.0, y: 0.0 }
+    let c = Point2 { x: 0.0, y: 1.0 }
+    assert incircle(a, b, c, Point2 { x: 0.5, y: 0.5 }) == 1
+    assert incircle(a, b, c, Point2 { x: 2.0, y: 2.0 }) == -1
+    assert incircle(a, b, c, Point2 { x: 1.0, y: 1.0 }) == 0
+    assert incircle(a, c, b, Point2 { x: 0.5, y: 0.5 }) == -1
+}
+
+test "orient2d resolves the classic near-collinear grid" {
+    // Kettner et al., "Classroom examples of robustness problems": plain floating point gets
+    // many of these wrong.
+    for i in 0..32i64 {
+        for j in 0..32i64 {
+            let px: f64 = nudge(0.5, i)
+            let py: f64 = nudge(0.5, j)
+            assert check_orient(px, py, 12.0, 12.0, 24.0, 24.0)
+        }
+    }
+}
+
+test "orient2d matches the oracle on random points" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    for _ in 0..300 {
+        let s: f64 = pow2(r.range_i64(-190, 190))
+        assert check_orient(
+            r.range_f64(-1.0, 1.0) * s, r.range_f64(-1.0, 1.0) * s,
+            r.range_f64(-1.0, 1.0) * s, r.range_f64(-1.0, 1.0) * s,
+            r.range_f64(-1.0, 1.0) * s, r.range_f64(-1.0, 1.0) * s,
+        )
+    }
+}
+
+test "orient2d matches the oracle on near-collinear points" (seed: u64) {
+    let r = std.rand.seeded(seed + 100)
+    for _ in 0..300 {
+        let s: f64 = pow2(r.range_i64(-180, 180))
+        let ax: f64 = r.range_f64(-1.0, 1.0) * s
+        let ay: f64 = r.range_f64(-1.0, 1.0) * s
+        let bx: f64 = r.range_f64(-1.0, 1.0) * s
+        let by: f64 = r.range_f64(-1.0, 1.0) * s
+        let t: f64 = r.range_f64(-2.0, 3.0)
+        let cx: f64 = nudge(ax + t * (bx - ax), r.range_i64(-3, 4))
+        let cy: f64 = nudge(ay + t * (by - ay), r.range_i64(-3, 4))
+        assert check_orient(ax, ay, bx, by, cx, cy)
+    }
+}
+
+test "orient2d matches the oracle on collinear integer points" (seed: u64) {
+    let r = std.rand.seeded(seed + 200)
+    for _ in 0..300 {
+        let s: f64 = pow2(r.range_i64(-150, 150))
+        let ox: f64 = r.range_i64(-1000, 1000).to_f64()
+        let oy: f64 = r.range_i64(-1000, 1000).to_f64()
+        let ux: f64 = r.range_i64(-50, 50).to_f64()
+        let uy: f64 = r.range_i64(-50, 50).to_f64()
+        let i: f64 = r.range_i64(-40, 40).to_f64()
+        let j: f64 = r.range_i64(-40, 40).to_f64()
+        let k: f64 = r.range_i64(-40, 40).to_f64()
+        let ax: f64 = (ox + i * ux) * s
+        let ay: f64 = (oy + i * uy) * s
+        let bx: f64 = (ox + j * ux) * s
+        let by: f64 = (oy + j * uy) * s
+        let cx: f64 = (ox + k * ux) * s
+        let cy: f64 = (oy + k * uy) * s
+        assert orient2d_xy(ax, ay, bx, by, cx, cy) == 0
+        assert check_orient(ax, ay, bx, by, cx, cy)
+    }
+}
+
+test "orient2d matches the oracle when coordinates differ hugely in size" (seed: u64) {
+    let r = std.rand.seeded(seed + 300)
+    for _ in 0..300 {
+        let ax: f64 = r.range_f64(-1.0, 1.0) * pow2(r.range_i64(-199, 199))
+        let ay: f64 = r.range_f64(-1.0, 1.0) * pow2(r.range_i64(-199, 199))
+        let bx: f64 = r.range_f64(-1.0, 1.0) * pow2(r.range_i64(-199, 199))
+        let by: f64 = r.range_f64(-1.0, 1.0) * pow2(r.range_i64(-199, 199))
+        let t: f64 = r.range_f64(-2.0, 3.0)
+        let cx: f64 = nudge(ax + t * (bx - ax), r.range_i64(-2, 3))
+        let cy: f64 = nudge(ay + t * (by - ay), r.range_i64(-2, 3))
+        assert check_orient(ax, ay, bx, by, cx, cy)
+    }
+}
+
+test "orient2d is exact at the ends of the supported range" {
+    let big: f64 = MAX_COORD
+    let tiny: f64 = MIN_COORD
+    assert check_orient(big, big, -big, -big, tiny, tiny)
+    assert check_orient(big, big, -big, -big, tiny, -tiny)
+    assert check_orient(big, tiny, -big, -tiny, tiny, 0.0)
+    assert check_orient(big, tiny, -big, -tiny, 0.0, 0.0)
+    assert check_orient(nudge(big, -1), big, big, nudge(big, -1), -big, -big)
+    assert check_orient(tiny, tiny, nudge(tiny, 1), nudge(tiny, 1), nudge(tiny, 2), nudge(tiny, 2))
+    assert check_orient(tiny, tiny, nudge(tiny, 1), nudge(tiny, 2), nudge(tiny, 2), nudge(tiny, 3))
+}
+
+test "incircle matches the oracle on random points" (seed: u64) {
+    let r = std.rand.seeded(seed + 400)
+    for _ in 0..200 {
+        let s: f64 = pow2(r.range_i64(-190, 190))
+        assert check_incircle(
+            r.range_f64(-1.0, 1.0) * s, r.range_f64(-1.0, 1.0) * s,
+            r.range_f64(-1.0, 1.0) * s, r.range_f64(-1.0, 1.0) * s,
+            r.range_f64(-1.0, 1.0) * s, r.range_f64(-1.0, 1.0) * s,
+            r.range_f64(-1.0, 1.0) * s, r.range_f64(-1.0, 1.0) * s,
+        )
+    }
+}
+
+test "incircle matches the oracle on near-cocircular points" (seed: u64) {
+    let r = std.rand.seeded(seed + 500)
+    for _ in 0..200 {
+        let s: f64 = pow2(r.range_i64(-180, 180))
+        let ox: f64 = r.range_f64(-10.0, 10.0)
+        let oy: f64 = r.range_f64(-10.0, 10.0)
+        let rad: f64 = r.range_f64(0.1, 5.0)
+        let xs: [f64; 8] = [0.0; 8]
+        for k in 0..4 {
+            let (sn, cs) = std.f64.sin_cos(r.range_f64(0.0, std.f64.TAU))
+            xs[2 * k] = nudge((ox + rad * cs) * s, r.range_i64(-2, 3))
+            xs[2 * k + 1] = nudge((oy + rad * sn) * s, r.range_i64(-2, 3))
+        }
+        assert check_incircle(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6], xs[7])
+    }
+}
+
+priv const CIRCLE25: [f64; 24] = [
+    5.0, 0.0, 4.0, 3.0, 3.0, 4.0, 0.0, 5.0, -3.0, 4.0, -4.0, 3.0,
+    -5.0, 0.0, -4.0, -3.0, -3.0, -4.0, 0.0, -5.0, 3.0, -4.0, 4.0, -3.0,
+]
+
+test "incircle matches the oracle on cocircular integer points" (seed: u64) {
+    let r = std.rand.seeded(seed + 600)
+    for _ in 0..200 {
+        let s: f64 = pow2(r.range_i64(-150, 150))
+        let ox: f64 = r.range_i64(-100000, 100000).to_f64()
+        let oy: f64 = r.range_i64(-100000, 100000).to_f64()
+        let xs: [f64; 8] = [0.0; 8]
+        for k in 0..4 {
+            let i: u64 = r.below(12)
+            xs[2 * k] = (ox + CIRCLE25[2 * i]) * s
+            xs[2 * k + 1] = (oy + CIRCLE25[2 * i + 1]) * s
+        }
+        assert incircle_xy(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6], xs[7]) == 0
+        assert check_incircle(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6], xs[7])
+        // One point moved off the circle by the smallest step.
+        let moved: f64 = nudge(xs[6], r.range_i64(-1, 2))
+        assert check_incircle(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], moved, xs[7])
+    }
+}
+
+test "incircle matches the oracle when coordinates differ hugely in size" (seed: u64) {
+    let r = std.rand.seeded(seed + 700)
+    for _ in 0..200 {
+        let xs: [f64; 8] = [0.0; 8]
+        for k in 0..8 {
+            xs[k] = r.range_f64(-1.0, 1.0) * pow2(r.range_i64(-199, 199))
+        }
+        assert check_incircle(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6], xs[7])
+    }
+}
+
+test "incircle is exact at the ends of the supported range" {
+    let big: f64 = MAX_COORD
+    let tiny: f64 = MIN_COORD
+    assert check_incircle(big, 0.0, 0.0, big, -big, 0.0, 0.0, -big)
+    assert check_incircle(big, 0.0, 0.0, big, -big, 0.0, tiny, -big)
+    assert check_incircle(big, tiny, tiny, big, -big, tiny, tiny, nudge(-big, 1))
+    assert check_incircle(tiny, 0.0, 0.0, tiny, -tiny, 0.0, 0.0, -tiny)
+    assert check_incircle(tiny, 0.0, 0.0, tiny, -tiny, 0.0, 0.0, nudge(-tiny, 1))
+    assert check_incircle(big, big, -big, big, -big, -big, tiny, tiny)
+    assert check_incircle(big, big, -big, big, -big, -big, big, nudge(-big, -1))
+}
+
+test "coord_ok accepts zero and the supported range only" {
+    assert coord_ok(0.0)
+    assert coord_ok(-0.0)
+    assert coord_ok(1.0)
+    assert coord_ok(-MAX_COORD)
+    assert coord_ok(MIN_COORD)
+    assert !coord_ok(MAX_COORD * 2.0)
+    assert !coord_ok(MIN_COORD / 2.0)
+    assert !coord_ok(std.f64.NAN)
+    assert !coord_ok(std.f64.INFINITY)
+    assert !coord_ok(std.f64.NEG_INFINITY)
+    let xs: Vec<f64> = [0.0, 1.0, std.f64.NAN, 2.0]
+    assert first_bad_coord(xs) == 2
+}

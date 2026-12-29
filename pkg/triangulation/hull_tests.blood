@@ -1,0 +1,105 @@
+namespace incantation.triangulation
+
+test "hull of nothing is empty" {
+    let xy: Vec<f64> = []
+    assert convex_hull(xy).len() == 0
+}
+
+test "hull of one point is that point" {
+    let xy: Vec<f64> = [3.0, 4.0]
+    assert convex_hull(xy) == [0u32]
+}
+
+test "hull of coinciding points is the first of them" {
+    let xy: Vec<f64> = [3.0, 4.0, 3.0, 4.0, 3.0, 4.0]
+    assert convex_hull(xy) == [0u32]
+}
+
+test "hull of points on a line is its two ends" {
+    let xy: Vec<f64> = [2.0, 2.0, 0.0, 0.0, 3.0, 3.0, 1.0, 1.0, 3.0, 3.0]
+    assert convex_hull(xy) == [1u32, 2u32]
+}
+
+test "hull of a square with extras is its four corners, counter-clockwise" {
+    // Corners, an edge midpoint, a centre point and a repeated corner.
+    let xy: Vec<f64> = [1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.5, 0.0, 0.5, 0.5, 0.0, 0.0]
+    assert convex_hull(xy) == [1u32, 3u32, 0u32, 2u32]
+}
+
+test "hull is convex and contains every grid point" (seed: u64) {
+    let xy: Vec<f64> = grid_points(seed, 200, 12)
+    let hull: Vec<u32> = convex_hull(xy)
+    assert hull_fault(xy, hull) == 0
+}
+
+test "hull is convex and contains every scattered point" (seed: u64) {
+    let scale: f64 = if seed % 3 == 0 { 1.0e55 } else if seed % 3 == 1 { 1.0e-55 } else { 1.0 }
+    let xy: Vec<f64> = uniform_points(seed, 300, scale)
+    let hull: Vec<u32> = convex_hull(xy)
+    assert hull.len() >= 3
+    assert hull_fault(xy, hull) == 0
+}
+
+test "hull keeps every point of a near-circle that is a corner" (seed: u64) {
+    let xy: Vec<f64> = circle_points(seed, 100)
+    let hull: Vec<u32> = convex_hull(xy)
+    assert hull_fault(xy, hull) == 0
+}
+
+/// The hull without the filter: the reference the filtered one must equal exactly.
+priv fn hull_plain(xy: [f64]) -> Vec<u32> {
+    chain(xy, sorted_unique(xy))
+}
+
+test "the filter never changes the hull" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    for round in 0..60 {
+        let n: u64 = r.below(400)
+        let xy: Vec<f64> = Vec.with_capacity(2 * n)
+        // Small grids give many ties, duplicates and collinear runs; wide ranges give few.
+        let span: i64 = if round % 3 == 0 { 3 } else if round % 3 == 1 { 12 } else { 1000000 }
+        for _ in 0..2 * n { xy.push(r.range_i64(-span, span).to_f64()) }
+        assert convex_hull(xy) == hull_plain(xy)
+    }
+}
+
+test "the filter copes with points on a line, on a circle and all equal" {
+    let line: Vec<f64> = []
+    let same: Vec<f64> = []
+    for i in 0..100 {
+        line.push(i.to_f64())
+        line.push(2.0 * i.to_f64() - 7.0)
+        same.push(3.0)
+        same.push(4.0)
+    }
+    assert convex_hull(line) == [0, 99]
+    assert convex_hull(same) == [0]
+    // The 36 integer points on the circle of radius 65: every one is a corner.
+    let legs: [f64; 8] = [16.0, 63.0, 33.0, 56.0, 25.0, 60.0, 39.0, 52.0]
+    let ring: Vec<f64> = [65.0, 0.0, -65.0, 0.0, 0.0, 65.0, 0.0, -65.0]
+    for k in 0..4 {
+        let a: f64 = legs[2 * k]
+        let b: f64 = legs[2 * k + 1]
+        let signs: [f64; 2] = [1.0, -1.0]
+        for i in 0..2 {
+            for j in 0..2 {
+                ring.push(signs[i] * a)
+                ring.push(signs[j] * b)
+                ring.push(signs[i] * b)
+                ring.push(signs[j] * a)
+            }
+        }
+    }
+    assert ring.len() == 72
+    assert convex_hull(ring) == hull_plain(ring)
+    assert convex_hull(ring).len() == 36
+    // A square's corners, each many times over, with its centre.
+    let square: Vec<f64> = []
+    for i in 0..80 {
+        square.push(if i % 4 == 0 || i % 4 == 3 { 0.0 } else { 5.0 })
+        square.push(if i % 4 < 2 { 0.0 } else { 5.0 })
+    }
+    square.push(2.5)
+    square.push(2.5)
+    assert convex_hull(square) == [0, 1, 2, 3]
+}

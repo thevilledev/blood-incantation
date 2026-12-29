@@ -70,6 +70,16 @@ Lock {
       caps: [.Stdio]
     }
     LockedDep {
+      name: "rational"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.25"
+      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
+      hash: "blake3:5c5aac0816abd64546a423568e26cbb203666e293170bf1ff48c32d0eb4c7ee3"
+      path: "pkg/rational"
+      test_only: true
+    }
+    LockedDep {
       name: "regex"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

@@ -1,0 +1,16 @@
+namespace incantation.bvh
+
+/// A point in space.
+@derive(Copy, Eq)
+pub struct Point3 {
+    pub x: f64
+    pub y: f64
+    pub z: f64
+}
+
+/// An axis-aligned box. Empty when `lo.x > hi.x`.
+@derive(Copy, Eq)
+pub struct Box3 {
+    pub lo: Point3
+    pub hi: Point3
+}

@@ -213,3 +213,20 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Geometry references
+
+The triangulation and BVH packages implement algorithms from these publications.
+
+- Exact predicates: J. R. Shewchuk, "Adaptive Precision Floating-Point Arithmetic and Fast Robust
+  Geometric Predicates", Discrete & Computational Geometry 18(3), 1997.
+- Convex hull: A. M. Andrew, "Another efficient algorithm for convex hulls in two dimensions",
+  Information Processing Letters 9(5), 1979; with the filter of S. G. Akl and G. T. Toussaint,
+  "A fast convex hull algorithm", Information Processing Letters 7(5), 1978.
+- Constrained Delaunay triangulation: S. W. Sloan, "A fast algorithm for generating constrained
+  Delaunay triangulations", Computers & Structures 47(3), 1993.
+- Ray-triangle intersection: S. Woop, C. Benthin and I. Wald, "Watertight Ray/Triangle
+  Intersection", Journal of Computer Graphics Techniques 2(1), 2013.
+- Signed distance: J. A. Bærentzen and H. Aanæs, "Signed distance computation using the angle
+  weighted pseudonormal", IEEE Transactions on Visualization and Computer Graphics 11(3), 2005.
+- Closest point on a triangle: C. Ericson, "Real-Time Collision Detection", 2005, section 5.1.5.

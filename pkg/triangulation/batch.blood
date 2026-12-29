@@ -1,0 +1,24 @@
+/// Predicates over many inputs at once.
+namespace incantation.triangulation
+
+/// `orient2d` for each row: `out[i]` is the orientation of points `i` of `a`, `b` and `c`, which
+/// hold interleaved `x, y` coordinates.
+pub fn orient2d_batch(a: [f64], b: [f64], c: [f64], mut out: [i8])
+    requires a.len() == 2 * out.len() && b.len() == a.len() && c.len() == a.len()
+{
+    for j in 0..out.len() {
+        let i: u64 = 2 * j
+        out[j] = orient2d_xy(a[i], a[i + 1], b[i], b[i + 1], c[i], c[i + 1]).to_i8()
+    }
+}
+
+/// `incircle` for each row: `out[i]` says where point `i` of `d` lies relative to the circle
+/// through points `i` of `a`, `b` and `c`.
+pub fn incircle_batch(a: [f64], b: [f64], c: [f64], d: [f64], mut out: [i8])
+    requires a.len() == 2 * out.len() && b.len() == a.len() && c.len() == a.len() && d.len() == a.len()
+{
+    for j in 0..out.len() {
+        let i: u64 = 2 * j
+        out[j] = incircle_xy(a[i], a[i + 1], b[i], b[i + 1], c[i], c[i + 1], d[i], d[i + 1]).to_i8()
+    }
+}
