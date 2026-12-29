@@ -1,0 +1,97 @@
+/// Two-body dynamics in a right-handed inertial frame. Angles in radians.
+/// Elements are p, e, inclination, node longitude, periapsis argument,
+/// true anomaly. The semi-latus rectum p remains finite at e = 1.
+namespace incantation.orbit
+
+priv const TAU: f64 = 6.283185307179586
+
+priv fn valid(values: [f64], mu: f64) -> bool {
+    if values.len() != 6 || !mu.is_finite() || mu <= 0.0 { return false }
+    for x in values { if !x.is_finite() { return false } }
+    true
+}
+
+priv fn rotate(x: f64, y: f64, i: f64, node: f64, arg: f64) -> incantation.geometry3d.V {
+    let (s,c) = arg.sin_cos()
+    let (sn,cn) = node.sin_cos()
+    let (si,ci) = i.sin_cos()
+    let u = c*x-s*y
+    let v = s*x+c*y
+    incantation.geometry3d.V { x: cn*u-sn*ci*v, y: sn*u+cn*ci*v, z: si*v }
+}
+
+pub fn state(elements: [f64], mu: f64, mut out: [f64]) -> bool {
+    if !valid(elements,mu) || out.len() != 6 { return false }
+    let p = elements[0]
+    let e = elements[1]
+    let i = elements[2]
+    let (s,c) = elements[5].sin_cos()
+    if p <= 0.0 || e < 0.0 || i < 0.0 || i > TAU/2.0 || 1.0+e*c <= 0.0 { return false }
+    let r = p/(1.0+e*c)
+    let v = (mu/p).sqrt()
+    rotate(r*c,r*s,i,elements[3],elements[4]).write(mut out[0..3])
+    rotate(-v*s,v*(e+c),i,elements[3],elements[4]).write(mut out[3..6])
+    valid(out,mu)
+}
+
+priv fn angle(u: incantation.geometry3d.V, v: incantation.geometry3d.V,
+        normal: incantation.geometry3d.V) -> f64 {
+    u.cross(v).dot(normal).atan2(u.dot(v)).rem_euclid(TAU)
+}
+
+/// Equatorial orbits use node zero. Circular orbits use argument zero.
+pub fn elements(rv: [f64], mu: f64, mut out: [f64]) -> bool {
+    if !valid(rv,mu) || out.len() != 6 { return false }
+    let r = incantation.geometry3d.V.read(rv)
+    let v = incantation.geometry3d.V.read(rv[3..])
+    let h = r.cross(v)
+    let n = h.norm()
+    if !(n > 0.0 && n.is_finite()) { return false }
+    let normal = h.scale(1.0/n)
+    let e = v.cross(h).scale(1.0/mu).sub(r.scale(1.0/r.norm()))
+    let node = incantation.geometry3d.V { x: -h.y,y: h.x,z: 0.0 }
+    let equatorial = node.norm() < 1e-14*n
+    if equatorial { node = incantation.geometry3d.V { x: 1.0,y: 0.0,z: 0.0 } }
+    let circular = e.norm() < 1e-14
+    out[0] = n*n/mu
+    out[1] = if circular { 0.0 } else { e.norm() }
+    out[2] = h.x.hypot(h.y).atan2(h.z)
+    out[3] = if equatorial { 0.0 } else { node.y.atan2(node.x).rem_euclid(TAU) }
+    out[4] = if circular { 0.0 } else { angle(node,e,normal) }
+    out[5] = if circular { angle(node,r,normal) } else { angle(e,r,normal) }
+    valid(out,mu) && out[0] > 0.0
+}
+
+pub fn apsides(p: f64, e: f64) -> Option<(f64,f64)> {
+    if !(p > 0.0 && e >= 0.0 && p.is_finite() && e.is_finite()) { return .None }
+    .Some((p/(1.0+e),if e < 1.0 { p/(1.0-e) } else { std.f64.INFINITY }))
+}
+
+/// Inertial to radial, transverse, normal rotation. Apply to relative vectors.
+pub fn rtn(rv: [f64], mut out: [f64]) -> bool {
+    if !valid(rv,1.0) || out.len() != 9 { return false }
+    let r = incantation.geometry3d.V.read(rv)
+    let h = r.cross(incantation.geometry3d.V.read(rv[3..]))
+    if h.norm() == 0.0 || !h.norm().is_finite() { return false }
+    let u = r.scale(1.0/r.norm())
+    let w = h.scale(1.0/h.norm())
+    u.write(mut out[0..3])
+    w.cross(u).write(mut out[3..6])
+    w.write(mut out[6..9])
+    true
+}
+
+/// Transform position and velocity for a body rotating about inertial +Z.
+/// Angle and rate are supplied at the state epoch.
+pub fn rotating(rv: [f64], theta: f64, rate: f64, inverse: bool, mut out: [f64]) -> bool {
+    if !valid(rv,1.0) || out.len() != 6 { return false }
+    let sign = if inverse { 1.0 } else { -1.0 }
+    let (s,c) = (theta*sign).sin_cos()
+    out[0] = c*rv[0]-s*rv[1]
+    out[1] = s*rv[0]+c*rv[1]
+    out[2] = rv[2]
+    out[3] = c*rv[3]-s*rv[4]-sign*rate*out[1]
+    out[4] = s*rv[3]+c*rv[4]+sign*rate*out[0]
+    out[5] = rv[5]
+    valid(out,1.0)
+}

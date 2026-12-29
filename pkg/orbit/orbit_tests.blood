@@ -1,0 +1,18 @@
+namespace incantation.orbit
+
+test "time reversal for all three conics" {
+    let conics: Vec<f64> = [0.1,1.0,1.4]
+    let a: Vec<f64> = Vec.filled(6,0.0)
+    let b: Vec<f64> = Vec.filled(6,0.0)
+    let c: Vec<f64> = Vec.filled(6,0.0)
+    for e in conics {
+        let el: Vec<f64> = [2.0,e,0.4,1.0,0.1,0.3]
+        assert state(el,1.0,mut a)
+        assert elements(a,1.0,mut b)
+        for k: u64 in 0..6 { assert (b[k]-el[k]).abs() < 1e-12 }
+        assert propagate(a,2.0,1.0,mut b)
+        assert propagate(b,-2.0,1.0,mut c)
+        for k: u64 in 0..6 { assert (c[k]-a[k]).abs() < 1e-12 }
+    }
+    assert !propagate([1.0,0.0,0.0,1.0,0.0,0.0],1.0,1.0,mut b)
+}
