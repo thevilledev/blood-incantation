@@ -442,7 +442,7 @@ pub fn Transform.convert_interleaved_f32(
             let xyz = to_xyz_d50(t, rgb)
             from_xyz_d50(t, xyz.0, xyz.1, xyz.2, mut ink)
             for c in 0..4u64 { dst[d + c] = (ink[c] * sd).to_f32() }
-            if alpha { dst[d + 4] = src[so + 3] }
+            if alpha { dst[d + dst_ch - 1] = src[so + src_ch - 1] }
         }
         return
     }
