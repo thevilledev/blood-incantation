@@ -265,3 +265,28 @@ pub fn Triangulation.interior(t: Triangulation) -> Vec<u32> {
     out.truncate(3 * m)
     out
 }
+
+/// One face ID per corner, across the edge opposite that corner. GHOST means
+/// boundary. Row order matches interior() if interior_only, otherwise triangles().
+pub fn Triangulation.neighbors(t: Triangulation, interior_only: bool) -> Vec<u32> {
+    let n = t.v.len() / 3
+    let ids: Vec<u32> = Vec.filled(n, GHOST)
+    let depth: Vec<u32> = []
+    if interior_only { depth = t.depths() }
+    let count: u64 = 0
+    for i: u64 in 0..n {
+        let c = 3 * i
+        if t.v[c] == GHOST || t.v[c + 1] == GHOST || t.v[c + 2] == GHOST { continue }
+        if interior_only && depth[i] % 2 == 0 { continue }
+        ids[i] = count.to_u32()
+        count += 1
+    }
+    let result: Vec<u32> = Vec.with_capacity(3 * count)
+    for i: u64 in 0..n {
+        if ids[i] == GHOST { continue }
+        for k: u64 in 0..3 {
+            result.push(ids[t.adj[3 * i + k].to_u64() / 3])
+        }
+    }
+    result
+}

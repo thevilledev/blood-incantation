@@ -60,6 +60,13 @@ priv fn orient2d_slow(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, dets
 
 /// `orient2d` by exact arithmetic alone. Slow; public so tests can compare the stages.
 pub fn orient2d_exact(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> i32 {
+    let w: [f64; 12] = [0.0; 12]
+    let wlen = orient_expansion(ax, ay, bx, by, cx, cy, mut w)
+    expansion_sign(w, wlen)
+}
+
+// Keep all components when a caller also needs the magnitude of the determinant.
+priv fn orient_expansion(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, mut w: [f64]) -> u64 {
     let ta: [f64; 4] = [0.0; 4]
     let tb: [f64; 4] = [0.0; 4]
     let tc: [f64; 4] = [0.0; 4]
@@ -68,9 +75,7 @@ pub fn orient2d_exact(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> i
     cross_exact(cx, ay, cx, by, mut tc)
     let v: [f64; 8] = [0.0; 8]
     let vlen: u64 = expansion_sum(ta, 4, tb, 4, mut v)
-    let w: [f64; 12] = [0.0; 12]
-    let wlen: u64 = expansion_sum(v, vlen, tc, 4, mut w)
-    expansion_sign(w, wlen)
+    expansion_sum(v, vlen, tc, 4, mut w)
 }
 
 /// Where `d` lies relative to the circle through `a`, `b`, `c`: 1 if inside, -1 if outside, 0 if

@@ -1,0 +1,121 @@
+/// Adjacency and point sampling use the row order of exported triangles.
+/// Unlike insertion, a query never enters a ghost triangle or fills a hole.
+namespace incantation.triangulation
+
+@derive(Copy, Eq, Ord)
+priv struct FacetEdge { priv key: u64, priv corner: u64 }
+
+/// The same opposite-corner adjacency for indexed faces in either winding.
+/// Returns None for an incomplete triple, a repeated vertex, the GHOST vertex,
+/// more than two faces at an edge, or more than GHOST faces.
+pub fn face_neighbors(faces: [u32]) -> Option<Vec<u32>> {
+    if faces.len() % 3 != 0 || faces.len() / 3 > GHOST.to_u64() { return .None }
+    let edges: Vec<FacetEdge> = Vec.with_capacity(faces.len())
+    for i: u64 in 0..faces.len() {
+        let a = faces[next(i)]
+        let b = faces[prev(i)]
+        if a == b || a == GHOST { return .None }
+        let key = (std.num.min(a, b).to_u64() << 32) | std.num.max(a, b).to_u64()
+        edges.push(FacetEdge { key, corner: i })
+    }
+    edges.sort()
+    let result: Vec<u32> = Vec.filled(faces.len(), GHOST)
+    let i: u64 = 0
+    while i + 1 < edges.len() {
+        if edges[i].key != edges[i + 1].key {
+            i += 1
+            continue
+        }
+        if i + 2 < edges.len() && edges[i].key == edges[i + 2].key { return .None }
+        let a = edges[i].corner
+        let b = edges[i + 1].corner
+        result[a] = (b / 3).to_u32()
+        result[b] = (a / 3).to_u32()
+        i += 2
+    }
+    .Some(move result)
+}
+
+// An exact sign alone is insufficient for interpolation. If subtraction
+// loses more than about six bits, sum the full expansion at the original
+// coordinates so even a thin triangle retains useful relative accuracy.
+priv fn signed_twice_area(xy: [f64], a: u32, b: u32, p: Point2) -> f64 {
+    let i = 2 * a.to_u64()
+    let j = 2 * b.to_u64()
+    let left = (xy[i] - p.x) * (xy[j + 1] - p.y)
+    let right = (xy[j] - p.x) * (xy[i + 1] - p.y)
+    let det = left - right
+    if det.abs() >= (left.abs() + right.abs()) / 64.0 { return det }
+    let w: [f64; 12] = [0.0; 12]
+    let n = orient_expansion(xy[i], xy[i + 1], xy[j], xy[j + 1], p.x, p.y, mut w)
+    expansion_estimate(w, n)
+}
+
+/// Weights in the input vertex order, including for clockwise faces.
+/// Returns None for points outside the triangle or collinear vertices.
+/// As with delaunay, coordinates and point indices must be valid.
+pub fn barycentric(xy: [f64], a: u32, b: u32, c: u32, p: Point2) -> Option<(f64, f64, f64)> {
+    let u = signed_twice_area(xy, b, c, p)
+    let v = signed_twice_area(xy, c, a, p)
+    if (u > 0.0 && v < 0.0) || (u < 0.0 && v > 0.0) { return .None }
+    let w = signed_twice_area(xy, a, b, p)
+    if std.num.min(u, v) < 0.0 && w > 0.0 || std.num.max(u, v) > 0.0 && w < 0.0 { return .None }
+    let total = u + v + w
+    if total == 0.0 { return .None }
+    .Some((u / total, v / total, w / total))
+}
+
+/// The lowest matching face ID and its three barycentric weights.
+/// A miss has face GHOST and zero weights.
+@derive(Copy)
+pub struct Sample {
+    pub face: u32
+    pub u: f64
+    pub v: f64
+    pub w: f64
+}
+
+pub fn Sample.miss() -> Sample {
+    Sample { face: GHOST, u: 0.0, v: 0.0, w: 0.0 }
+}
+
+/// Test one candidate face, e.g. from a spatial index. Returns false on an
+/// invalid index. Visit all candidates for a point in any order.
+pub fn Sample.consider(mut hit: Sample, xy: [f64], faces: [u32], id: u64, p: Point2) -> bool {
+    if id >= faces.len() / 3 || id >= GHOST.to_u64() { return false }
+    if id >= hit.face.to_u64() { return true }
+    let j = 3 * id
+    let a = faces[j]
+    let b = faces[j + 1]
+    let c = faces[j + 2]
+    let n = xy.len() / 2
+    if a.to_u64() >= n || b.to_u64() >= n || c.to_u64() >= n { return false }
+    if barycentric(xy, a, b, c, p) is .Some(weights) {
+        let (u, v, w) = weights
+        hit = Sample { face: id.to_u32(), u, v, w }
+    }
+    true
+}
+
+/// Locate interleaved x,y queries in a list of indexed triangles. The lowest
+/// matching face ID wins ties. For large meshes supply candidates from an
+/// index directly to Sample.consider. Invalid coordinates or indices fail
+/// before any writes. Degenerate triangles have no interior and are ignored.
+pub fn locate_batch(xy: [f64], faces: [u32], queries: [f64], mut out: [Sample]) -> bool {
+    if xy.len() % 2 != 0 || queries.len() != 2 * out.len() || faces.len() % 3 != 0 { return false }
+    if first_bad_coord(queries) != queries.len() || first_bad_coord(xy) != xy.len() { return false }
+    if faces.len() / 3 > GHOST.to_u64() { return false }
+    for id in faces {
+        if id.to_u64() >= xy.len() / 2 { return false }
+    }
+    for i: u64 in 0..out.len() {
+        let p = Point2 { x: queries[2 * i], y: queries[2 * i + 1] }
+        let hit = Sample.miss()
+        for id: u64 in 0..faces.len() / 3 {
+            let _ = hit.consider(xy, faces, id, p)
+            if hit.face != GHOST { break }
+        }
+        out[i] = hit
+    }
+    true
+}
