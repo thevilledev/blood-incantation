@@ -312,6 +312,12 @@ pub fn plan_text(data: [u8], w: f64, h: f64, options: Options = .{}) -> TextPlan
                         text_prop(mut f, std.text.from_utf8_lossy(buf[a.name.start..a.name.end]), xml.decode(buf[a.val.start..a.val.end]), w, h)?
                     }
                 }
+                // SVG lays out the text element as one inline formatting
+                // context. A span cannot start a second writing mode.
+                if f.inside && !root {
+                    f.style.vertical = stack[top].style.vertical
+                    f.style.legacy_vertical = stack[top].style.legacy_vertical
+                }
                 if f.inside && name == "textPath" {
                     if f.style.guide.is_some() { fail .Unsupported("nested textPath") }
                     f.style.guide = .Some(add_guide(buf, attrs, mut plan, f.style.size)?)

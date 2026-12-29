@@ -49,3 +49,26 @@ test "text bitmaps require matching data before painting" {
     assert (try paths.supply_bitmap(0, b"bad", .{})).is_err()
     assert (try render_text(b"<svg><text>A</text></svg>", 2, 1, .{}, move paths)).is_err()
 }
+
+test "the text element sets the writing mode of every span" {
+    let source = b"<svg><text writing-mode='tb'><tspan style='writing-mode:lr'>a</tspan></text><text><tspan writing-mode='tb'>b</tspan></text></svg>"
+    let plan = plan_text(source, 64.0, 64.0)?
+    assert plan.chars[0].style.vertical && !plan.chars[1].style.vertical
+}
+
+test "text outlines use nonzero winding regardless of fill-rule" {
+    let paths = TextPaths.new()
+    let shape = incantation.paint.path_buf_new(16)
+    for _ in 0..2 {
+        shape.move_to(0.0, 0.0)
+        shape.line_to(2.0, 0.0)
+        shape.line_to(2.0, 2.0)
+        shape.line_to(0.0, 2.0)
+        shape.close()
+    }
+    let source = b"<svg viewBox='0 0 2 2'><text fill-rule='evenodd'>x</text></svg>"
+    let plan = plan_text(source, 2.0, 2.0)?
+    paths.paths.insert(plan.chars[0].pos, move shape)
+    let surface = render_text(source, 2, 2, .{}, move paths)?
+    assert surface.pixels[3] == 255
+}

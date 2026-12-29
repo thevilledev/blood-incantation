@@ -1883,6 +1883,7 @@ priv fn render_subtree(
                     // controls its descendants individually when referenced.
                     st.display_none = false
                 }
+                if ctx.text.paths.contains(tag.start) { st.fill_rule = .NonZero }
                 if ctx.clipping {
                     // Clip geometry has no stroke, paint or opacity. Each child
                     // contributes its own winding rule to the union of silhouettes.
