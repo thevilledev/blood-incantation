@@ -17,6 +17,9 @@ pub fn visible_batch(start: incantation.geometry3d.V, targets: [f64],
     true
 }
 
+// Keep normalized coordinates in the row loop. An out-of-line call
+// spilled both triples for every target on arm64.
+@inline
 priv fn classify(p: incantation.geometry3d.V, pp: f64, q: incantation.geometry3d.V) -> u8 {
     let d = q.sub(p)
     let dd = d.dot(d)
