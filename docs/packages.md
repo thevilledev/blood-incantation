@@ -1,6 +1,6 @@
 # Package catalog
 
-Each of the 60 libraries under `pkg/` is a standalone Blood 0.0.25 package.
+Each of the 61 libraries under `pkg/` is a standalone Blood 0.0.25 package.
 All declare `caps: []` except `incantation.jpeg`, which declares `caps: [.Scheduler]`.
 
 ## Search & indexing
@@ -71,6 +71,7 @@ from a spatial index to `Sample.consider`.
 
 | Package | Use it for |
 | --- | --- |
+| [broadcast](broadcast.md) | Match row-major batches across singleton axes without expanding operands |
 | [ddsketch](../pkg/ddsketch) | Merge weighted signed quantiles with relative error bounds and explicit low-magnitude collapse |
 | [fft](../pkg/fft) | Transform real or complex signals of any positive length with reusable double-precision plans and compute linear convolution |
 | [interpolation](numerics.md) | Interpolate linear, cubic Hermite and natural spline data |

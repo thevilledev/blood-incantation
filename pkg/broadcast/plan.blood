@@ -1,0 +1,82 @@
+/// Broadcast fixed-width items in compact row-major buffers.
+namespace incantation.broadcast
+
+pub struct Plan {
+    pub count: u64
+    priv shape: Vec<u64>
+    priv strides: Vec<u64>
+    priv steps: Vec<u64>
+    priv run: u64
+}
+
+/// Supply one shape per operand, padded on the left with ones, and the
+/// actual number of items in each buffer. A scalar has one item.
+pub fn plan(shapes: [u64], sizes: [u64]) -> Option<Plan> {
+    let fields = sizes.len()
+    if fields == 0 || shapes.len()%fields != 0 { return .None }
+    let rank = shapes.len()/fields
+    let shape: Vec<u64> = Vec.filled(rank,1)
+    let strides: Vec<u64> = Vec.filled(shapes.len(),0)
+    for f: u64 in 0..fields {
+        let size: u64 = 1
+        for k: u64 in 0..rank {
+            let axis = rank-1-k
+            let i = rank*f+axis
+            let n = shapes[i]
+            if n == 1 { continue }
+            if shape[axis] != 1 && shape[axis] != n { return .None }
+            shape[axis] = n
+            strides[i] = size
+            if n != 0 && size > std.u64.MAX/n { return .None }
+            size *= n
+        }
+        if size != sizes[f] { return .None }
+    }
+    // Merge adjacent inner axes while every operand either repeats one
+    // item or advances contiguously. Only outer axes need index arithmetic.
+    let steps: Vec<u64> = Vec.filled(fields,0)
+    let count: u64 = 1
+    let run: u64 = 1
+    for k: u64 in 0..rank {
+        let axis = rank-1-k
+        let n = shape[axis]
+        if n == 1 { continue }
+        if n != 0 && count > std.u64.MAX/n { return .None }
+        let merge = run == count
+        for f: u64 in 0..fields {
+            let stride = strides[f*rank+axis]
+            if count == 1 { steps[f] = stride }
+            if stride != steps[f]*count { merge = false }
+        }
+        count *= n
+        if merge { run = count }
+    }
+    .Some(Plan { count: count, shape: move shape, strides: move strides,
+        steps: move steps, run: run })
+}
+
+/// Number of rows left in this contiguous or repeated span, capped at limit.
+pub fn Plan.span(p: Plan, row: u64, limit: u64) -> u64 requires row < p.count {
+    std.num.min(limit,p.run-row%p.run)
+}
+
+/// Compact source item corresponding to a logical result row.
+pub fn Plan.offset(p: Plan, field: u64, row: u64) -> u64 requires row < p.count {
+    let rank = p.shape.len()
+    if p.run == p.count { return p.steps[field]*row }
+    let pos: u64 = 0
+    let rest = row
+    for k: u64 in 0..rank {
+        let axis = rank-1-k
+        pos += rest%p.shape[axis]*p.strides[field*rank+axis]
+        rest /= p.shape[axis]
+    }
+    pos
+}
+
+/// Source item range for a nonempty prefix of the current span.
+pub fn Plan.range(p: Plan, field: u64, row: u64, n: u64) -> (u64,u64)
+        requires row < p.count && n > 0 && n <= p.span(row,n) {
+    let first = p.offset(field,row)
+    (first,first+if p.steps[field] == 0 { 1 } else { n })
+}
