@@ -32,3 +32,37 @@ test "visibility handles coincident, extreme and invalid inputs" {
     assert !visible_batch(p,[1.0,1.0,std.f64.NAN],axes,mut out[0..1])
     assert !visible_batch(p,[1e200,0.0,0.0],axes.scale(1e-200),mut out[0..1])
 }
+
+test "per-row visibility agrees with scalar decisions for every repetition pattern" {
+    let a: Vec<f64> = [-2.0,1.0,0.0, 2.0,4.0,2.0]
+    let b: Vec<f64> = [2.0,1.0,0.0, -2.0,-4.0,-2.0]
+    let axes: Vec<f64> = [1.0,1.0,1.0, 1.0,2.0,3.0]
+    let mask: Vec<u8> = [2,2]
+    for k: u64 in 0..8 {
+        let s = 3*(1+k%2)
+        let t = 3*(1+k/2%2)
+        let r = 3*(1+k/4%2)
+        assert visible_rows(a[0..s],b[0..t],axes[0..r],mut mask)
+        for i: u64 in 0..2 {
+            let start = incantation.geometry3d.V.read(a[3*i%s..])
+            let target = incantation.geometry3d.V.read(b[3*i%t..])
+            let body_axes = incantation.geometry3d.V.read(axes[3*i%r..])
+            let .Some(v) = visible(start,target,body_axes) else { assert false; return }
+            assert mask[i] == (if v { 1 } else { 0 })
+        }
+    }
+}
+
+test "per-row visibility handles extreme and invalid inputs" {
+    let p: Vec<f64> = [2.0,1.0,0.0]
+    let axes: Vec<f64> = [1.0,1.0,1.0, 2.0,1.0,0.0]
+    let out: Vec<u8> = [0,0]
+    assert !visible_rows(p,p,axes,mut out)
+    axes[5] = 1.0
+    assert visible_rows(p,p,axes,mut out) && out[0] == 1 && out[1] == 1
+    assert !visible_rows(p,p,axes[0..5],mut out)
+    axes[3] = 1e-310
+    assert !visible_rows(p,p,axes,mut out)
+    axes[3] = std.f64.NAN
+    assert !visible_rows(axes,p,p,mut out)
+}
