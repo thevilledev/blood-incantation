@@ -27,6 +27,82 @@ test "srgb identity roundtrip" {
     }
 }
 
+test "compensation maps a v2 ink floor to black and keeps D50 white" {
+    let ink = Profile.srgb()
+    ink.version_major = 2
+    ink.color_space = .Cmyk
+    ink.pcs = .Lab
+    // A synthetic neutral press: K=0..1 maps linearly to L*=100..20.
+    let data: Vec<f32> = []
+    for _ in 0..8 {
+        for l in [1.0f32, 0.2] {
+            data.push(l)
+            data.push(128.0 / 255.0)
+            data.push(128.0 / 255.0)
+        }
+    }
+    ink.a2b[0] = .Some(LutStage {
+        in_ch: 4, out_ch: 3, is_v4_btoa: false, is_v4_atob: false, is_v2_lab_pcs: false,
+        matrix: .None, matrix_bias: [0.0; 3], a_curves: [], m_curves: [], b_curves: [],
+        clut: .Some(Clut { in_ch: 4, out_ch: 3, grid: [2; 4], data: data }),
+    })
+    let gray = Profile.srgb()
+    gray.color_space = .Gray
+    gray.k_trc = .Some(.Identity)
+    let plain = Transform.new(ink, gray, .Perceptual)?
+    let t = Transform.new_bpc(ink, gray, .Perceptual)?
+    let out: [f64; 1] = [0.0]
+    plain.convert_pixel([1.0; 4], mut out)
+    assert approx(out[0], 0.02989, 0.0001)
+    t.convert_pixel([1.0; 4], mut out)
+    assert approx(out[0], 0.0, 0.0001)
+    t.convert_pixel([0.0, 0.0, 0.0, 0.5], mut out)
+    assert approx(out[0], 0.25908, 0.0002)
+    t.convert_pixel([0.0; 4], mut out)
+    assert approx(out[0], 1.0, 0.0001)
+}
+
+test "compensation preserves v4 matrix identity and alpha across intents" {
+    let p = parse(encode_srgb_icc())?
+    assert p.version_major == 4
+    for intent in [Intent.Perceptual, .RelativeColorimetric, .Saturation, .AbsoluteColorimetric] {
+        let t = Transform.new_bpc(p, p, intent)?
+        let pixels: [f32; 4] = [0.25, 0.5, 0.75, 0.375]
+        t.apply_interleaved_f32(mut pixels, 4, 1.0)
+        assert approx(pixels[0].to_f64(), 0.25, 0.001)
+        assert approx(pixels[1].to_f64(), 0.5, 0.001)
+        assert approx(pixels[2].to_f64(), 0.75, 0.001)
+        assert pixels[3] == 0.375
+    }
+}
+
+test "destination black fit maps black to the table toe and leaves white alone" {
+    let dst = Profile.srgb()
+    dst.version_major = 2
+    dst.pcs = .Lab
+    // The inverse table passes through Lab. The forward table's quadratic
+    // ramp reaches the floor at L*=10, not at the first sample of the fit.
+    let stage = LutStage {
+        in_ch: 3, out_ch: 3, is_v4_btoa: false, is_v4_atob: false, is_v2_lab_pcs: false,
+        matrix: .None, matrix_bias: [0.0; 3], a_curves: [], m_curves: [], b_curves: [], clut: .None,
+    }
+    dst.b2a[0] = .Some(stage.clone())
+    let ramp: Vec<f64> = []
+    for i in 0..101u64 {
+        let x = std.num.max(0.0, (i.to_f64() - 10.0) / 90.0)
+        ramp.push(x * (0.5 + 0.5 * x))
+    }
+    stage.b_curves = [.Lut { values: ramp }, .Identity, .Identity]
+    dst.a2b[0] = .Some(stage)
+    let t = Transform.new_bpc(Profile.srgb(), dst, .Perceptual)?
+    let out: [f64; 3] = [0.0; 3]
+    t.convert_pixel([0.0; 3], mut out)
+    assert approx(out[0], 0.1, 0.002)
+    assert approx(out[1], 128.0 / 255.0, 0.001)
+    t.convert_pixel([1.0; 3], mut out)
+    assert approx(out[0], 1.0, 0.001)
+}
+
 test "srgb to display p3 and back" {
     let srgb = parse(encode_srgb_icc())?
     let p3 = parse(encode_display_p3_icc())?

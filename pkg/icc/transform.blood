@@ -133,6 +133,8 @@ pub struct Transform {
     priv dst_mat_inv: Option<Mat3>,
     priv src_lut_idx: Option<u64>,
     priv dst_lut_idx: Option<u64>,
+    /// Black-point compensation: scale then offset, for X, Y and Z.
+    priv bpc: Option<[f64; 6]>,
 }
 
 priv fn abs_white_scale(src_wp: Xyz, dst_wp: Xyz) -> Mat3 {
@@ -240,6 +242,7 @@ pub fn Transform.new(src: Profile, dst: Profile, intent: Intent) -> Transform fa
         dst_mat_inv: dst_mat_inv,
         src_lut_idx: src_lut_idx,
         dst_lut_idx: dst_lut_idx,
+        bpc: .None,
     }
 }
 
@@ -366,6 +369,10 @@ pub fn Transform.convert_pixel(t: Transform, inp: [f64], mut out: [f64]) {
         return
     }
     let xyz = to_xyz_d50(t, inp)
+    if t.bpc is .Some(k) {
+        from_xyz_d50(t, xyz.0 * k[0] + k[3], xyz.1 * k[1] + k[4], xyz.2 * k[2] + k[5], mut out)
+        return
+    }
     if t.intent == .AbsoluteColorimetric {
         let wp = abs_white_scale(t.src.white_point, t.dst.white_point)
         let scaled = wp.mul_vec(xyz.0, xyz.1, xyz.2)
@@ -437,4 +444,133 @@ pub fn Transform.convert_interleaved_f32(
             dst[do_ + dst_ch - 1] = src[so + src_ch - 1]
         }
     }
+}
+
+/// Profile to device and back: `intent` on the way in, relative colorimetric on the way out.
+/// Takes and gives Lab.
+priv fn round_trip(into: Transform, back: Transform, l: f64, a: f64, b: f64) -> (f64, f64, f64) {
+    let xyz = lab_to_xyz_d50(l, a, b)
+    let dev: [f64; 4] = [0.0; 4]
+    from_xyz_d50(into, xyz.0, xyz.1, xyz.2, mut dev)
+    let o = to_xyz_d50(back, dev)
+    xyz_d50_to_lab(o.0, o.1, o.2)
+}
+
+/// Black as neutral Lab, no lighter than L* 50.
+priv fn neutral_black(l: f64) -> (f64, f64, f64) { lab_to_xyz_d50(std.num.clamp(l, 0.0, 50.0), 0.0, 0.0) }
+
+/// Probe only the required direction. Input profiles need not have a reverse table.
+priv fn xyz_profile() -> Profile {
+    let xyz = Profile.srgb()
+    xyz.color_space = .Xyz
+    xyz
+}
+
+/// Little CMS `cmsDetectBlackPoint`. Matrix/shaper profiles use their actual black
+/// even for v4 perceptual and saturation, not the perceptual reference medium.
+priv fn black_point(p: Profile, intent: Intent) -> (f64, f64, f64) fails { Error } {
+    if p.color_space == .Lab || p.color_space == .Xyz { return (0.0, 0.0, 0.0) }
+    let i = intent
+    if p.version_major >= 4 && intent != .RelativeColorimetric {
+        if !has_matrix_trc(p) && !(p.color_space == .Gray && p.k_trc.is_some()) {
+            return (0.00336, 0.0034731, 0.00287)
+        }
+        i = .RelativeColorimetric
+    }
+    let back = Transform.new(p, xyz_profile(), i)?
+    if i == .RelativeColorimetric && p.color_space == .Cmyk && p.b2a[0].is_some() {
+        let into = Transform.new(xyz_profile(), p, .Perceptual)?
+        return neutral_black(round_trip(into, back, 0.0, 0.0, 0.0).0)
+    }
+    let v = if p.color_space == .Cmyk { 1.0 } else { 0.0 }
+    let dark: [f64; 4] = [v; 4]
+    let xyz = to_xyz_d50(back, dark)
+    neutral_black(xyz_d50_to_lab(xyz.0, xyz.1, xyz.2).0)
+}
+
+/// Little CMS `cmsDetectDestinationBlackPoint`: for a table-based profile, where the tone curve of
+/// a trip to the device and back would reach black.
+priv fn dest_black_point(p: Profile, intent: Intent) -> (f64, f64, f64) fails { Error } {
+    if p.version_major >= 4 && intent != .RelativeColorimetric { return black_point(p, intent)? }
+    if pick_lut(p.b2a, intent).is_none() || !(p.color_space == .Gray || p.color_space == .Rgb || p.color_space == .Cmyk) { return black_point(p, intent)? }
+    let rel = intent == .RelativeColorimetric
+    let first: (f64, f64, f64) = if rel { black_point(p, intent)? } else { (0.0, 0.0, 0.0) }
+    let lab0: (f64, f64, f64) = if rel { xyz_d50_to_lab(first.0, first.1, first.2) } else { (0.0, 0.0, 0.0) }
+    let into = Transform.new(xyz_profile(), p, intent)?
+    let back = Transform.new(p, xyz_profile(), .RelativeColorimetric)?
+    let ramp: [f64; 256] = [0.0; 256]
+    let a = std.num.clamp(lab0.1, -50.0, 50.0)
+    let b = std.num.clamp(lab0.2, -50.0, 50.0)
+    for i in 0..256u64 {
+        ramp[i] = round_trip(into, back, i.to_f64() * 100.0 / 255.0, a, b).0
+    }
+    let k: u64 = 254
+    while k > 0 { ramp[k] = std.num.min(ramp[k], ramp[k + 1]); k -= 1 }
+    let lo = ramp[0]
+    let hi = ramp[255]
+    if !(lo < hi) { return (0.0, 0.0, 0.0) }
+    if rel {
+        let straight = true
+        for i in 0..256u64 {
+            let x = i.to_f64() * 100.0 / 255.0
+            if !(x <= lo + 0.2 * (hi - lo) || (x - ramp[i]).abs() < 4.0) { straight = false }
+        }
+        if straight { return first }
+    }
+    let l = fit_black(ramp, if rel { 0.1 } else { 0.03 }, if rel { 0.5 } else { 0.25 })
+    lab_to_xyz_d50(l, lab0.1, lab0.2)
+}
+
+priv fn fit_black(ramp: [f64], from: f64, to: f64) -> f64 {
+    let lo = ramp[0]
+    let hi = ramp[255]
+    // Least squares for y = a + b x + c x^2.
+    let n: f64 = 0.0
+    let sx: f64 = 0.0
+    let sx2: f64 = 0.0
+    let sx3: f64 = 0.0
+    let sx4: f64 = 0.0
+    let sy: f64 = 0.0
+    let sxy: f64 = 0.0
+    let sx2y: f64 = 0.0
+    for i in 0..256u64 {
+        let x = i.to_f64() * 100.0 / 255.0
+        let y = (ramp[i] - lo) / (hi - lo)
+        if y < from || y >= to { continue }
+        n += 1.0
+        sx += x
+        sx2 += x * x
+        sx3 += x * x * x
+        sx4 += x * x * x * x
+        sy += y
+        sxy += x * y
+        sx2y += x * x * y
+    }
+    if n < 3.0 { return 0.0 }
+    let sums = Mat3 { m: [n, sx, sx2, sx, sx2, sx3, sx2, sx3, sx4] }
+    let .Some(inv) = sums.invert() else { return 0.0 }
+    let abc = inv.mul_vec(sy, sxy, sx2y)
+    let d = abc.1 * abc.1 - 4.0 * abc.0 * abc.2
+    if abc.2.abs() < 1e-10 || d <= 0.0 { return 0.0 }
+    std.num.clamp((std.f64.sqrt(d) - abc.1) / (2.0 * abc.2), 0.0, 50.0)
+}
+
+/// Like `Transform.new`, with black-point compensation as Little CMS does it. Absolute colorimetric
+/// transforms never use it.
+pub fn Transform.new_bpc(src: Profile, dst: Profile, intent: Intent) -> Transform fails { Error } {
+    let t = Transform.new(src, dst, intent)?
+    if intent == .AbsoluteColorimetric { return t }
+    let a = black_point(src, intent)?
+    let b = dest_black_point(dst, intent)?
+    let near = (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9 && (a.2 - b.2).abs() < 1e-9
+    if near { return t }
+    let tx = a.0 - D50_X
+    let ty = a.1 - D50_Y
+    let tz = a.2 - D50_Z
+    let sx = (b.0 - D50_X) / tx
+    let sy = (b.1 - D50_Y) / ty
+    let sz = (b.2 - D50_Z) / tz
+    t.bpc = .Some([sx, sy, sz, D50_X * (1.0 - sx), D50_Y * (1.0 - sy), D50_Z * (1.0 - sz)])
+    t.fast_rgb = .None
+    t
 }
