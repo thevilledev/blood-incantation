@@ -1,0 +1,43 @@
+namespace incantation.orbit
+
+test "paired rotations reproduce scalar rounding in either direction" {
+    let n: u64 = 4097
+    let rv: Vec<f64> = Vec.filled(6*n,-0.0)
+    let angles: Vec<f64> = Vec.filled(n,0.0)
+    let out: Vec<f64> = Vec.filled(6*n,0.0)
+    let one: Vec<f64> = Vec.filled(6,0.0)
+    for i: u64 in 1..n {
+        angles[i] = i.to_f64()/2608.0-0.785
+        for j: u64 in 0..6 { rv[6*i+j] = (6*i+j).to_f64()/17.0-121.0 }
+    }
+    angles[1] = -0.0
+    angles[2] = 0.7853981633974481
+    angles[3] = 1e-310
+    for inverse in [true,false] {
+        for wide in [false,true] {
+            angles[4] = if wide { -1e39 } else { -0.72 }
+            assert rotating_rows(rv,angles,-0.013,inverse,mut out)
+            for i: u64 in 0..n {
+                assert rotating(rv[6*i..6*i+6],angles[i],-0.013,inverse,mut one)
+                for k: u64 in 0..6 { assert one[k].to_bits() == out[6*i+k].to_bits() }
+            }
+        }
+    }
+}
+
+test "rotation batch accepts large finite rows and rejects invalid data" {
+    let state: Vec<f64> = Vec.filled(12,1e308)
+    let out: Vec<f64> = Vec.filled(12,0.0)
+    assert rotating_rows(state,[0.0,0.0],0.0,false,mut out)
+    assert !rotating_rows(state,[0.0,0.0],2.0,false,mut out)
+    assert !rotating_rows(state,[0.0,0.0],std.f64.NAN,false,mut out)
+    assert !rotating_rows(state,[0.0,std.f64.INFINITY],0.0,false,mut out)
+    assert !rotating_rows(state,[0.0],0.0,false,mut out)
+    assert !rotating_rows(state,[0.0,0.0],0.0,false,mut out[0..11])
+    assert rotating_rows([],[],1.0,true,mut out[0..0])
+    for i: u64 in 0..12 {
+        state[i] = std.f64.INFINITY
+        assert !rotating_rows(state,[0.0,0.0],0.0,false,mut out)
+        state[i] = 1.0
+    }
+}
