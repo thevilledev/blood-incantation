@@ -249,6 +249,12 @@ priv fn bin_of(c: f64, base: f64, scale: f64) -> u64 {
 /// every leaf's box contains its triangles and every other box contains its children's boxes.
 /// Queries on a hierarchy that passes cannot loop forever, read out of bounds or miss a triangle.
 pub fn bvh_valid(verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32]) -> bool {
+    hierarchy_valid(verts, faces, boxes, links, order, true)
+}
+
+// Refit needs the same topology checks before touching its output. Old
+// bounds convey no information about the updated vertex positions.
+priv fn hierarchy_valid(verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32], check_boxes: bool) -> bool {
     let face_count: u64 = faces.len() / 3
     let vert_count: u64 = verts.len() / 3
     let nodes: u64 = links.len() / 2
@@ -264,9 +270,10 @@ pub fn bvh_valid(verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: 
         let s: u64 = links[2 * i + 1].to_u64()
         if n == 0 {
             if s <= i || s + 1 >= nodes { return false }
-            if !box_within(boxes, s, i) || !box_within(boxes, s + 1, i) { return false }
-            parents[s] += 1
-            parents[s + 1] += 1
+            if parents[s] != 0 || parents[s + 1] != 0 { return false }
+            if check_boxes && (!box_within(boxes, s, i) || !box_within(boxes, s + 1, i)) { return false }
+            parents[s] = 1
+            parents[s + 1] = 1
         } else {
             if s > face_count || n > face_count - s { return false }
             for j in s..s + n {
@@ -276,6 +283,7 @@ pub fn bvh_valid(verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: 
                 for k in 0..3 {
                     let v: u64 = faces[3 * f + k].to_u64()
                     if v >= vert_count { return false }
+                    if !check_boxes { continue }
                     for a in 0..3 {
                         let x: f64 = verts[3 * v + a]
                         // Written so that a NaN bound fails.
@@ -302,6 +310,50 @@ priv fn box_within(boxes: [f64], inner: u64, outer: u64) -> bool {
     true
 }
 
+/// Update all node boxes for new finite vertex positions, keeping faces,
+/// links and order fixed. Pass six output slots per node. The previous boxes
+/// are never read. Invalid lengths, topology or positions leave boxes unchanged.
+pub fn bvh_refit(verts: [f64], faces: [u32], links: [u32], order: [u32], mut boxes: [f64]) -> bool {
+    for x in verts {
+        if !x.is_finite() { return false }
+    }
+    if !hierarchy_valid(verts, faces, boxes, links, order, false) { return false }
+    // Children have larger indices, so a reverse pass always sees updated bounds.
+    let node = links.len() / 2
+    while node > 0 {
+        node -= 1
+        let n = links[2 * node].to_u64()
+        let start = links[2 * node + 1].to_u64()
+        let base = 6 * node
+        if n == 0 {
+            let child = 6 * start
+            for k in 0..3 {
+                boxes[base + k] = std.f64.min(boxes[child + k], boxes[child + 6 + k])
+                boxes[base + 3 + k] = std.f64.max(boxes[child + 3 + k], boxes[child + 9 + k])
+            }
+            continue
+        }
+        let lo: [f64; 3] = [std.f64.INFINITY; 3]
+        let hi: [f64; 3] = [-std.f64.INFINITY; 3]
+        for j in start..start + n {
+            let f = order[j].to_u64()
+            for corner in 0..3 {
+                let v = faces[3 * f + corner].to_u64()
+                for k in 0..3 {
+                    let x = verts[3 * v + k]
+                    lo[k] = std.f64.min(lo[k], x)
+                    hi[k] = std.f64.max(hi[k], x)
+                }
+            }
+        }
+        for k in 0..3 {
+            boxes[base + k] = lo[k]
+            boxes[base + 3 + k] = hi[k]
+        }
+    }
+    true
+}
+
 /// A ray's hit on a mesh.
 @derive(Copy)
 pub struct RayHit {
@@ -321,6 +373,8 @@ priv struct Ray {
     o: Point3
     d: Point3
     inv: Point3
+    t_min: f64
+    t_max: f64
     kx: u64
     ky: u64
     kz: u64
@@ -346,6 +400,8 @@ priv fn ray_new(o: Point3, d: Point3) -> Ray {
         o,
         d,
         inv: Point3 { x: 1.0 / d.x, y: 1.0 / d.y, z: 1.0 / d.z },
+        t_min: 0.0,
+        t_max: std.f64.INFINITY,
         kx,
         ky,
         kz,
@@ -394,7 +450,7 @@ priv fn ray_triangle(verts: [f64], faces: [u32], f: u64, r: Ray, mut best: RayHi
     let t_scaled: f64 = u * (r.sz * az) + v * (r.sz * bz) + w * (r.sz * cz)
     let t: f64 = t_scaled / det
     // Also false for NaN.
-    if !(t >= 0.0 && t < best.t) { return }
+    if !(t >= r.t_min && t <= r.t_max && t < best.t) { return }
     best.t = t
     best.face = f.to_u32()
     best.w1 = v / det
@@ -403,7 +459,7 @@ priv fn ray_triangle(verts: [f64], faces: [u32], f: u64, r: Ray, mut best: RayHi
 
 /// Where the ray enters box `node`, or infinity if it misses the box or enters beyond `limit`.
 priv fn ray_box(boxes: [f64], node: u64, r: Ray, limit: f64) -> f64 {
-    let t0: f64 = 0.0
+    let t0: f64 = r.t_min
     let t1: f64 = limit
     for k in 0..3 {
         let o: f64 = axis3(r.o, k)
@@ -431,11 +487,34 @@ pub fn bvh_ray_cast(
     verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32],
     o: Point3, d: Point3, mut todo: Vec<u32>,
 ) -> RayHit {
+    trace(verts, faces, boxes, links, order, o, d, 0.0, std.f64.INFINITY, false, mut todo)
+}
+
+/// True on the first triangle encountered with t_min <= t <= t_max, where
+/// the hit position is o + t*d. Both sides count. Use a positive t_min to
+/// exclude hits at the origin. Invalid intervals and zero directions miss.
+pub fn bvh_occluded(
+    verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32],
+    o: Point3, d: Point3, t_min: f64, t_max: f64, mut todo: Vec<u32>,
+) -> bool {
+    if !(t_min.is_finite() && t_min >= 0.0 && t_max >= t_min) { return false }
+    let hit = trace(verts, faces, boxes, links, order, o, d, t_min, t_max, true, mut todo)
+    hit.face != NO_FACE
+}
+
+priv fn trace(
+    verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32],
+    o: Point3, d: Point3, t_min: f64, t_max: f64, any_hit: bool, mut todo: Vec<u32>,
+) -> RayHit {
     let best: RayHit = RayHit { t: std.f64.INFINITY, face: NO_FACE, w1: 0.0, w2: 0.0 }
     if links.len() == 0 || (d.x == 0.0 && d.y == 0.0 && d.z == 0.0) { return best }
     let r: Ray = ray_new(o, d)
+    r.t_min = t_min
+    r.t_max = t_max
+    // Allow roundoff at the box boundary. The triangle test uses the exact interval.
+    let limit = t_max * 1.0000000000000009
     todo.clear()
-    if ray_box(boxes, 0, r, best.t) < std.f64.INFINITY { todo.push(0) }
+    if ray_box(boxes, 0, r, limit) < std.f64.INFINITY { todo.push(0) }
     while todo.len() > 0 {
         let node: u64 = todo[todo.len() - 1].to_u64()
         todo.truncate(todo.len() - 1)
@@ -444,12 +523,14 @@ pub fn bvh_ray_cast(
         if n > 0 {
             for i in s..s + n {
                 ray_triangle(verts, faces, order[i].to_u64(), r, mut best)
+                if any_hit && best.face != NO_FACE { return best }
             }
             continue
         }
         // Visit the nearer child first, so the farther one is more often skipped.
-        let ta: f64 = ray_box(boxes, s, r, best.t)
-        let tb: f64 = ray_box(boxes, s + 1, r, best.t)
+        let cutoff = std.f64.min(limit, best.t)
+        let ta: f64 = ray_box(boxes, s, r, cutoff)
+        let tb: f64 = ray_box(boxes, s + 1, r, cutoff)
         let hit_a: bool = ta <= best.t && ta < std.f64.INFINITY
         let hit_b: bool = tb <= best.t && tb < std.f64.INFINITY
         if hit_a && hit_b {
@@ -495,6 +576,23 @@ pub fn bvh_ray_cast_batch(
         out[4 * i + 1] = hit.w1
         out[4 * i + 2] = hit.w2
         out[4 * i + 3] = if hit.face == NO_FACE { -1.0 } else { hit.face.to_f64() }
+    }
+}
+
+/// One closed parameter interval and one output byte per ray. Writes 1
+/// for an occluded ray and 0 for a miss.
+pub fn bvh_occluded_batch(
+    verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32],
+    origins: [f64], dirs: [f64], t_min: [f64], t_max: [f64], mut out: [u8],
+)
+    requires origins.len() % 3 == 0 && dirs.len() == origins.len() && origins.len() / 3 == out.len()
+        && t_min.len() == out.len() && t_max.len() == out.len()
+{
+    let todo: Vec<u32> = Vec.with_capacity(64)
+    for i in 0..out.len() {
+        let blocked = bvh_occluded(verts, faces, boxes, links, order,
+            p3(origins, i), p3(dirs, i), t_min[i], t_max[i], mut todo)
+        out[i] = if blocked { 1 } else { 0 }
     }
 }
 
