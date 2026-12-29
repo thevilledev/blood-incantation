@@ -1,5 +1,6 @@
 Package {
     name: "incantation.jpeg"
+    version: "0.2.0"
     src: "."
     caps: [.Scheduler]
     test_caps: [.Scheduler]

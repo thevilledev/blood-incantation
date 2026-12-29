@@ -1,5 +1,6 @@
 Package {
     name: "incantation.spatial_join"
+    version: "0.2.0"
     src: "."
     caps: []
     deps: [

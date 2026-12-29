@@ -1,5 +1,6 @@
 Package {
     name: "heapsnap"
+    version: "0.2.0"
     src: "."
     entry: "heapsnap.main"
     caps: [.Stdio, .Env, .Fs]

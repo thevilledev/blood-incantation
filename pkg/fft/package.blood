@@ -1,5 +1,6 @@
 Package {
     name: "incantation.fft"
+    version: "0.2.0"
     src: "."
     caps: []
 }
