@@ -130,3 +130,30 @@ test "a larger scattered set keeps its structure" {
     assert t.duplicate_count() == 0
     assert t.triangle_count() + t.hull_edge_count() + 2 == 2 * 4000
 }
+
+test "four-bit Hilbert transitions agree with individual rotations" {
+    let table = hilbert_table()
+    for i: u32 in 0..65536 {
+        let x = i
+        let y = (i*251 + 71) & 65535
+        let key = hilbert16(x,y,table)
+        let d: u64 = 0
+        let mask: u32 = 32768
+        while mask > 0 {
+            let rx: u32 = if (x & mask) != 0 { 1 } else { 0 }
+            let ry: u32 = if (y & mask) != 0 { 1 } else { 0 }
+            d = (d << 2) | ((3*rx)^ry).to_u64()
+            if ry == 0 {
+                if rx == 1 {
+                    x = 65535-x
+                    y = 65535-y
+                }
+                let tmp = x
+                x = y
+                y = tmp
+            }
+            mask = mask >> 1
+        }
+        assert key == d
+    }
+}

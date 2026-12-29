@@ -6,10 +6,41 @@ namespace incantation.triangulation
 pub fn orient2d_batch(a: [f64], b: [f64], c: [f64], mut out: [i8])
     requires a.len() == 2 * out.len() && b.len() == a.len() && c.len() == a.len()
 {
-    for j in 0..out.len() {
+    // Apply the same first error bound as orient2d_xy to two
+    // determinants. |left|+|right| is conservative for opposite signs.
+    let err = std.simd.f64x2.splat(CCW_ERR_A)
+    for k: u64 in 0..out.len()/2 {
+        let i = k*4
+        let (ax,ay) = pair_xy(a,i)
+        let (bx,by) = pair_xy(b,i)
+        let (cx,cy) = pair_xy(c,i)
+        let left = (ax-cx)*(by-cy)
+        let right = (ay-cy)*(bx-cx)
+        let det = left-right
+        let bound = err*(std.simd.f64x2.abs(left)+std.simd.f64x2.abs(right))
+        if std.simd.boolx2.all(std.simd.f64x2.abs(det) > bound) {
+            let d = std.simd.f64x2.to_array(det)
+            out[2*k] = if d[0] > 0.0 { 1 } else { -1 }
+            out[2*k+1] = if d[1] > 0.0 { 1 } else { -1 }
+        } else {
+            for j: u64 in 2*k..2*k+2 {
+                let t = 2*j
+                out[j] = orient2d_xy(a[t],a[t+1],b[t],b[t+1],c[t],c[t+1]).to_i8()
+            }
+        }
+    }
+    for j in out.len()/2*2..out.len() {
         let i: u64 = 2 * j
         out[j] = orient2d_xy(a[i], a[i + 1], b[i], b[i + 1], c[i], c[i + 1]).to_i8()
     }
+}
+
+@inline(always)
+priv fn pair_xy(data: [f64], i: u64) -> (simd<f64, 2>,simd<f64, 2>) {
+    let v = data[i..i+4]
+    let a = std.simd.f64x2.to_array(std.simd.f64x2.load_slice(v,0))
+    let b = std.simd.f64x2.to_array(std.simd.f64x2.load_slice(v,2))
+    (std.simd.f64x2.from_array([a[0],b[0]]),std.simd.f64x2.from_array([a[1],b[1]]))
 }
 
 /// `incircle` for each row: `out[i]` says where point `i` of `d` lies relative to the circle

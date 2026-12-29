@@ -624,3 +624,22 @@ test "slivers do not disturb the signs of a closed mesh" {
         assert (got - want).abs() <= 1.0e-12
     }
 }
+
+test "paired box entries match scalar clipping for all octants and closed intervals" {
+    let boxes: Vec<f64> = [-1.0,-2.0,0.0,1.0,2.0,2.0, 1.0,-2.0,-2.0,3.0,2.0,0.0]
+    for x in [-1.0f64,1.0] {
+        for y in [-0.5f64,0.5] {
+            for z in [-1.0f64,1.0] {
+                let r = ray_new(Point3 { x: 1.0-x, y: -y, z: -z },Point3 { x,y,z })
+                for t in [0.0f64,1.0,1.000000000000001] {
+                    r.t_min = t
+                    for limit in [1.0f64,2.0,std.f64.INFINITY] {
+                        let (a,b) = children(boxes,0,r,limit)
+                        assert a == ray_box(boxes,0,r,limit)
+                        assert b == ray_box(boxes,1,r,limit)
+                    }
+                }
+            }
+        }
+    }
+}

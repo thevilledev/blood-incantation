@@ -378,6 +378,7 @@ priv struct Ray {
     kx: u64
     ky: u64
     kz: u64
+    local: Point3
     sx: f64
     sy: f64
     sz: f64
@@ -405,6 +406,7 @@ priv fn ray_new(o: Point3, d: Point3) -> Ray {
         kx,
         ky,
         kz,
+        local: Point3 { x: axis3(o,kx), y: axis3(o,ky), z: axis3(o,kz) },
         sx: axis3(d, kx) / dz,
         sy: axis3(d, ky) / dz,
         sz: 1.0 / dz,
@@ -423,28 +425,38 @@ priv fn edge_fn(a: f64, b: f64, c: f64, d: f64) -> f64 {
     a.fma(b, -ab) - c.fma(d, -cd)
 }
 
+// Permute at the load, so triangle vertices enter the dominant-axis
+// frame without nine separate axis selections.
+@inline(always)
+priv fn shear(verts: [f64], i: u64, r: Ray) -> (f64,f64,f64) {
+    let v = verts[3*i..3*i+3]
+    let z = v[r.kz] - r.local.z
+    let x = v[r.kx] - r.local.x
+    let y = v[r.ky] - r.local.y
+    (x - r.sx*z,y - r.sy*z,z)
+}
+
 /// Tests the ray against triangle `f` and records the hit in `best` if it is nearer.
 ///
 /// This is the watertight test of Woop, Benthin and Wald: the triangle is sheared into the ray's
 /// frame, and the three edge functions are computed the same way for both triangles sharing an
 /// edge, so a ray cannot slip between them. A ray exactly through an edge or vertex hits.
+@inline(always)
 priv fn ray_triangle(verts: [f64], faces: [u32], f: u64, r: Ray, mut best: RayHit) {
-    let a: Point3 = sub3(p3(verts, faces[3 * f].to_u64()), r.o)
-    let b: Point3 = sub3(p3(verts, faces[3 * f + 1].to_u64()), r.o)
-    let c: Point3 = sub3(p3(verts, faces[3 * f + 2].to_u64()), r.o)
-    let az: f64 = axis3(a, r.kz)
-    let bz: f64 = axis3(b, r.kz)
-    let cz: f64 = axis3(c, r.kz)
-    let ax: f64 = axis3(a, r.kx) - r.sx * az
-    let ay: f64 = axis3(a, r.ky) - r.sy * az
-    let bx: f64 = axis3(b, r.kx) - r.sx * bz
-    let by: f64 = axis3(b, r.ky) - r.sy * bz
-    let cx: f64 = axis3(c, r.kx) - r.sx * cz
-    let cy: f64 = axis3(c, r.ky) - r.sy * cz
+    let face = faces[3*f..3*f+3]
+    let (ax,ay,az) = shear(verts,face[0].to_u64(),r)
+    let (bx,by,bz) = shear(verts,face[1].to_u64(),r)
+    let (cx,cy,cz) = shear(verts,face[2].to_u64(),r)
     let u: f64 = edge_fn(cx, by, cy, bx)
     let v: f64 = edge_fn(ax, cy, ay, cx)
     let w: f64 = edge_fn(bx, ay, by, ax)
-    if (u < 0.0 || v < 0.0 || w < 0.0) && (u > 0.0 || v > 0.0 || w > 0.0) { return }
+    // A mixed sign rejects most candidates. Signed zero is a
+    // boundary, so resolve those cases using strict comparisons.
+    let mixed = (u.to_bits() ^ v.to_bits()) | (v.to_bits() ^ w.to_bits())
+    if (mixed >> 63) != 0 {
+        if u != 0.0 && v != 0.0 && w != 0.0 { return }
+        if (u < 0.0 || v < 0.0 || w < 0.0) && (u > 0.0 || v > 0.0 || w > 0.0) { return }
+    }
     let det: f64 = u + v + w
     if det == 0.0 || !det.is_finite() { return }
     let t_scaled: f64 = u * (r.sz * az) + v * (r.sz * bz) + w * (r.sz * cz)
@@ -481,6 +493,43 @@ priv fn ray_box(boxes: [f64], node: u64, r: Ray, limit: f64) -> f64 {
     t0
 }
 
+// The two child boxes are adjacent. Each SIMD lane evaluates one
+// sibling with identical arithmetic to the scalar slab test.
+@inline(always)
+priv fn axis_bounds(b: [f64], i: u64) -> (simd<f64,2>,simd<f64,2>) {
+    let a = std.simd.f64x2.to_array(std.simd.f64x2.load_slice(b,i))
+    let c = std.simd.f64x2.to_array(std.simd.f64x2.load_slice(b,i+6))
+    (std.simd.f64x2.from_array([a[0],c[0]]),std.simd.f64x2.from_array([a[1],c[1]]))
+}
+
+@inline(always)
+priv fn slab(lo: simd<f64,2>, hi: simd<f64,2>, origin: f64, inv: f64) -> (simd<f64,2>,simd<f64,2>) {
+    let o = std.simd.f64x2.splat(origin)
+    let scale = std.simd.f64x2.splat(inv)
+    let negative = scale < std.simd.f64x2.splat(0.0)
+    let near = std.simd.f64x2.select(negative,hi,lo)
+    let far = std.simd.f64x2.select(negative,lo,hi)
+    ((near-o)*scale,(far-o)*scale)
+}
+
+@inline(always)
+priv fn children(boxes: [f64], s: u64, r: Ray, cutoff: f64) -> (f64,f64) {
+    let b = boxes[6*s..6*s+12]
+    let (lx,ly) = axis_bounds(b,0)
+    let (lz,hx) = axis_bounds(b,2)
+    let (hy,hz) = axis_bounds(b,4)
+    let (a,x) = slab(lx,hx,r.o.x,r.inv.x)
+    let (c,y) = slab(ly,hy,r.o.y,r.inv.y)
+    let (e,z) = slab(lz,hz,r.o.z,r.inv.z)
+    let near = std.simd.f64x2.max(std.simd.f64x2.max(a,c),
+        std.simd.f64x2.max(e,std.simd.f64x2.splat(r.t_min)))
+    let far = std.simd.f64x2.min(std.simd.f64x2.min(x,y),z)*std.simd.f64x2.splat(1.0000000000000009)
+    let hit = near <= std.simd.f64x2.min(far,std.simd.f64x2.splat(cutoff))
+    let entry = std.simd.f64x2.select(hit,near,std.simd.f64x2.splat(std.f64.INFINITY))
+    let t = std.simd.f64x2.to_array(entry)
+    (t[0],t[1])
+}
+
 /// The first hit of the ray from `o` along `d` on the mesh. `d` need not have unit length; `t`
 /// is measured in multiples of it. Both sides of a triangle can be hit. `todo` is scratch space.
 pub fn bvh_ray_cast(
@@ -514,10 +563,12 @@ priv fn trace(
     // Allow roundoff at the box boundary. The triangle test uses the exact interval.
     let limit = t_max * 1.0000000000000009
     todo.clear()
-    if ray_box(boxes, 0, r, limit) < std.f64.INFINITY { todo.push(0) }
-    while todo.len() > 0 {
-        let node: u64 = todo[todo.len() - 1].to_u64()
-        todo.truncate(todo.len() - 1)
+    if !(ray_box(boxes, 0, r, limit) < std.f64.INFINITY) { return best }
+    // A zero direction or overflowing reciprocal needs the scalar
+    // treatment of parallel slabs and points on slab boundaries.
+    let paired = r.inv.x.is_finite() && r.inv.y.is_finite() && r.inv.z.is_finite()
+    let node: u64 = 0
+    loop {
         let n: u64 = links[2 * node].to_u64()
         let s: u64 = links[2 * node + 1].to_u64()
         if n > 0 {
@@ -525,27 +576,33 @@ priv fn trace(
                 ray_triangle(verts, faces, order[i].to_u64(), r, mut best)
                 if any_hit && best.face != NO_FACE { return best }
             }
-            continue
-        }
-        // Visit the nearer child first, so the farther one is more often skipped.
-        let cutoff = std.f64.min(limit, best.t)
-        let ta: f64 = ray_box(boxes, s, r, cutoff)
-        let tb: f64 = ray_box(boxes, s + 1, r, cutoff)
-        let hit_a: bool = ta <= best.t && ta < std.f64.INFINITY
-        let hit_b: bool = tb <= best.t && tb < std.f64.INFINITY
-        if hit_a && hit_b {
-            if ta <= tb {
-                todo.push((s + 1).to_u32())
-                todo.push(s.to_u32())
+        } else {
+            let cutoff = if best.t < limit { best.t } else { limit }
+            let (ta,tb) = if paired {
+                children(boxes,s,r,cutoff)
             } else {
-                todo.push(s.to_u32())
-                todo.push((s + 1).to_u32())
+                (ray_box(boxes,s,r,cutoff),ray_box(boxes,s+1,r,cutoff))
             }
-        } else if hit_a {
-            todo.push(s.to_u32())
-        } else if hit_b {
-            todo.push((s + 1).to_u32())
+            // Descend directly. Only the farther sibling needs stack space.
+            if ta <= tb {
+                if ta < std.f64.INFINITY {
+                    if tb < std.f64.INFINITY {
+                        todo.push((s+1).to_u32())
+                    }
+                    node = s
+                    continue
+                }
+            } else {
+                if ta < std.f64.INFINITY {
+                    todo.push(s.to_u32())
+                }
+                node = s+1
+                continue
+            }
         }
+        if todo.len() == 0 { break }
+        node = todo[todo.len()-1].to_u64()
+        todo.truncate(todo.len()-1)
     }
     best
 }

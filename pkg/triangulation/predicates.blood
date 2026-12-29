@@ -111,6 +111,10 @@ pub fn incircle_xy(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, dx: f64
         + (adxbdy.abs() + bdxady.abs()) * clift
     let errbound: f64 = ICC_ERR_A * permanent
     if det > errbound || -det > errbound { return sgn(det) }
+    // Opposite corners of an axis-aligned rectangle are equidistant
+    // from its centre. This is an exact tie even when the sides differ.
+    if (ax == bx && ay == cy && dx == cx && dy == by) ||
+            (ax == cx && ay == by && dx == bx && dy == cy) { return 0 }
     incircle_slow(ax, ay, bx, by, cx, cy, dx, dy, permanent)
 }
 

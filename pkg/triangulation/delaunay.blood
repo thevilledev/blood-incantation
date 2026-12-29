@@ -45,26 +45,55 @@ priv fn prev(e: u64) -> u64 {
     if e % 3 == 0 { e + 2 } else { e - 1 }
 }
 
-/// The Hilbert-curve position of a cell in a 65536 by 65536 grid.
-priv fn hilbert16(x0: u32, y0: u32) -> u64 {
-    let x: u32 = x0
-    let y: u32 = y0
-    let d: u64 = 0
-    let s: u32 = 0x8000
-    while s > 0 {
-        let rx: u32 = if (x & s) != 0 { 1 } else { 0 }
-        let ry: u32 = if (y & s) != 0 { 1 } else { 0 }
-        d += s.to_u64() * s.to_u64() * ((3 * rx) ^ ry).to_u64()
-        if ry == 0 {
-            if rx == 1 {
-                x = 0xFFFF - x
-                y = 0xFFFF - y
+// Four levels of the Hilbert recursion at a time. Store the four
+// base-four digits and the two transformations of the remaining axes
+// (swap, complement). Both transformations commute and are involutions.
+priv fn hilbert_table() -> [u32; 256] {
+    let table: [u32; 256] = [0; 256]
+    for i: u64 in 0..256 {
+        let x = i.to_u32() >> 4
+        let y = i.to_u32() & 15
+        let distance: u32 = 0
+        let state: u32 = 0
+        let mask: u32 = 8
+        while mask > 0 {
+            let rx: u32 = if (x & mask) != 0 { 1 } else { 0 }
+            let ry: u32 = if (y & mask) != 0 { 1 } else { 0 }
+            distance = (distance << 2) | ((3 * rx) ^ ry)
+            if ry == 0 {
+                state ^= 256
+                if rx == 1 {
+                    x = 15 - x
+                    y = 15 - y
+                    state ^= 512
+                }
+                let tmp = x
+                x = y
+                y = tmp
             }
-            let t: u32 = x
-            x = y
-            y = t
+            mask = mask >> 1
         }
-        s = s >> 1
+        table[i] = distance | state
+    }
+    table
+}
+
+/// The Hilbert-curve position of a cell in a 65536 by 65536 grid.
+@inline(always)
+priv fn hilbert16(x0: u32, y0: u32, table: [u32]) -> u64 {
+    let x = x0
+    let y = y0
+    let d: u64 = 0
+    let shift: u32 = 16
+    for _ in 0..4 {
+        shift -= 4
+        let index = (((x >> shift) & 15) << 4) | ((y >> shift) & 15)
+        let entry = table[index.to_u64()]
+        d = (d << 8) | (entry & 255).to_u64()
+        let tmp = x
+        let flip: u32 = if entry & 512 != 0 { 65535 } else { 0 }
+        x = (if entry & 256 != 0 { y } else { x }) ^ flip
+        y = (if entry & 256 != 0 { tmp } else { y }) ^ flip
     }
     d
 }
@@ -78,11 +107,12 @@ priv fn hilbert_order(xy: [f64]) -> Vec<u64> {
     let h: f64 = b.hi.y - b.lo.y
     let sx: f64 = if w > 0.0 { 65535.0 / w } else { 0.0 }
     let sy: f64 = if h > 0.0 { 65535.0 / h } else { 0.0 }
+    let table = hilbert_table()
     let keys: Vec<u64> = Vec.with_capacity(n)
     for i in 0..n {
         let gx: u32 = std.num.min(((xy[2 * i] - b.lo.x) * sx).to_u32(), 65535)
         let gy: u32 = std.num.min(((xy[2 * i + 1] - b.lo.y) * sy).to_u32(), 65535)
-        keys.push((hilbert16(gx, gy) << 32) | i)
+        keys.push((hilbert16(gx, gy, table) << 32) | i)
     }
     keys.sort_u64()
     keys
@@ -121,15 +151,33 @@ priv fn Triangulation.add_triangle(mut t: Triangulation, a: u32, b: u32, c: u32)
     t.v.push(c)
     for _ in 0..3 {
         t.adj.push(0)
-        t.con.push(0)
     }
     e
+}
+
+// Constraints are added only after the initial triangulation. CDT
+// flips also move the flags on the four outer edges.
+priv fn flip_edge(mut t: Triangulation, e: u64) {
+    let f: u64 = t.adj[e].to_u64()
+    let cta: u8 = t.con[next(e)]
+    let ctb: u8 = t.con[prev(e)]
+    let cnb: u8 = t.con[next(f)]
+    let cna: u8 = t.con[prev(f)]
+    let t0: u64 = e - e % 3
+    let n0: u64 = f - f % 3
+    t.con[t0] = cnb
+    t.con[t0 + 1] = 0
+    t.con[t0 + 2] = ctb
+    t.con[n0] = cna
+    t.con[n0 + 1] = cta
+    t.con[n0 + 2] = 0
+    flip_topology(mut t, e)
 }
 
 /// Replaces the two triangles on edge `e` with the two on the other diagonal of their
 /// quadrilateral. Afterwards the apex of `e` is at the first corner of both triangles, which are
 /// still triangles `e / 3` and `adj[e] / 3`.
-priv fn flip_edge(mut t: Triangulation, e: u64) {
+priv fn flip_topology(mut t: Triangulation, e: u64) {
     let f: u64 = t.adj[e].to_u64()
     let p: u32 = t.v[e]
     let a: u32 = t.v[next(e)]
@@ -139,10 +187,6 @@ priv fn flip_edge(mut t: Triangulation, e: u64) {
     let tb: u64 = t.adj[prev(e)].to_u64()
     let nb: u64 = t.adj[next(f)].to_u64()
     let na: u64 = t.adj[prev(f)].to_u64()
-    let cta: u8 = t.con[next(e)]
-    let ctb: u8 = t.con[prev(e)]
-    let cnb: u8 = t.con[next(f)]
-    let cna: u8 = t.con[prev(f)]
     let t0: u64 = e - e % 3
     let n0: u64 = f - f % 3
     // t0 becomes (p, a, d) and n0 becomes (p, d, b).
@@ -157,12 +201,6 @@ priv fn flip_edge(mut t: Triangulation, e: u64) {
     t.link(t0 + 2, tb)
     t.link(n0, na)
     t.link(n0 + 1, ta)
-    t.con[t0] = cnb
-    t.con[t0 + 1] = 0
-    t.con[t0 + 2] = ctb
-    t.con[n0] = cna
-    t.con[n0 + 1] = cta
-    t.con[n0 + 2] = 0
     t.set_corner(p, t0)
     t.set_corner(a, t0 + 1)
     t.set_corner(d, t0 + 2)
@@ -178,9 +216,6 @@ priv fn Triangulation.split_triangle(mut t: Triangulation, t0: u64, p: u32) {
     let xa: u64 = t.adj[t0].to_u64()
     let xb: u64 = t.adj[t0 + 1].to_u64()
     let xc: u64 = t.adj[t0 + 2].to_u64()
-    let ca: u8 = t.con[t0]
-    let cb: u8 = t.con[t0 + 1]
-    let cc: u8 = t.con[t0 + 2]
     // t0 becomes (p, a, b); t1 is (p, b, c); t2 is (p, c, a).
     let t1: u64 = t.add_triangle(p, b, c)
     let t2: u64 = t.add_triangle(p, c, a)
@@ -193,11 +228,6 @@ priv fn Triangulation.split_triangle(mut t: Triangulation, t0: u64, p: u32) {
     t.link(t0 + 1, t1 + 2)
     t.link(t0 + 2, t2 + 1)
     t.link(t1 + 1, t2 + 2)
-    t.con[t0] = cc
-    t.con[t0 + 1] = 0
-    t.con[t0 + 2] = 0
-    t.con[t1] = ca
-    t.con[t2] = cb
     t.set_corner(p, t0)
     t.set_corner(a, t0 + 1)
     t.set_corner(b, t0 + 2)
@@ -219,11 +249,6 @@ priv fn Triangulation.split_edge(mut t: Triangulation, e: u64, p: u32) {
     let tb: u64 = t.adj[prev(e)].to_u64()
     let nb: u64 = t.adj[next(f)].to_u64()
     let na: u64 = t.adj[prev(f)].to_u64()
-    let cta: u8 = t.con[next(e)]
-    let ctb: u8 = t.con[prev(e)]
-    let cnb: u8 = t.con[next(f)]
-    let cna: u8 = t.con[prev(f)]
-    let ce: u8 = t.con[e]
     // t1 becomes (p, b, c); t2 is (p, c, a); n1 becomes (p, a, d); n2 is (p, d, b).
     let t1: u64 = e - e % 3
     let n1: u64 = f - f % 3
@@ -243,18 +268,6 @@ priv fn Triangulation.split_edge(mut t: Triangulation, e: u64, p: u32) {
     t.link(t1 + 2, n2 + 1)
     t.link(t2 + 1, n1 + 2)
     t.link(n1 + 1, n2 + 2)
-    t.con[t1] = cta
-    t.con[t2] = ctb
-    t.con[n1] = cnb
-    t.con[n2] = cna
-    t.con[t1 + 1] = 0
-    t.con[t2 + 2] = 0
-    t.con[n1 + 1] = 0
-    t.con[n2 + 2] = 0
-    t.con[t1 + 2] = ce
-    t.con[n2 + 1] = ce
-    t.con[t2 + 1] = ce
-    t.con[n1 + 2] = ce
     t.set_corner(p, t1)
     t.set_corner(b, t1 + 1)
     t.set_corner(c, t1 + 2)
@@ -267,9 +280,8 @@ priv fn Triangulation.split_edge(mut t: Triangulation, e: u64, p: u32) {
 }
 
 /// Whether the edge opposite corner `e` must be flipped to keep the triangulation Delaunay. The
-/// apex of `e` is a real vertex.
+/// apex of `e` is a real vertex and the caller has ruled out constrained edges.
 priv fn should_flip(t: Triangulation, xy: [f64], e: u64) -> bool {
-    if t.con[e] != 0 { return false }
     let p: u32 = t.v[e]
     let a: u32 = t.v[next(e)]
     let b: u32 = t.v[prev(e)]
@@ -293,7 +305,7 @@ priv fn Triangulation.legalize(mut t: Triangulation, xy: [f64]) {
         t.stack.truncate(t.stack.len() - 1)
         if should_flip(t, xy, e) {
             let f: u64 = t.adj[e].to_u64()
-            flip_edge(mut t, e)
+            flip_topology(mut t, e)
             t.stack.push((e - e % 3).to_u32())
             t.stack.push((f - f % 3).to_u32())
         }
@@ -315,13 +327,14 @@ priv fn Triangulation.holds(t: Triangulation, xy: [f64], t0: u64, px: f64, py: f
 }
 
 /// The first corner of a triangle holding the point, found by walking from the triangle with
-/// first corner `start`.
-priv fn Triangulation.locate(t: Triangulation, xy: [f64], start: u64, px: f64, py: f64) -> u64 {
+/// first corner `start`, and the corner opposite a containing edge (or v.len()).
+priv fn Triangulation.locate(t: Triangulation, xy: [f64], start: u64, px: f64, py: f64) -> (u64,u64) {
     let t0: u64 = start
     let steps: u64 = 0
     let limit: u64 = t.v.len() + 16
     while steps < limit {
         steps += 1
+        let on_edge = t.v.len()
         let moved: bool = false
         let ghost: bool = false
         for k in 0..3 {
@@ -339,7 +352,9 @@ priv fn Triangulation.locate(t: Triangulation, xy: [f64], start: u64, px: f64, p
         if !ghost {
             for k in 0..3 {
                 let e: u64 = t0 + k
-                if side(xy, t.v[next(e)], t.v[prev(e)], px, py) < 0 {
+                let turn = side(xy, t.v[next(e)], t.v[prev(e)], px, py)
+                if turn == 0 { on_edge = e }
+                if turn < 0 {
                     let f: u64 = t.adj[e].to_u64()
                     t0 = f - f % 3
                     moved = true
@@ -347,25 +362,33 @@ priv fn Triangulation.locate(t: Triangulation, xy: [f64], start: u64, px: f64, p
                 }
             }
         }
-        if !moved { return t0 }
+        if !moved { return (t0,on_edge) }
     }
     // A walk can only fail to arrive if the mesh is not Delaunay. Search every triangle.
     let c: u64 = 0
     while c < t.v.len() {
-        if t.holds(xy, c, px, py) { return c }
+        if t.holds(xy, c, px, py) {
+            let on_edge = t.v.len()
+            if t.v[c] != GHOST && t.v[c+1] != GHOST && t.v[c+2] != GHOST {
+                for e in c..c+3 {
+                    if side(xy, t.v[next(e)], t.v[prev(e)], px, py) == 0 { on_edge = e }
+                }
+            }
+            return (c,on_edge)
+        }
         c += 3
     }
-    t.v.len()
+    (t.v.len(),t.v.len())
 }
 
 /// Adds point `p` to the mesh, starting the search at the triangle with first corner `start`.
 priv fn Triangulation.insert_point(mut t: Triangulation, xy: [f64], p: u32, start: u64) {
     let px: f64 = xy[2 * p.to_u64()]
     let py: f64 = xy[2 * p.to_u64() + 1]
-    let t0: u64 = t.locate(xy, start, px, py)
-    let on_edge: u64 = t.v.len()
-    let ghost: bool = t.v[t0] == GHOST || t.v[t0 + 1] == GHOST || t.v[t0 + 2] == GHOST
-    if !ghost {
+    // A duplicate must lie on an edge. Keep the final orientation
+    // tests from the walk instead of recomputing them at insertion.
+    let (t0,on_edge) = t.locate(xy, start, px, py)
+    if on_edge < t.v.len() {
         for k in 0..3 {
             let e: u64 = t0 + k
             let q: u32 = t.v[e]
@@ -375,12 +398,6 @@ priv fn Triangulation.insert_point(mut t: Triangulation, xy: [f64], p: u32, star
                 return
             }
         }
-        for k in 0..3 {
-            let e: u64 = t0 + k
-            if side(xy, t.v[next(e)], t.v[prev(e)], px, py) == 0 { on_edge = e }
-        }
-    }
-    if on_edge < t.v.len() {
         t.split_edge(on_edge, p)
     } else {
         t.split_triangle(t0, p)
@@ -394,7 +411,7 @@ priv fn Triangulation.empty(n: u64) -> Triangulation {
     Triangulation {
         v: Vec.with_capacity(6 * n + 12),
         adj: Vec.with_capacity(6 * n + 12),
-        con: Vec.with_capacity(6 * n + 12),
+        con: Vec.new(),
         corner_of: Vec.filled(n, GHOST),
         canon,
         stack: Vec.with_capacity(64),
@@ -473,6 +490,7 @@ pub fn delaunay(xy: [f64]) -> Triangulation requires xy.len() / 2 <= MAX_POINTS 
         let c: u32 = t.corner_of[t.canon[p.to_u64()].to_u64()]
         hint = c.to_u64() - c.to_u64() % 3
     }
+    t.con = Vec.filled(t.v.len(), 0)
     t.count_ghosts()
     t
 }
