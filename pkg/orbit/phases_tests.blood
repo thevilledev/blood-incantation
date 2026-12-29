@@ -1,0 +1,53 @@
+namespace incantation.orbit
+
+test "phases reproduce independent solves across conics and reflections" {
+    let n: u64 = 129
+    let times: Vec<f64> = Vec.filled(n,0.0)
+    let grid: Vec<f64> = Vec.filled(n*4,0.0)
+    let out: Vec<f64> = Vec.filled(n*6,0.0)
+    let one: [f64; 6] = [0.0; 6]
+    for i: u64 in 0..n { times[i] = (i.to_f64()-64.0)/8.0 }
+    times[0] = -0.0
+    times[1] = TAU
+    times[2] = -0.5*TAU
+    times[3] = times[19]
+    for speed in [0.5f64,0.95,1.0,1.04,2.0f64.sqrt(),1.7] {
+        for radial in [-0.125f64,0.0,0.125] {
+            let rv: Vec<f64> = [1.0,-0.0,0.0,radial,speed,0.0]
+            let .Some(plan) = prepare(rv,1.0) else { assert false; return }
+            let key = plan.phase_key()
+            assert plan.prepare_phases(times,mut grid)
+            for _ in 0..2 {
+                let .Some(orbit) = prepare(rv,1.0) else { assert false; return }
+                assert orbit.try_phases(key,times,grid,mut out)
+                for i: u64 in 0..n {
+                    assert orbit.at(times[i],mut one)
+                    for j: u64 in 0..6 { assert one[j].to_bits() == out[6*i+j].to_bits() }
+                }
+                for j: u64 in 0..6 { rv[j] = -rv[j] }
+            }
+        }
+    }
+}
+
+test "phases reject mismatched orbits, changed times and short buffers" {
+    let rv: Vec<f64> = [1.0,0.0,0.0,0.0,1.0,0.0]
+    let .Some(plan) = prepare(rv,1.0) else { assert false; return }
+    let times: Vec<f64> = [0.0,0.1,-0.1]
+    let grid: Vec<f64> = Vec.filled(12,0.0)
+    let out: Vec<f64> = Vec.filled(18,0.0)
+    let key = plan.phase_key()
+    assert plan.prepare_phases(times,mut grid)
+    assert !plan.try_phases(key[0..1],times,grid,mut out)
+    assert !plan.try_phases(key,times,grid,mut out[0..17])
+    assert !plan.try_phases(key,times,grid[0..11],mut out)
+    assert !plan.prepare_phases(times,mut grid[0..11])
+    let .Some(other) = prepare(rv,2.0) else { assert false; return }
+    assert !other.try_phases(key,times,grid,mut out)
+    times[2] = -0.11
+    assert !plan.try_phases(key,times,grid,mut out)
+    times[2] = std.f64.INFINITY
+    assert !plan.prepare_phases(times,mut grid)
+    assert plan.prepare_phases([],mut grid[0..0])
+    assert plan.try_phases(key,[],[],mut out[0..0])
+}
