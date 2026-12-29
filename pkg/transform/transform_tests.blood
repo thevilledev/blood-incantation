@@ -1,0 +1,20 @@
+namespace incantation.transform
+
+test "pivoting, composition and directions" {
+    let a: Vec<f64> = [0.0,-2.0,5.0, 1.0,0.0,4.0]
+    let b: Vec<f64> = Vec.filled(6,0.0)
+    let c: Vec<f64> = Vec.filled(6,0.0)
+    let p: Vec<f64> = [0.0,0.0]
+    assert inverse(a, mut b) && compose(a,b,mut c)
+    assert c[0] == 1.0 && c[4] == 1.0 && c[2] == 0.0 && c[5] == 0.0
+    assert apply(a,[1.0,2.0],true,mut p) && p[0] == -4.0 && p[1] == 1.0
+    assert !inverse([1.0,0.0,0.0,1.0,0.0,0.0],mut c)
+}
+
+test "quaternion sign and normalization" {
+    let q: Vec<f64> = [0.0,0.0,0.0,1.0]
+    let r: Vec<f64> = Vec.filled(9,0.0)
+    assert slerp([0.0,0.0,1.0,0.0],[0.0,0.0,-1.0,0.0],0.5,mut q)
+    assert rotation(q,mut r) && r[0] == -1.0 && r[8] == 1.0
+    assert !rotation([0.0,0.0,0.0,0.0],mut r)
+}

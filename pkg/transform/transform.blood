@@ -1,0 +1,125 @@
+/// Affine matrices act on column vectors. The last row is implicit.
+namespace incantation.transform
+
+priv fn valid(a: [f64]) -> bool {
+    for x in a { if !x.is_finite() { return false } }
+    true
+}
+
+pub fn apply(matrix: [f64], point: [f64], vector: bool, mut out: [f64]) -> bool {
+    let n = point.len()
+    if (n != 2 && n != 3) || matrix.len() != n*(n+1) || out.len() != n ||
+        !valid(matrix) || !valid(point) { return false }
+    for i: u64 in 0..n {
+        let start = i*(n+1)
+        let v = if vector { 0.0 } else { matrix[start+n] }
+        for j: u64 in 0..n { v += matrix[start+j] * point[j] }
+        out[i] = v
+    }
+    valid(out)
+}
+
+/// A after B, in the same compact layout as apply.
+pub fn compose(a: [f64], b: [f64], mut out: [f64]) -> bool {
+    if (a.len() != 6 && a.len() != 12) || a.len() != b.len() || a.len() != out.len() ||
+        !valid(a) || !valid(b) { return false }
+    let n: u64 = if a.len() == 6 { 2 } else { 3 }
+    let w = n + 1
+    for i: u64 in 0..n {
+        for j: u64 in 0..w {
+            let v = if j == n { a[i*w+n] } else { 0.0 }
+            for k: u64 in 0..n { v += a[i*w+k] * b[k*w+j] }
+            out[i*w+j] = v
+        }
+    }
+    valid(out)
+}
+
+/// Gauss-Jordan elimination with partial pivoting, including the translation.
+pub fn inverse(a: [f64], mut out: [f64]) -> bool {
+    if (a.len() != 6 && a.len() != 12) || a.len() != out.len() || !valid(a) { return false }
+    let n: u64 = if a.len() == 6 { 2 } else { 3 }
+    let w = n+1
+    let m: Vec<f64> = Vec.filled(n*n, 0.0)
+    for i: u64 in 0..n {
+        for j: u64 in 0..n {
+            m[i*n+j] = a[i*w+j]
+            out[i*w+j] = if i == j { 1.0 } else { 0.0 }
+        }
+        out[i*w+n] = -a[i*w+n]
+    }
+    for k: u64 in 0..n {
+        let pivot = k
+        for i: u64 in k+1..n {
+            if m[i*n+k].abs() > m[pivot*n+k].abs() { pivot = i }
+        }
+        let d = m[pivot*n+k]
+        if d == 0.0 { return false }
+        for j: u64 in 0..n {
+            let tmp = m[k*n+j]
+            m[k*n+j] = m[pivot*n+j]
+            m[pivot*n+j] = tmp
+            m[k*n+j] /= d
+        }
+        for j: u64 in 0..w {
+            let tmp = out[k*w+j]
+            out[k*w+j] = out[pivot*w+j]
+            out[pivot*w+j] = tmp
+            out[k*w+j] /= d
+        }
+        for i: u64 in 0..n {
+            if i == k { continue }
+            let f = m[i*n+k]
+            for j: u64 in 0..n { m[i*n+j] -= f*m[k*n+j] }
+            for j: u64 in 0..w { out[i*w+j] -= f*out[k*w+j] }
+        }
+    }
+    valid(out)
+}
+
+priv fn length(q: [f64]) -> f64 {
+    q[0].hypot(q[1]).hypot(q[2].hypot(q[3]))
+}
+
+/// Unit rotation from scalar-last quaternion. Scale does not affect the rotation.
+pub fn rotation(q: [f64], mut out: [f64]) -> bool {
+    if q.len() != 4 || out.len() != 9 { return false }
+    let n = length(q)
+    if n == 0.0 || !n.is_finite() { return false }
+    let x = q[0]/n
+    let y = q[1]/n
+    let z = q[2]/n
+    let w = q[3]/n
+    out[0] = 1.0 - 2.0*(y*y+z*z)
+    out[1] = 2.0*(x*y-z*w)
+    out[2] = 2.0*(x*z+y*w)
+    out[3] = 2.0*(x*y+z*w)
+    out[4] = 1.0 - 2.0*(x*x+z*z)
+    out[5] = 2.0*(y*z-x*w)
+    out[6] = 2.0*(x*z-y*w)
+    out[7] = 2.0*(y*z+x*w)
+    out[8] = 1.0 - 2.0*(x*x+y*y)
+    true
+}
+
+/// Follow the shortest arc, switching to normalized linear interpolation at small angles.
+pub fn slerp(a: [f64], b: [f64], t: f64, mut out: [f64]) -> bool {
+    if a.len() != 4 || b.len() != 4 || out.len() != 4 || !(t >= 0.0 && t <= 1.0) { return false }
+    let na = length(a)
+    let nb = length(b)
+    if !na.is_finite() || !nb.is_finite() || na == 0.0 || nb == 0.0 { return false }
+    let dot = 0.0
+    for i: u64 in 0..4 { dot += (a[i]/na)*(b[i]/nb) }
+    if dot < 0.0 { nb = -nb; dot = -dot }
+    let u = 1.0-t
+    let v = t
+    if dot < 0.99999999 {
+        let angle = dot.acos()
+        u = (u*angle).sin()
+        v = (v*angle).sin()
+    }
+    for i: u64 in 0..4 { out[i] = u*(a[i]/na) + v*(b[i]/nb) }
+    let n = length(out)
+    for i: u64 in 0..4 { out[i] /= n }
+    valid(out)
+}
