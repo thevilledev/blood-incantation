@@ -542,11 +542,27 @@ priv fn closest_on_segment(a: Point3, b: Point3, p: Point3, at_a: u32, at_b: u32
     (add3(a, scale3(ab, t)), between)
 }
 
+/// Each cross component is a 2D orientation determinant. Allow for the
+/// rounding of the coordinate differences, products and subtraction before
+/// normalizing. A thin face still has a normal if any component is reliable.
+priv fn face_cross(a: Point3, b: Point3, c: Point3) -> Point3 {
+    let u = sub3(b, a)
+    let v = sub3(c, a)
+    let n = cross3(u, v)
+    let bound = 4.0e-16
+    if n.x.abs() <= bound * ((u.y * v.z).abs() + (u.z * v.y).abs()) &&
+       n.y.abs() <= bound * ((u.z * v.x).abs() + (u.x * v.z).abs()) &&
+       n.z.abs() <= bound * ((u.x * v.y).abs() + (u.y * v.x).abs()) {
+        return Point3 { x: 0.0, y: 0.0, z: 0.0 }
+    }
+    n
+}
+
 /// Test the projection against the three oriented edges without dividing
 /// by a nearly cancelling Gram determinant. A zero normal falls through
 /// to the segment tests, as does a projection on the boundary.
 priv fn closest_on_sliver(a: Point3, b: Point3, c: Point3, p: Point3) -> (Point3, u32) {
-    let n = unit3(cross3(sub3(b, a), sub3(c, a)))
+    let n = unit3(face_cross(a, b, c))
     let q = sub3(p, scale3(n, dot3(sub3(p, a), n)))
     if dot3(cross3(sub3(b, a), sub3(q, a)), n) > 0.0 &&
        dot3(cross3(sub3(c, b), sub3(q, b)), n) > 0.0 &&
@@ -733,7 +749,7 @@ pub fn mesh_normals(verts: [f64], faces: [u32], mut edge_n: [f64], mut vert_n: [
         let a: Point3 = p3(verts, ia)
         let b: Point3 = p3(verts, ib)
         let c: Point3 = p3(verts, ic)
-        let normal = cross3(sub3(b, a), sub3(c, a))
+        let normal = face_cross(a, b, c)
         volume6 += dot3(sub3(a, origin), normal)
         let n = unit3(normal)
         unit[3 * f] = n.x
@@ -809,7 +825,7 @@ priv fn feature_normal(verts: [f64], faces: [u32], edge_n: [f64], vert_n: [f64],
         let a: Point3 = p3(verts, faces[3 * f].to_u64())
         let b: Point3 = p3(verts, faces[3 * f + 1].to_u64())
         let c: Point3 = p3(verts, faces[3 * f + 2].to_u64())
-        return cross3(sub3(b, a), sub3(c, a))
+        return face_cross(a, b, c)
     }
     if near.feature <= ON_VERTEX_C {
         return p3(vert_n, faces[3 * f + (near.feature - ON_VERTEX_A).to_u64()].to_u64())
