@@ -5,13 +5,13 @@ Every library under `pkg/` is a separate pure Blood package with `caps: []`.
 
 ## Libraries
 
-50 standalone packages across six areas. See the [package catalog](docs/packages.md) for per-package descriptions and caveats.
+51 standalone packages across six areas. See the [package catalog](docs/packages.md) for per-package descriptions and caveats.
 
 | Area | Packages |
 | --- | --- |
 | Search & indexing | [aho_corasick](pkg/aho_corasick), [bm25](docs/bm25.md), [faiss](docs/faiss.md), [hnsw](pkg/hnsw), [interval](pkg/interval), [iradix](docs/iradix.md), [minhash](pkg/minhash), [suffixarray](pkg/suffixarray) |
 | Text, Unicode & NLP | [bpe](pkg/bpe), [distance](pkg/distance), [hyphen](docs/hyphen.md), [language](pkg/language), [lexicon](pkg/lexicon), [linebreak](pkg/linebreak), [natural](pkg/natural), [normalize](pkg/normalize), [phonetic](pkg/phonetic), [segment](pkg/segment), [spell](pkg/spell), [stem](pkg/stem), [subword](pkg/subword), [textscore](pkg/textscore), [textsplit](pkg/textsplit), [translit](pkg/translit) |
-| Graphs & geometry | [bvh](pkg/bvh), [disjoint_set](pkg/disjoint_set), [geodesy](docs/geodesy.md), [geometry](pkg/geometry), [graph](docs/graph.md), [kdtree](pkg/kdtree), [matching](pkg/matching), [rtree](pkg/rtree), [spatial_join](docs/polygons.md), [triangulation](pkg/triangulation) |
+| Graphs & geometry | [bvh](pkg/bvh), [disjoint_set](pkg/disjoint_set), [geodesy](docs/geodesy.md), [geometry](pkg/geometry), [graph](docs/graph.md), [kdtree](pkg/kdtree), [matching](pkg/matching), [mesh](docs/mesh.md), [rtree](pkg/rtree), [spatial_join](docs/polygons.md), [triangulation](pkg/triangulation) |
 | Math, signals & stats | [ddsketch](pkg/ddsketch), [fft](pkg/fft), [linalg](pkg/linalg), [sample](pkg/sample), [stats](pkg/stats) |
 | Compression, hashing & encoding | [chunk](pkg/chunk), [consistent](docs/consistent.md), [deflate](pkg/deflate), [erasure](pkg/erasure), [hash](pkg/hash), [jpeg](pkg/jpeg), [qr](docs/qr.md) |
 | Analysis & codegen | [cochange](docs/cochange.md), [heapsnapshot](docs/heapsnapshot.md), [ptx](docs/ptx.md) |
