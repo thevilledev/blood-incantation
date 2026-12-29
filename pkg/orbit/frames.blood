@@ -87,3 +87,94 @@ priv fn write_columns(x: simd<f64, 2>, y: simd<f64, 2>, mut out: [f64], i: u64) 
     std.simd.f64x2.store_slice(std.simd.f64x2.from_array([a[0],b[0]]),mut out,i)
     std.simd.f64x2.store_slice(std.simd.f64x2.from_array([a[1],b[1]]),mut out,i+6)
 }
+
+/// Prepare paired sines and cosines for a grid of rotation angles. Use
+/// three doubles per angle. The opaque grid can be reused with either
+/// rotation direction, different states and different angular rates.
+/// Discard the grid on failure.
+pub fn prepare_rotation(angles: [f64], mut grid: [f64]) -> bool {
+    if grid.len()%3 != 0 || grid.len()/3 != angles.len() { return false }
+    for k: u64 in 0..angles.len()/2 {
+        let i = k*2
+        let t = std.simd.f64x2.load_slice(angles,i)
+        let a = std.simd.f64x2.to_array(t)
+        if !(a[0].abs() < 0.7853981633974482 && a[1].abs() < 0.7853981633974482) {
+            if !a[0].is_finite() || !a[1].is_finite() { return false }
+            let (s0,c0) = a[0].sin_cos()
+            let (s1,c1) = a[1].sin_cos()
+            grid[6*k] = s0
+            grid[6*k+1] = s1
+            grid[6*k+2] = c0
+            grid[6*k+3] = c1
+        } else {
+            let (s,c) = primary(t)
+            std.simd.f64x2.store_slice(s,mut grid,6*k)
+            std.simd.f64x2.store_slice(c,mut grid,6*k+2)
+        }
+        std.simd.f64x2.store_slice(t,mut grid,6*k+4)
+    }
+    let i = angles.len()/2*2
+    if i < angles.len() {
+        if !angles[i].is_finite() { return false }
+        let (s,c) = angles[i].sin_cos()
+        grid[3*i] = s
+        grid[3*i+1] = c
+        grid[3*i+2] = angles[i]
+    }
+    true
+}
+
+/// Apply an unmodified grid from prepare_rotation. Reject any changed
+/// angle (including the sign of zero). On false discard the destination
+/// and retry rotating_rows to distinguish overflow from a grid mismatch.
+pub fn try_rotation(states: [f64], angles: [f64], grid: [f64], rate: f64, inverse: bool,
+        mut out: [f64]) -> bool {
+    if states.len() != out.len() || states.len()%6 != 0 || states.len()/6 != angles.len() ||
+            grid.len()%3 != 0 || grid.len()/3 != angles.len() || !rate.is_finite() { return false }
+    let sign = if inverse { 1.0 } else { -1.0 }
+    let omega = sign*rate
+    let w = std.simd.f64x2.from_array([-omega,omega])
+    let diff: u64 = 0
+    let total = pair(0.0)
+    for k: u64 in 0..angles.len()/2 {
+        let i = k*2
+        let j = 6*i
+        diff |= angles[i].to_bits() ^ grid[6*k+4].to_bits()
+        diff |= angles[i+1].to_bits() ^ grid[6*k+5].to_bits()
+        let s = pair(sign)*std.simd.f64x2.load_slice(grid,6*k)
+        let c = std.simd.f64x2.load_slice(grid,6*k+2)
+        let ss = std.simd.f64x2.to_array(s)
+        let cc = std.simd.f64x2.to_array(c)
+        let first = spin(states,j,ss[0],cc[0],w,mut out)
+        let second = spin(states,j+6,ss[1],cc[1],w,mut out)
+        total = total+(first+second)
+    }
+    let flags = std.simd.f64x2.to_array(total)
+    if diff != 0 || !flags[0].is_finite() || !flags[1].is_finite() { return false }
+    let i = angles.len()/2*2
+    i == angles.len() || (angles[i].to_bits() == grid[3*i+2].to_bits() &&
+        rotating(states[6*i..],angles[i],rate,inverse,mut out[6*i..]))
+}
+
+// Rotate (x,y) and (vx,vy) in-place in their two lanes. The sum returned
+// here detects nonfinite results as in rotating_rows.
+@inline(always)
+priv fn swap(v: simd<f64, 2>) -> simd<f64, 2> {
+    let a = std.simd.f64x2.to_array(v)
+    std.simd.f64x2.from_array([a[1],a[0]])
+}
+
+@inline(always)
+priv fn spin(states: [f64], i: u64, s: f64, c: f64, w: simd<f64, 2>,
+        mut out: [f64]) -> simd<f64, 2> {
+    let scale = std.simd.f64x2.from_array([-s,s])
+    let p = std.simd.f64x2.load_slice(states,i)
+    let v = std.simd.f64x2.load_slice(states,i+3)
+    let xy = pair(c)*p + scale*swap(p)
+    let uv = pair(c)*v + scale*swap(v) + w*swap(xy)
+    std.simd.f64x2.store_slice(xy,mut out,i)
+    out[i+2] = states[i+2]
+    std.simd.f64x2.store_slice(uv,mut out,i+3)
+    out[i+5] = states[i+5]
+    uv+std.simd.f64x2.from_array([states[i+2],states[i+5]])
+}
