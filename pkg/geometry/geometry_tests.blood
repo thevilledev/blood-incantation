@@ -24,11 +24,33 @@ test "concave ring open and closed, rays along edges and through vertices" {
     assert locate(ring, pt(2.0, 5.0)) == .Some(.Inside)
 }
 
+priv fn compare_locations(ring: [Point], queries: [Point]) {
+    let .Some(labels) = locate_batch(ring, queries) else { assert false; return }
+    assert labels.len() == queries.len()
+    for i: u64 in 0..queries.len() {
+        assert locate(ring, queries[i]) == .Some(labels[i])
+    }
+}
+
+test "batch agrees with scalar location in query order" {
+    let a = pt(0.0, 0.0)
+    let ring: Vec<Point> = [a, pt(4.0, 0.0), pt(4.0, 4.0), pt(2.0, 2.0), pt(0.0, 4.0)]
+    let queries: Vec<Point> = [pt(2.0, 1.0), a, pt(2.0, 3.0), pt(0.0, 1.0), pt(2.0, 2.0), a]
+    compare_locations(ring, queries)
+    ring.push(a)
+    ring.reverse()
+    compare_locations(ring, queries)
+    compare_locations(ring, [])
+    compare_locations([a, a], queries)
+    compare_locations([], queries)
+}
+
 // Shapely 2.2.0 LineString.simplify.
 test "Douglas Peucker uses segment distance and preserves endpoints" {
     let line: Vec<Point> = [pt(0.0, 0.0), pt(1.0, 0.1), pt(2.0, -0.1), pt(3.0, 5.0), pt(4.0, 6.0),
         pt(5.0, 7.0), pt(6.0, 8.1), pt(7.0, 9.0), pt(8.0, 9.0), pt(9.0, 9.0)]
     let kept: Vec<u64> = [0, 2, 3, 7, 9]
+    assert (simplify_indices(line, 1.0) ?? []) == kept
     let .Some(out) = simplify(line, 1.0) else { assert false; return }
     assert out.len() == kept.len()
     for i: u64 in 0..out.len() {
@@ -40,6 +62,29 @@ test "Douglas Peucker uses segment distance and preserves endpoints" {
     assert (simplify([pt(1.0, 1.0), pt(2.0, 2.0), pt(1.0, 1.0)], 0.0) ?? []).len() == 3
     assert (simplify([pt(1.0, 1.0)], 0.0) ?? []).len() == 1
     assert simplify([], 0.0) is .Some(_)
+}
+
+test "retained rows distinguish repeated positions with different timestamps" {
+    let a = pt(0.0, 0.0)
+    let b = pt(0.0, 2.0)
+    let line: Vec<Point> = [a, a, b, b, a, a]
+    let times: Vec<u64> = [10, 11, 12, 13, 14, 15]
+    let .Some(rows) = simplify_indices(line, 0.0) else { assert false; return }
+    let .Some(points) = simplify(line, 0.0) else { assert false; return }
+    assert rows == [0, 2, 5]
+    assert points.len() == rows.len()
+    let retained_times: Vec<u64> = []
+    for i: u64 in 0..rows.len() {
+        let p = line[rows[i]]
+        assert p.x == points[i].x && p.y == points[i].y
+        retained_times.push(times[rows[i]])
+    }
+    assert retained_times == [10, 12, 15]
+    assert (simplify_indices(line, 2.0) ?? []) == [0, 5]
+    assert (simplify_indices([a, a, a], 0.0) ?? []) == [0, 2]
+    assert (simplify_indices([a], 0.0) ?? []) == [0]
+    let .Some(empty) = simplify_indices([], 0.0) else { assert false; return }
+    assert empty.is_empty()
 }
 
 // Exact dyadic arithmetic. For u = 2^-52 the determinant is
@@ -130,10 +175,16 @@ test "all inputs validated before early returns" {
         assert signed_area([p]) is .None
         assert locate([a, a, p], a) is .None
         assert locate([], pt(x, 0.0)) is .None
+        assert locate_batch([a, a, p], []) is .None
+        assert locate_batch([], [a, p]) is .None
+        assert locate_batch([a], [a, p]) is .None
         assert convex_hull([p]) is .None
         assert simplify([p], 1.0) is .None
+        assert simplify_indices([p], 1.0) is .None
     }
-    assert simplify([], nan) is .None
-    assert simplify([], std.f64.INFINITY) is .None
-    assert simplify([], -1.0) is .None
+    let invalid_tolerances: Vec<f64> = [nan, std.f64.INFINITY, -std.f64.INFINITY, -1.0]
+    for t in invalid_tolerances {
+        assert simplify([], t) is .None
+        assert simplify_indices([], t) is .None
+    }
 }

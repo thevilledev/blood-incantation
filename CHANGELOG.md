@@ -8,7 +8,7 @@
 - Generate single-token transformer PTX with f16 matrix weights and cached grouped-query attention.
 - Add PTX generation, weight packing and launch planning for tiled f32 projections in `ptx`.
 - Add Model 2 QR encoding for versions 1–40 with numeric, alphanumeric and byte modes.
-- Add planar geometry with exact turn signs, convex hulls, signed area, point location and line simplification.
+- Add planar geometry with exact turn signs, convex hulls, signed area, scalar and batch point location, and line simplification to points or source indices.
 - Add immediate dominators for rooted directed graphs in `graph`.
 - Fix slow dominator computation on doubly linked lists held at both ends.
 - Add a metadata-driven V8 heap snapshot reader with lazy name decoding in `heapsnapshot`.

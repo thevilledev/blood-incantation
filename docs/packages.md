@@ -42,7 +42,7 @@ All 48 libraries under `pkg/` are standalone pure Blood 0.0.25 packages with `ca
 | --- | --- |
 | [bvh](../pkg/bvh) | Build a 3D triangle hierarchy for ray casts, closest points and signed distances. Use a closed, consistently oriented mesh for signed distance. |
 | [disjoint_set](../pkg/disjoint_set) | Union–find and Kruskal minimum spanning forests |
-| [geometry](../pkg/geometry) | Classify planar turns and ring containment, compute convex hulls and signed areas, and simplify polylines |
+| [geometry](../pkg/geometry) | Classify planar turns and batches of points against a ring, compute convex hulls and signed areas, and simplify polylines to points or source indices |
 | [graph](graph.md) | Uniform and personalized PageRank, betweenness, all-pairs distances, minimum spanning forests, max flow, minimum-cost flow, k shortest simple routes, Leiden communities, Lengauer–Tarjan dominator trees, core numbers, triangle counts, transitivity, bridges, cut vertices, biconnected blocks, transitive reduction and critical paths |
 | [kdtree](../pkg/kdtree) | Find exact nearest and radius neighbors and cluster points with DBSCAN |
 | [matching](../pkg/matching) | Find a maximum bipartite matching and minimum vertex cover or minimize rectangular assignment cost. Use large finite penalties for forbidden pairs. Check for selected penalties and loss of precision at extreme cost ranges. |

@@ -148,13 +148,27 @@ priv fn between(x: f64, a: f64, b: f64) -> bool {
 /// still have a boundary. An empty ring contains nothing.
 pub fn locate(ring: [Point], p: Point) -> Option<Location> {
     if !accepted(p) || !validate(ring) { return .None }
-    if ring.is_empty() { return .Some(.Outside) }
+    .Some(locate_valid(ring, p))
+}
+
+/// Classify points in query order with the same boundary rules as locate.
+/// Validate the ring once, even for an empty batch. Any unsupported
+/// coordinate in either input invalidates the entire batch.
+pub fn locate_batch(ring: [Point], queries: [Point]) -> Option<Vec<Location>> {
+    if !validate(ring) || !validate(queries) { return .None }
+    let result: Vec<Location> = Vec.with_capacity(queries.len())
+    for p in queries { result.push(locate_valid(ring, p)) }
+    .Some(move result)
+}
+
+priv fn locate_valid(ring: [Point], p: Point) -> Location {
+    if ring.is_empty() { return .Outside }
     let inside = false
     let a = ring[ring.len() - 1]
     for b in ring {
         if between(p.y, a.y, b.y) {
             let det = determinant(a, b, p)
-            if det == 0.0 && between(p.x, a.x, b.x) { return .Some(.Boundary) }
+            if det == 0.0 && between(p.x, a.x, b.x) { return .Boundary }
             // Lower endpoint inclusive, upper exclusive, horizontal skipped.
             if (a.y > p.y) != (b.y > p.y) && (det > 0.0) == (b.y > a.y) {
                 inside = !inside
@@ -162,7 +176,7 @@ pub fn locate(ring: [Point], p: Point) -> Option<Location> {
         }
         a = b
     }
-    if inside { .Some(.Inside) } else { .Some(.Outside) }
+    if inside { .Inside } else { .Outside }
 }
 
 priv fn segment_distance(a: Point, b: Point, p: Point) -> f64 {
@@ -181,10 +195,28 @@ priv fn segment_distance(a: Point, b: Point, p: Point) -> f64 {
 /// Keeps both endpoints. Distances are approximate and simplification
 /// can introduce self-intersections. Worst-case quadratic time.
 pub fn simplify(line: [Point], tolerance: f64) -> Option<Vec<Point>> {
-    if !tolerance.is_finite() || tolerance < 0.0 || !validate(line) { return .None }
-    if line.is_empty() { return .Some([]) }
-    let result: Vec<Point> = [line[0]]
-    if line.len() == 1 { return .Some(move result) }
+    let points: Vec<Point> = []
+    let valid_line = visit_kept(line, tolerance) { i => points.push(line[i]) }
+    if !valid_line { return .None }
+    .Some(move points)
+}
+
+/// Zero-based source rows retained by simplify, in increasing order.
+/// Use these rows to gather timestamps or elevations alongside positions.
+/// Equal endpoints keep both row IDs. Equal split distances favor the first row.
+pub fn simplify_indices(line: [Point], tolerance: f64) -> Option<Vec<u64>> {
+    let indices: Vec<u64> = []
+    let valid_line = visit_kept(line, tolerance) { i => indices.push(i) }
+    if !valid_line { return .None }
+    .Some(move indices)
+}
+
+// Emit each retained row directly into the caller's chosen representation.
+priv fn visit_kept(line: [Point], tolerance: f64, keep: u64 -> ()) -> bool {
+    if !tolerance.is_finite() || tolerance < 0.0 || !validate(line) { return false }
+    if line.is_empty() { return true }
+    keep(0)
+    if line.len() == 1 { return true }
     let stack: Vec<u64> = [line.len() - 1]
     let start: u64 = 0
     while !stack.is_empty() {
@@ -199,12 +231,12 @@ pub fn simplify(line: [Point], tolerance: f64) -> Option<Vec<Point>> {
             }
         }
         if split == end {
-            result.push(line[end])
+            keep(end)
             start = end
             stack.truncate(stack.len() - 1)
         } else {
             stack.push(split)
         }
     }
-    .Some(move result)
+    true
 }
