@@ -44,7 +44,7 @@ blood pkg add https://github.com/thevilledev/blood-incantation.git \
 ```
 
 To install a [published release](https://github.com/thevilledev/blood-incantation/releases),
-replace `--branch main` with its tag, for example `--tag v0.1.1`.
+replace `--branch main` with its tag, for example `--tag v0.2.0`.
 Commit the resulting `package.lock` to pin the revision.
 
 This example finds both `she` and `he` across a chunk boundary.

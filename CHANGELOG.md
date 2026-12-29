@@ -1,6 +1,8 @@
 # Changelog
 
-## v0.2.0 (unreleased)
+## Unreleased
+
+## [v0.2.0](https://github.com/thevilledev/blood-incantation/releases/tag/v0.2.0) — 2026-12-29
 
 Seven new libraries bring the [catalog](docs/packages.md) to 52. This release
 adds terrain and mesh queries, geographic coordinates, spatial joins, point
@@ -64,6 +66,8 @@ cloud analysis and ICC color transforms. It uses Blood 0.0.25.
   before allocating the image buffers.
 - Fixed JPEG chroma handling at the bottom edge and aligned inverse DCT,
   upsampling and scaled decoding with libjpeg-turbo on the reference images.
+
+[Changes since v0.1.1](https://github.com/thevilledev/blood-incantation/compare/v0.1.1...v0.2.0)
 
 ## [v0.1.1](https://github.com/thevilledev/blood-incantation/releases/tag/v0.1.1) — 2026-12-28
 
