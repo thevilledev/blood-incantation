@@ -753,6 +753,27 @@ priv fn component_origins(faces: [u32], mut parents: Vec<u64>, vertex_count: u64
     }
 }
 
+/// Accumulate (a - origin) dot normal as six products. Subtracting the
+/// coordinates first can erase a small face offset when the tip is far away.
+/// Retain the residuals of both the products and the running sum.
+priv fn add_volume(sum: f64, correction: f64, a: Point3, origin: Point3, normal: Point3) -> (f64, f64) {
+    let total = sum
+    let error = correction
+    for k in 0..3 {
+        let n = axis3(normal, k)
+        let terms: [f64; 2] = [axis3(a, k), -axis3(origin, k)]
+        for x in terms {
+            let product = x * n
+            let next = total + product
+            let added = next - total
+            error += (total - (next - added)) + (product - added)
+            error += x.fma(n, -product)
+            total = next
+        }
+    }
+    (total, error)
+}
+
 /// Computes the angle-weighted pseudonormals that `bvh_signed_distance` needs, after Bærentzen
 /// and Aanæs: for each triangle edge, the sum of the unit normals of the triangles sharing it
 /// (`edge_n`, nine numbers per triangle for edges ab, bc, ca), and for each vertex, the sum of the
@@ -770,6 +791,7 @@ pub fn mesh_normals(verts: [f64], faces: [u32], mut edge_n: [f64], mut vert_n: [
     let keys: Vec<u64> = Vec.with_capacity(3 * nf)
     component_origins(faces, mut keys, verts.len() / 3)
     let volume6: f64 = 0.0
+    let correction: f64 = 0.0
     for f in 0..nf {
         let ia: u64 = faces[3 * f].to_u64()
         let ib: u64 = faces[3 * f + 1].to_u64()
@@ -778,8 +800,13 @@ pub fn mesh_normals(verts: [f64], faces: [u32], mut edge_n: [f64], mut vert_n: [
         let b: Point3 = p3(verts, ib)
         let c: Point3 = p3(verts, ic)
         let normal = face_cross(a, b, c)
-        let origin = p3(verts, component_root(mut keys, ia))
-        volume6 += dot3(sub3(a, origin), normal)
+        let tip = component_root(mut keys, ia)
+        // Faces containing the tip span exactly zero volume.
+        if tip != ia && tip != ib && tip != ic {
+            let (sum, error) = add_volume(volume6, correction, a, p3(verts, tip), normal)
+            volume6 = sum
+            correction = error
+        }
         let n = unit3(normal)
         unit[3 * f] = n.x
         unit[3 * f + 1] = n.y
@@ -830,7 +857,7 @@ pub fn mesh_normals(verts: [f64], faces: [u32], mut edge_n: [f64], mut vert_n: [
         }
         at = run
     }
-    MeshInfo { closed, volume6 }
+    MeshInfo { closed, volume6: volume6 + correction }
 }
 
 /// The angle at `a` in triangle `a`, `b`, `c`.
