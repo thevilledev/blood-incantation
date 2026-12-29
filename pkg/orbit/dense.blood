@@ -1,5 +1,9 @@
 namespace incantation.orbit
 
+// All offsets are normalized by the initial dynamical time.
+priv const SHORT_ARC: f64 = 0.0078125
+priv const MAX_ARC: f64 = 0.08
+
 priv fn mild(plan: Propagator) -> bool {
     plan.radial.abs() <= 0.125 && (1.0-plan.alpha).abs() <= 0.125 &&
         plan.length >= 1e-100 && plan.length <= 1e100 &&
@@ -16,10 +20,23 @@ pub fn Propagator.dense_candidate(plan: Propagator, times: [f64]) -> bool {
         let epoch = times[start+16]
         if !(epoch.abs()*scale < plan.period-0.01) { return false }
         for i in start..start+32 {
-            if !((times[i]-epoch).abs()*scale <= 0.0078125) { return false }
+            if !((times[i]-epoch).abs()*scale <= MAX_ARC) { return false }
         }
     }
     true
+}
+
+/// Sample a prefix, halving rejected blocks in multiples of 32.
+/// Only the returned number of rows is valid, six values per row.
+/// On zero, solve the next group independently before trying again.
+pub fn Propagator.dense_prefix(plan: Propagator, times: [f64], mut out: [f64]) -> u64 {
+    let n = times.len()
+    if out.len()/6 < n { return 0 }
+    while n >= 32 {
+        if plan.try_dense(times[0..n],mut out[0..6*n]) { return n }
+        n = n/64*32
+    }
+    0
 }
 
 /// Try a local Taylor expansion for closely spaced samples on a mild
@@ -31,32 +48,56 @@ pub fn Propagator.try_dense(plan: Propagator, times: [f64], mut out: [f64]) -> b
     let scale = plan.speed/plan.length
     let epoch = times[times.len()/2]
     if !(epoch.abs()*scale < plan.period-0.01) { return false }
-    // Limit the seventh-degree expansion to 1/128 of the initial
-    // dynamical time on either side of the independently solved anchor.
     // Reject sparse calls cheaply before paying for the anchor solve.
     let far: u64 = 0
     let span: f64 = 0.0
     for i: u64 in 0..times.len() {
         let h = (times[i]-epoch).abs()*scale
-        if !(h <= 0.0078125) { return false }
+        if !(h <= MAX_ARC) { return false }
         if h > span {
             span = h
             far = i
         }
     }
+    // Keep the existing degree and operation order on short arcs.
+    // The wider interval needs more terms, including for velocity.
+    let ok = if span <= SHORT_ARC {
+        plan.expand_arc(times,epoch,scale,7,mut out)
+    } else {
+        plan.expand_arc(times,epoch,scale,15,mut out)
+    }
+    if !ok { return false }
+
+    // Check an independent solve at the greatest displacement from
+    // the anchor. Compare position and velocity in their own units
+    // even if an individual Cartesian component crosses zero.
+    if span == 0.0 { return true }
+    let check: [f64; 6] = [0.0; 6]
+    if !plan.at(times[far],mut check) { return false }
+    for j: u64 in 0..6 {
+        let unit = if j < 3 { plan.length } else { plan.speed }
+        if (out[6*far+j]-check[j]).abs() > 5e-14*unit { return false }
+    }
+    true
+}
+
+// Specialize the recurrence and Horner loop for each fixed order.
+@inline(always)
+priv fn Propagator.expand_arc(plan: Propagator, times: [f64], epoch: f64,
+        scale: f64, degree: u64, mut out: [f64]) -> bool {
     let anchor: [f64; 6] = [0.0; 6]
     if !plan.at(epoch,mut anchor) { return false }
     let p = incantation.geometry3d.V.read(anchor)
     let v = incantation.geometry3d.V.read(anchor[3..])
-    let r: [incantation.geometry3d.V; 9] = [p; 9]
+    let r: [incantation.geometry3d.V; 17] = [p; 17]
     r[0] = p.scale(1.0/plan.length)
     r[1] = v.scale(1.0/plan.speed)
     // In normalized time, r'' = -w*r, s = r.r and w = s^(-3/2).
     // Equate polynomial coefficients in s*w' = -1.5*s'*w. This yields
     // both position and its derivative without finite differences.
-    let s: [f64; 7] = [0.0; 7]
-    let w: [f64; 7] = [0.0; 7]
-    for n: u64 in 0..7 {
+    let s: [f64; 15] = [0.0; 15]
+    let w: [f64; 15] = [0.0; 15]
+    for n: u64 in 0..degree {
         let k = n.to_f64()
         for j: u64 in 0..=n { s[n] += r[j].dot(r[n-j]) }
         if n == 0 {
@@ -73,10 +114,10 @@ pub fn Propagator.try_dense(plan: Propagator, times: [f64], mut out: [f64]) -> b
     }
 
     // Keep adjacent output components together during Horner evaluation.
-    let xy: [simd<f64, 2>; 8] = [pair(0.0); 8]
-    let zx: [simd<f64, 2>; 8] = [pair(0.0); 8]
-    let yz: [simd<f64, 2>; 8] = [pair(0.0); 8]
-    for i: u64 in 0..8 {
+    let xy: [simd<f64, 2>; 16] = [pair(0.0); 16]
+    let zx: [simd<f64, 2>; 16] = [pair(0.0); 16]
+    let yz: [simd<f64, 2>; 16] = [pair(0.0); 16]
+    for i: u64 in 0..=degree {
         let a = if i == 0 { p } else { r[i].scale(plan.length) }
         let b = if i == 0 { v } else { r[i+1].scale((i+1).to_f64()*plan.speed) }
         xy[i] = std.simd.f64x2.from_array([a.x,a.y])
@@ -93,13 +134,13 @@ pub fn Propagator.try_dense(plan: Propagator, times: [f64], mut out: [f64]) -> b
         }
         let delta = (times[i]-epoch)*scale
         let h = pair(delta)
-        let a = xy[7]
-        let b = zx[7]
-        let c = yz[7]
-        for j: u64 in 0..7 {
-            a = std.simd.f64x2.fma(a,h,xy[6-j])
-            b = std.simd.f64x2.fma(b,h,zx[6-j])
-            c = std.simd.f64x2.fma(c,h,yz[6-j])
+        let a = xy[degree]
+        let b = zx[degree]
+        let c = yz[degree]
+        for j: u64 in 0..degree {
+            a = std.simd.f64x2.fma(a,h,xy[degree-1-j])
+            b = std.simd.f64x2.fma(b,h,zx[degree-1-j])
+            c = std.simd.f64x2.fma(c,h,yz[degree-1-j])
         }
         std.simd.f64x2.store_slice(a,mut out,6*i)
         std.simd.f64x2.store_slice(b,mut out,6*i+2)
@@ -109,15 +150,5 @@ pub fn Propagator.try_dense(plan: Propagator, times: [f64], mut out: [f64]) -> b
     let lanes = std.simd.f64x2.to_array(sum)
     if !lanes[0].is_finite() || !lanes[1].is_finite() { return false }
 
-    // Check an independent solve at the greatest displacement from
-    // the anchor. Compare position and velocity in their own units
-    // even if an individual Cartesian component crosses zero.
-    if span == 0.0 { return true }
-    let check: [f64; 6] = [0.0; 6]
-    if !plan.at(times[far],mut check) { return false }
-    for j: u64 in 0..6 {
-        let unit = if j < 3 { plan.length } else { plan.speed }
-        if (out[6*far+j]-check[j]).abs() > 5e-14*unit { return false }
-    }
     true
 }

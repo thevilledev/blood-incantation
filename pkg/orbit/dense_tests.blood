@@ -39,7 +39,7 @@ test "dense sampling requests fallback outside the local interval" {
     assert !open.try_dense(times,mut out)
     assert !plan.try_dense(times,mut out[0..191])
     assert !plan.try_dense(times[0..31],mut out[0..186])
-    for t in [std.f64.NAN,std.f64.INFINITY,0.26,1e305] {
+    for t in [std.f64.NAN,std.f64.INFINITY,0.34,1e305] {
         times[31] = t
         assert !plan.try_dense(times,mut out)
     }
@@ -56,7 +56,7 @@ test "the dense hint samples three windows and every actual block checks every r
     for i in [0u64,128,255] {
         times[i] = 0.0078125
         assert plan.dense_candidate(times)
-        times[i] = 0.02
+        times[i] = 0.081
         assert !plan.dense_candidate(times)
         times[i] = 0.0
     }
@@ -66,4 +66,43 @@ test "the dense hint samples three windows and every actual block checks every r
     for i in 0..256 { times[i] = plan.period }
     assert !plan.dense_candidate(times)
     assert !plan.try_dense(times,mut out)
+}
+
+test "wide arcs agree with independent solves through both ends of a block" {
+    let times: Vec<f64> = Vec.filled(128,0.0)
+    let out: Vec<f64> = Vec.filled(768,0.0)
+    let one: [f64; 6] = [0.0; 6]
+    for radial in [-0.125f64,0.125] {
+        for speed2 in [0.876f64,1.124] {
+            let rv: [f64; 6] = [1.0,0.0,0.0,radial,(speed2-radial*radial).sqrt(),0.0]
+            let .Some(plan) = prepare(rv,1.0) else { assert false; return }
+            for center in [-0.5*plan.period,0.0,0.5*plan.period] {
+                for i: u64 in 0..128 {
+                    times[i] = center+(64.0-i.to_f64())*(0.07999/64.0)
+                }
+                times[1] = center-0.07999
+                assert plan.dense_prefix(times,mut out) == 128
+                for i: u64 in 0..128 {
+                    assert plan.at(times[i],mut one)
+                    for j: u64 in 0..6 {
+                        assert (one[j]-out[6*i+j]).abs() < 5e-14
+                        if times[i] == 0.0 { assert one[j].to_bits() == out[6*i+j].to_bits() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "dense prefixes shorten on an outlier and reject an unsafe first group" {
+    let .Some(plan) = prepare([1.0,0.0,0.0,0.0,1.0,0.0],1.0) else { assert false; return }
+    let times: Vec<f64> = Vec.filled(128,0.0)
+    let out: Vec<f64> = Vec.filled(768,0.0)
+    times[93] = 0.081
+    assert plan.dense_prefix(times,mut out) == 64
+    times[40] = std.f64.NAN
+    assert plan.dense_prefix(times,mut out) == 32
+    assert plan.dense_prefix(times,mut out[0..767]) == 0
+    times[1] = 0.081
+    assert plan.dense_prefix(times,mut out) == 0
 }

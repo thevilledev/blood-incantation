@@ -551,6 +551,7 @@ pub fn bvh_occluded(
     hit.face != NO_FACE
 }
 
+@inline(always)
 priv fn trace(
     verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32],
     o: Point3, d: Point3, t_min: f64, t_max: f64, any_hit: bool, mut todo: Vec<u32>,
@@ -567,6 +568,20 @@ priv fn trace(
     // A zero direction or overflowing reciprocal needs the scalar
     // treatment of parallel slabs and points on slab boundaries.
     let paired = r.inv.x.is_finite() && r.inv.y.is_finite() && r.inv.z.is_finite()
+    // Keep the parallel-axis test outside the per-node loop.
+    if paired {
+        return walk(verts,faces,boxes,links,order,r,limit,any_hit,true,mut todo)
+    }
+    walk(verts,faces,boxes,links,order,r,limit,any_hit,false,mut todo)
+}
+
+@inline(always)
+priv fn walk(verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32],
+        r: Ray, limit: f64, any_hit: bool, paired: bool, mut todo: Vec<u32>) -> RayHit {
+    let best: RayHit = RayHit { t: std.f64.INFINITY, face: NO_FACE, w1: 0.0, w2: 0.0 }
+    let stack: [u32; 32] = [0; 32]
+    let entry: [f64; 32] = [0.0; 32]
+    let top: u64 = 0
     let node: u64 = 0
     loop {
         let n: u64 = links[2 * node].to_u64()
@@ -583,26 +598,47 @@ priv fn trace(
             } else {
                 (ray_box(boxes,s,r,cutoff),ray_box(boxes,s+1,r,cutoff))
             }
-            // Descend directly. Only the farther sibling needs stack space.
+            // Speculatively store the farther sibling. Advancing by zero
+            // avoids an unpredictable branch when just one box was hit.
             if ta <= tb {
                 if ta < std.f64.INFINITY {
-                    if tb < std.f64.INFINITY {
+                    if top < stack.len() {
+                        stack[top] = (s+1).to_u32()
+                        entry[top] = tb
+                        top += if tb < std.f64.INFINITY { 1 } else { 0 }
+                    } else if tb < std.f64.INFINITY {
                         todo.push((s+1).to_u32())
                     }
                     node = s
                     continue
                 }
             } else {
-                if ta < std.f64.INFINITY {
+                if top < stack.len() {
+                    stack[top] = s.to_u32()
+                    entry[top] = ta
+                    top += if ta < std.f64.INFINITY { 1 } else { 0 }
+                } else if ta < std.f64.INFINITY {
                     todo.push(s.to_u32())
                 }
                 node = s+1
                 continue
             }
         }
-        if todo.len() == 0 { break }
-        node = todo[todo.len()-1].to_u64()
-        todo.truncate(todo.len()-1)
+        // A deep or imported tree can spill to the caller's growable
+        // stack. Pop that suffix first to preserve the traversal order.
+        if top == stack.len() && todo.len() > 0 {
+            node = todo[todo.len()-1].to_u64()
+            todo.truncate(todo.len()-1)
+            continue
+        }
+        // Both children of a deferred interior node would fail the
+        // tighter cutoff. Keep ties and always test deferred leaves.
+        while top > 0 && entry[top-1] > best.t && links[2*stack[top-1].to_u64()] == 0 {
+            top -= 1
+        }
+        if top == 0 { break }
+        top -= 1
+        node = stack[top].to_u64()
     }
     best
 }
@@ -627,7 +663,9 @@ pub fn bvh_ray_cast_batch(
     requires origins.len() % 3 == 0 && dirs.len() == origins.len() && 3 * out.len() == 4 * origins.len()
 {
     let todo: Vec<u32> = Vec.with_capacity(64)
-    for i in 0..out.len() / 4 {
+    let perm = ray_schedule(boxes, origins, dirs)
+    for row in 0..out.len() / 4 {
+        let i = if perm.len() == 0 { row } else { perm[row].to_u64() }
         let hit: RayHit = bvh_ray_cast(verts, faces, boxes, links, order, p3(origins, i), p3(dirs, i), mut todo)
         out[4 * i] = hit.t
         out[4 * i + 1] = hit.w1

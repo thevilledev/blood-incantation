@@ -1,0 +1,61 @@
+namespace incantation.bvh
+
+@inline(always)
+priv fn spread(x: f64) -> u64 {
+    // Six bits per coordinate, with two empty bits between each.
+    // Even an overflowing projection has a valid bucket.
+    if !(x > -1.0) { return 0 }
+    let v = std.f64.min(63.0,32.0+32.0*x).to_u64()
+    v = (v | (v << 8)) & 0x300F
+    v = (v | (v << 4)) & 0x30C3
+    (v | (v << 2)) & 0x9249
+}
+
+/// Return a permutation of rays likely to traverse nearby nodes.
+/// An empty permutation requests the natural order. The spatial key
+/// only affects scheduling. It never accepts or rejects an intersection.
+pub fn ray_schedule(boxes: [f64], origins: [f64], dirs: [f64]) -> Vec<u32> {
+    let n = origins.len()/3
+    if n < 8192 || n > 0xFFFF_FFFF || origins.len()%3 != 0 ||
+            dirs.len() != origins.len() || boxes.len() < 6*4096 {
+        return Vec.new()
+    }
+    let lo = p3(boxes,0)
+    let hi = p3(boxes,1)
+    let half = scale3(sub3(hi,lo),0.5)
+    let center = add3(lo,half)
+    let radius = std.f64.max(half.x,std.f64.max(half.y,half.z))
+    if !(radius > 1e-70 && radius < 1e70) { return Vec.new() }
+    let scale = 1.0/radius
+    // A stable counting sort on Morton keys. Estimate the first
+    // contact with a sphere just inside the longest half-extent.
+    // Rays missing this proxy use their point of closest approach.
+    let offsets: Vec<u32> = Vec.filled(262144,0)
+    let keys: Vec<u32> = Vec.with_capacity(n)
+    for i: u64 in 0..n {
+        let o = scale3(sub3(p3(origins,i),center),scale)
+        let d = p3(dirs,i)
+        let dd = dot3(d,d)
+        let od = dot3(o,d)
+        let c = dot3(o,o)-(15.0/16.0)*(15.0/16.0)
+        let det = std.f64.max(0.0,od*od-dd*c)
+        let t = if dd > 0.0 { std.f64.max(0.0,(-od-det.sqrt())/dd) } else { 0.0 }
+        let p = add3(o,scale3(d,t))
+        let key = spread(p.x) | (spread(p.y)<<1) | (spread(p.z)<<2)
+        offsets[key] += 1
+        keys.push(key.to_u32())
+    }
+    let acc: u32 = 0
+    for j in 0..offsets.len() {
+        let count = offsets[j]
+        offsets[j] = acc
+        acc += count
+    }
+    let perm: Vec<u32> = Vec.filled(n,0)
+    for i in 0..n {
+        let k = keys[i].to_u64()
+        perm[offsets[k].to_u64()] = i.to_u32()
+        offsets[k] += 1
+    }
+    perm
+}
