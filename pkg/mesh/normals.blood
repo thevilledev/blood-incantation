@@ -52,8 +52,13 @@ pub fn vertex_normals(vertices: [f64], faces: [u32]) -> Option<Vec<f64>> {
         let a = 3 * faces[first].to_u64()
         let u = delta(vertices, a, 3 * faces[second].to_u64())
         let v = delta(vertices, a, 3 * faces[next_corner(second)].to_u64())
-        let scale = std.num.max(largest(u), largest(v))
-        if scale == 0.0 { continue }
+        let extent = std.num.max(largest(u), largest(v))
+        if extent == 0.0 { continue }
+        // Divide by a power of two. Arbitrary divisors can round collinear
+        // edges differently and turn a zero cross product into a unit normal.
+        // Subnormal edges use the smallest normal power of two.
+        let exponent = extent.to_bits() & 0x7ff0000000000000
+        let scale = std.f64.from_bits(std.num.max(exponent, 0x0010000000000000))
         let normal = cross(divide(u, scale), divide(v, scale))
         if largest(normal) == 0.0 { continue }
         for j: u64 in 3 * i..3 * i + 3 {

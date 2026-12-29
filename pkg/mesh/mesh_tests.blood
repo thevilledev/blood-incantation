@@ -84,3 +84,13 @@ test "opposite faces cancel exactly for every starting corner" {
         }
     }
 }
+
+test "scaling preserves collinear integer edges and subnormal triangles" {
+    let line: Vec<f64> = [0.0, 0.0, 0.0, 9.0, 15.0, 12.0, 27.0, 45.0, 36.0]
+    let .Some(flat) = vertex_normals(line, [0, 1, 2]) else { assert false; return }
+    for x in flat { assert x == 0.0 }
+    let s = std.f64.from_bits(1)
+    let tiny: Vec<f64> = [0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, s, 0.0]
+    let .Some(unit) = vertex_normals(tiny, [0, 1, 2]) else { assert false; return }
+    assert unit[2] == 1.0 && unit[5] == 1.0 && unit[8] == 1.0
+}
