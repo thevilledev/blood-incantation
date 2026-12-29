@@ -48,7 +48,7 @@ All 49 libraries under `pkg/` are standalone pure Blood 0.0.25 packages with `ca
 | [matching](../pkg/matching) | Find a maximum bipartite matching and minimum vertex cover or minimize rectangular assignment cost. Use large finite penalties for forbidden pairs. Check for selected penalties and loss of precision at extreme cost ranges. |
 | [rtree](rtree.md) | Search closed rectangles for intersections and nearest boxes. Build and query a packed Hilbert R-tree in caller-owned buffers. |
 | [spatial_join](polygons.md) | Find every polygon covering each point with an R-tree and exact ring tests, distinguishing boundaries from interiors |
-| [triangulation](../pkg/triangulation) | Compute exact orientation and in-circle signs, indexed convex hulls, and Delaunay triangulations with optional constraints. Pass interleaved x/y pairs. Check for an even length, at most `MAX_POINTS` pairs and `first_bad_coord(xy) == xy.len()` (zero or magnitudes from 1e-60 to 1e60). Duplicate positions use the lowest index. |
+| [triangulation](../pkg/triangulation) | Compute exact orientation and in-circle signs, indexed convex hulls, and Delaunay triangulations with optional constraints. Pass interleaved x/y pairs. Check for an even length, at most `MAX_POINTS` pairs and `first_bad_coord(xy) == xy.len()` (zero or magnitudes from 1e-60 to 1e60). Duplicate positions use the lowest index. Use `neighbors(false)` for the rows of `triangles()` and `neighbors(true)` for `interior()`. Sample indexed faces with `locate_batch`, or feed candidates from a spatial index to `Sample.consider`. |
 
 ## Math, signals & stats
 

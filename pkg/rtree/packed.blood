@@ -133,7 +133,10 @@ pub fn packed_valid(count: u64, node_size: u64, boxes: [f64], links: [u64]) -> b
 // One pending range per level. Fanout >= 2 and a 64-bit address space
 // guarantee fewer than 64 levels. Even corrupt offsets cannot cycle or
 // schedule more than one tree's worth of work.
-priv fn visit_packed(count: u64, boxes: [f64], links: [u64], query: Rect, visit: (u64) -> bool) -> bool {
+/// Visit intersections in traversal order without allocating or sorting.
+/// As for packed_count, only use validated, unchanged buffers. Returns false
+/// if the visitor stops, the query is invalid or a damaged link is encountered.
+pub fn visit_packed(count: u64, boxes: [f64], links: [u64], query: Rect, visit: (u64) -> bool) -> bool {
     let nodes = boxes.len() / 4
     if !valid(query) || boxes.len() % 4 != 0 || count > nodes { return false }
     if links.len() != nodes + 2 * (nodes - count) { return false }
