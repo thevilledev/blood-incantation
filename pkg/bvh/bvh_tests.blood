@@ -411,7 +411,6 @@ test "signed distance to a torus has the sign that counting crossings gives" (se
     assert inside > 10
 }
 
-@tag("fibers")
 test "batch queries agree with single queries" {
     let m: TestMesh = torus(20, 10)
     let n: Normals = normals(m)
@@ -432,13 +431,11 @@ test "batch queries agree with single queries" {
     let rays: Vec<f64> = Vec.filled(4 * count, 0.0)
     let near: Vec<f64> = Vec.filled(5 * count, 0.0)
     let sdf: Vec<f64> = Vec.filled(5 * count, 0.0)
-    provide { std.tasks.Tasks.Deterministic } {
-        bvh_ray_cast_batch(m.verts, m.faces, m.boxes, m.links, m.order, pts, dirs, mut rays)
-        bvh_closest_batch(m.verts, m.faces, m.boxes, m.links, m.order, pts, mut near)
-        bvh_signed_distance_batch(
-            m.verts, m.faces, m.boxes, m.links, m.order, n.edge_n, n.vert_n, false, pts, mut sdf,
-        )
-    }
+    bvh_ray_cast_batch(m.verts, m.faces, m.boxes, m.links, m.order, pts, dirs, mut rays)
+    bvh_closest_batch(m.verts, m.faces, m.boxes, m.links, m.order, pts, mut near)
+    bvh_signed_distance_batch(
+        m.verts, m.faces, m.boxes, m.links, m.order, n.edge_n, n.vert_n, false, pts, mut sdf,
+    )
     for i in 0..count {
         let hit: RayHit = cast(m, p3(pts, i), p3(dirs, i))
         assert rays[4 * i] == hit.t

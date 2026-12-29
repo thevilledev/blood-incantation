@@ -19,9 +19,6 @@ pub const BVH_LEAF_SIZE: u64 = 4
 /// How many buckets the builder sorts triangles into when choosing a split.
 priv const SAH_BINS: u64 = 16
 
-/// How many queries one worker answers before taking more work.
-priv const QUERY_CHUNK: u64 = 256
-
 /// "No triangle", as a face index.
 pub const NO_FACE: u32 = 0xFFFF_FFFF
 
@@ -488,19 +485,16 @@ pub fn ray_cast_brute(verts: [f64], faces: [u32], o: Point3, d: Point3) -> RayHi
 pub fn bvh_ray_cast_batch(
     verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32],
     origins: [f64], dirs: [f64], mut out: [f64],
-) needs { std.tasks.Tasks }
+)
     requires origins.len() % 3 == 0 && dirs.len() == origins.len() && 3 * out.len() == 4 * origins.len()
 {
-    std.tasks.par_for_chunks_mut(mut out, 4 * QUERY_CHUNK) { ci, mut chunk =>
-        let todo: Vec<u32> = Vec.with_capacity(64)
-        for j in 0..chunk.len() / 4 {
-            let i: u64 = ci * QUERY_CHUNK + j
-            let hit: RayHit = bvh_ray_cast(verts, faces, boxes, links, order, p3(origins, i), p3(dirs, i), mut todo)
-            chunk[4 * j] = hit.t
-            chunk[4 * j + 1] = hit.w1
-            chunk[4 * j + 2] = hit.w2
-            chunk[4 * j + 3] = if hit.face == NO_FACE { -1.0 } else { hit.face.to_f64() }
-        }
+    let todo: Vec<u32> = Vec.with_capacity(64)
+    for i in 0..out.len() / 4 {
+        let hit: RayHit = bvh_ray_cast(verts, faces, boxes, links, order, p3(origins, i), p3(dirs, i), mut todo)
+        out[4 * i] = hit.t
+        out[4 * i + 1] = hit.w1
+        out[4 * i + 2] = hit.w2
+        out[4 * i + 3] = if hit.face == NO_FACE { -1.0 } else { hit.face.to_f64() }
     }
 }
 
@@ -689,20 +683,17 @@ pub fn closest_brute(verts: [f64], faces: [u32], p: Point3) -> Closest {
 /// numbers per query to `out`: the point, its distance and the face index.
 pub fn bvh_closest_batch(
     verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32], queries: [f64], mut out: [f64],
-) needs { std.tasks.Tasks }
+)
     requires queries.len() % 3 == 0 && 3 * out.len() == 5 * queries.len()
 {
-    std.tasks.par_for_chunks_mut(mut out, 5 * QUERY_CHUNK) { ci, mut chunk =>
-        let todo: Vec<u32> = Vec.with_capacity(64)
-        for j in 0..chunk.len() / 5 {
-            let i: u64 = ci * QUERY_CHUNK + j
-            let near: Closest = bvh_closest(verts, faces, boxes, links, order, p3(queries, i), mut todo)
-            chunk[5 * j] = near.point.x
-            chunk[5 * j + 1] = near.point.y
-            chunk[5 * j + 2] = near.point.z
-            chunk[5 * j + 3] = near.dist2.sqrt()
-            chunk[5 * j + 4] = if near.face == NO_FACE { -1.0 } else { near.face.to_f64() }
-        }
+    let todo: Vec<u32> = Vec.with_capacity(64)
+    for i in 0..out.len() / 5 {
+        let near: Closest = bvh_closest(verts, faces, boxes, links, order, p3(queries, i), mut todo)
+        out[5 * i] = near.point.x
+        out[5 * i + 1] = near.point.y
+        out[5 * i + 2] = near.point.z
+        out[5 * i + 3] = near.dist2.sqrt()
+        out[5 * i + 4] = if near.face == NO_FACE { -1.0 } else { near.face.to_f64() }
     }
 }
 
@@ -842,21 +833,18 @@ pub fn bvh_signed_distance(
 pub fn bvh_signed_distance_batch(
     verts: [f64], faces: [u32], boxes: [f64], links: [u32], order: [u32],
     edge_n: [f64], vert_n: [f64], inward: bool, queries: [f64], mut out: [f64],
-) needs { std.tasks.Tasks }
+)
     requires queries.len() % 3 == 0 && 3 * out.len() == 5 * queries.len()
 {
-    std.tasks.par_for_chunks_mut(mut out, 5 * QUERY_CHUNK) { ci, mut chunk =>
-        let todo: Vec<u32> = Vec.with_capacity(64)
-        for j in 0..chunk.len() / 5 {
-            let i: u64 = ci * QUERY_CHUNK + j
-            let (near, signed) = bvh_signed_distance(
-                verts, faces, boxes, links, order, edge_n, vert_n, inward, p3(queries, i), mut todo,
-            )
-            chunk[5 * j] = near.point.x
-            chunk[5 * j + 1] = near.point.y
-            chunk[5 * j + 2] = near.point.z
-            chunk[5 * j + 3] = signed
-            chunk[5 * j + 4] = if near.face == NO_FACE { -1.0 } else { near.face.to_f64() }
-        }
+    let todo: Vec<u32> = Vec.with_capacity(64)
+    for i in 0..out.len() / 5 {
+        let (near, signed) = bvh_signed_distance(
+            verts, faces, boxes, links, order, edge_n, vert_n, inward, p3(queries, i), mut todo,
+        )
+        out[5 * i] = near.point.x
+        out[5 * i + 1] = near.point.y
+        out[5 * i + 2] = near.point.z
+        out[5 * i + 3] = signed
+        out[5 * i + 4] = if near.face == NO_FACE { -1.0 } else { near.face.to_f64() }
     }
 }

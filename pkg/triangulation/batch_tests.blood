@@ -1,6 +1,5 @@
 namespace incantation.triangulation
 
-@tag("fibers")
 test "batch predicates agree with single calls" (seed: u64) {
     let n: u64 = 10000
     let a: Vec<f64> = grid_points(seed + 70, n, 6)
@@ -9,10 +8,8 @@ test "batch predicates agree with single calls" (seed: u64) {
     let d: Vec<f64> = grid_points(seed + 73, n, 6)
     let o: Vec<i8> = Vec.filled(n, 9)
     let k: Vec<i8> = Vec.filled(n, 9)
-    provide { std.tasks.Tasks.Deterministic } {
-        orient2d_batch(a, b, c, mut o)
-        incircle_batch(a, b, c, d, mut k)
-    }
+    orient2d_batch(a, b, c, mut o)
+    incircle_batch(a, b, c, d, mut k)
     let zeros: u64 = 0
     for i in 0..n {
         let j: u64 = 2 * i
@@ -23,13 +20,10 @@ test "batch predicates agree with single calls" (seed: u64) {
     assert zeros > 0
 }
 
-@tag("fibers")
 test "batch predicates accept no rows" {
     let none: Vec<f64> = []
     let out: Vec<i8> = []
-    provide { std.tasks.Tasks.Deterministic } {
-        orient2d_batch(none, none, none, mut out)
-        incircle_batch(none, none, none, none, mut out)
-    }
+    orient2d_batch(none, none, none, mut out)
+    incircle_batch(none, none, none, none, mut out)
     assert out.len() == 0
 }
