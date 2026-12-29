@@ -1,0 +1,96 @@
+namespace incantation.geometry
+
+/// Read projected x/y pairs, rejecting odd lengths and unsupported coordinates.
+pub fn points_from_xy(xy: [f64]) -> Option<Vec<Point>> {
+    if xy.len() % 2 != 0 { return .None }
+    let points: Vec<Point> = Vec.with_capacity(xy.len() / 2)
+    for i: u64 in 0..xy.len() / 2 {
+        let p = Point { x: xy[2 * i], y: xy[2 * i + 1] }
+        if !accepted(p) { return .None }
+        points.push(p)
+    }
+    .Some(move points)
+}
+
+/// Owned polygon collection. Each polygon starts with its shell followed by its holes.
+pub struct Polygons {
+    priv points: Vec<Point>
+    priv rings: Vec<u64>
+    priv polygons: Vec<u64>
+}
+
+priv fn partitions(offsets: [u64], size: u64) -> bool {
+    if offsets.is_empty() || offsets[0] != 0 || offsets[offsets.len() - 1] != size { return false }
+    for i: u64 in 1..offsets.len() {
+        if offsets[i] <= offsets[i - 1] { return false }
+    }
+    true
+}
+
+// Also catches a repeated closing vertex counted as the third corner.
+priv fn has_noncollinear_vertices(ring: [Point]) -> bool {
+    if ring.len() < 3 { return false }
+    let a = ring[0]
+    let b = a
+    for p in ring {
+        if a.x == b.x && a.y == b.y { b = p }
+        else if determinant(a, b, p) != 0.0 { return true }
+    }
+    false
+}
+
+/// Both offset arrays start at zero and end at the number of vertices and
+/// rings respectively. Every ring needs three non-collinear vertices.
+/// Callers must supply simple rings and disjoint holes inside each shell.
+pub fn Polygons.from_xy(vertices: [f64], rings: [u64], polygons: [u64]) -> Option<Polygons> {
+    if !partitions(rings, vertices.len() / 2) || !partitions(polygons, rings.len() - 1) { return .None }
+    let .Some(points) = points_from_xy(vertices) else { return .None }
+    for i: u64 in 1..rings.len() {
+        if !has_noncollinear_vertices(points.view_of()[rings[i - 1]..rings[i]]) { return .None }
+    }
+    .Some(Polygons { points: move points, rings: rings.to_vec(), polygons: polygons.to_vec() })
+}
+
+pub fn Polygons.len(data: Polygons) -> u64 { data.polygons.len() - 1 }
+
+priv fn ring_at(data: Polygons, i: u64) -> [Point] {
+    data.points.view_of()[data.rings[i]..data.rings[i + 1]]
+}
+
+/// Shell vertices in input order. Returns an empty slice for an invalid ID.
+pub fn Polygons.shell(data: Polygons, id: u64) -> [Point] {
+    if id >= data.len() { return data.points.view_of()[0..0] }
+    ring_at(data, data.polygons[id])
+}
+
+priv fn classify(data: Polygons, id: u64, p: Point) -> Location {
+    let first = data.polygons[id]
+    let shell = locate_valid(ring_at(data, first), p)
+    if shell != .Inside { return shell }
+    for i: u64 in first + 1..data.polygons[id + 1] {
+        match locate_valid(ring_at(data, i), p) {
+            .Boundary => return .Boundary
+            .Inside => return .Outside
+            .Outside => {}
+        }
+    }
+    .Inside
+}
+
+/// Shell and hole edges are boundaries. Hole interiors are outside.
+/// Returns None for an invalid polygon ID or unsupported query point.
+pub fn Polygons.locate(data: Polygons, id: u64, p: Point) -> Option<Location> {
+    if id >= data.len() || !accepted(p) { return .None }
+    .Some(classify(data, id, p))
+}
+
+/// Classify flat x/y pairs against one polygon. Ring offsets count vertices.
+/// Open and explicitly closed rings work in either winding order.
+pub fn locate_polygon(vertices: [f64], rings: [u64], queries: [f64]) -> Option<Vec<Location>> {
+    if rings.len() < 2 { return .None }
+    let .Some(data) = Polygons.from_xy(vertices, rings, [0, rings.len() - 1]) else { return .None }
+    let .Some(points) = points_from_xy(queries) else { return .None }
+    let labels: Vec<Location> = Vec.with_capacity(points.len())
+    for p in points { labels.push(classify(data, 0, p)) }
+    .Some(move labels)
+}

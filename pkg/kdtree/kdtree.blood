@@ -4,21 +4,15 @@ namespace incantation.kdtree
 @derive(Copy)
 pub struct Neighbor { pub id: u64, pub distance: f64 }
 
+priv const LEAF_SIZE: u64 = 16
+
 @derive(Copy)
-priv struct Node {
-    priv lo: u64
-    priv hi: u64
-    priv axis: u64
-    priv split: f64
-    priv left: u64
-}
+priv struct Span { priv lo: u64, priv hi: u64 }
 
 pub struct Tree {
     priv dim: u64
     priv points: Vec<f64>
-    priv ids: Vec<u64>
-    priv positions: Vec<u64>
-    priv nodes: Vec<Node>
+    priv links: Vec<u64>
 }
 
 priv fn finite(values: [f64]) -> bool {
@@ -47,14 +41,14 @@ priv fn widest(points: [f64], dim: u64, ids: [u64]) -> u64 {
     best
 }
 
-priv fn exchange(mut ids: Vec<u64>, a: u64, b: u64) {
+priv fn exchange(mut ids: [u64], a: u64, b: u64) {
     let saved = ids[a]
     ids[a] = ids[b]
     ids[b] = saved
 }
 
 // Three-way quickselect discards the entire equal band in one pass.
-priv fn median(points: [f64], dim: u64, mut ids: Vec<u64>, node: Node, axis: u64, mid: u64) -> f64 {
+priv fn median(points: [f64], dim: u64, mut ids: [u64], node: Span, axis: u64, mid: u64) {
     let lo = node.lo
     let hi = node.hi
     // A midpoint pivot repeatedly selects the maximum on mirrored data.
@@ -82,7 +76,7 @@ priv fn median(points: [f64], dim: u64, mut ids: Vec<u64>, node: Node, axis: u64
         }
         if mid < lower { hi = lower }
         else if mid >= upper { lo = upper }
-        else { return pivot }
+        else { return }
     }
     let remaining: Vec<u64> = Vec.with_capacity(hi - lo)
     for i: u64 in lo..hi { remaining.push(ids[i]) }
@@ -94,45 +88,19 @@ priv fn median(points: [f64], dim: u64, mut ids: Vec<u64>, node: Node, axis: u64
         else { a.cmp(b) }
     }
     for i: u64 in lo..hi { ids[i] = remaining[i - lo] }
-    points[ids[mid] * dim + axis]
-}
-
-priv fn leaf(lo: u64, hi: u64) -> Node {
-    Node { lo, hi, axis: 0, split: 0.0, left: 0 }
 }
 
 /// Copy finite row-major points. Empty input is valid for any positive dimension.
 pub fn Tree.build(points: [f64], dim: u64) -> Option<Tree> {
-    if dim == 0 || points.len() % dim != 0 || !finite(points) { return .None }
-    let n = points.len() / dim
-    let ids: Vec<u64> = Vec.with_capacity(n)
-    for id: u64 in 0..n { ids.push(id) }
-    let nodes: Vec<Node> = [leaf(0, n)]
-    let stack: Vec<u64> = [0]
-    while !stack.is_empty() {
-        let index = stack.pop() ?? 0
-        let node = nodes[index]
-        if node.hi - node.lo <= 16 { continue }
-        let mid = node.lo + (node.hi - node.lo) / 2
-        let axis = widest(points, dim, ids.view_of()[node.lo..node.hi])
-        let split = median(points, dim, mut ids, node, axis, mid)
-        let left = nodes.len()
-        nodes[index] = Node { lo: node.lo, hi: node.hi, axis, split, left }
-        nodes.push(leaf(node.lo, mid))
-        nodes.push(leaf(mid, node.hi))
-        stack.push(left + 1)
-        stack.push(left)
-    }
-    let ordered: Vec<f64> = Vec.with_capacity(points.len())
-    let positions: Vec<u64> = Vec.filled(n, 0)
-    for id in ids {
-        positions[id] = ordered.len()
-        for j: u64 in 0..dim { ordered.push(points[id * dim + j]) }
-    }
-    .Some(Tree { dim, points: move ordered, ids: move ids, positions: move positions, nodes: move nodes })
+    if dim == 0 || points.len() % dim != 0 { return .None }
+    let .Some(size) = packed_size(points.len() / dim, dim) else { return .None }
+    let ordered: Vec<f64> = Vec.filled(size.points, 0.0)
+    let links: Vec<u64> = Vec.filled(size.links, 0)
+    if !packed_build(points, dim, mut ordered, mut links) { return .None }
+    .Some(Tree { dim, points: move ordered, links: move links })
 }
 
-pub fn Tree.len(t: Tree) -> u64 { t.ids.len() }
+pub fn Tree.len(t: Tree) -> u64 { t.links.len() / 2 }
 
 // Nonnegative floats sort by bits. Rescale only at the extremes, where
 // squaring can otherwise make distinct distances all zero or infinity.
@@ -153,61 +121,100 @@ priv fn radius_key(radius: f64) -> Key {
     Key { bits: square.to_bits(), scaled, id: std.u64.MAX }
 }
 
-priv fn distance(t: Tree, row: u64, query: [f64]) -> Key {
-    let start = row * t.dim
+priv fn distance(dim: u64, points: [f64], id: u64, row: u64, query: [f64]) -> Key {
+    let start = row * dim
     let square: f64 = 0.0
-    for j: u64 in 0..t.dim {
-        let delta = t.points[start + j] - query[j]
+    for j: u64 in 0..dim {
+        let delta = points[start + j] - query[j]
         square += delta * delta
     }
     let factor = scale(square)
     let scaled: f64 = 0.0
     if factor != 1.0 {
-        for j: u64 in 0..t.dim {
-            let delta = t.points[start + j] - query[j]
+        for j: u64 in 0..dim {
+            let delta = points[start + j] - query[j]
             let value = if delta.is_finite() { delta * factor }
-                else { t.points[start + j] * factor - query[j] * factor }
+                else { points[start + j] * factor - query[j] * factor }
             scaled += value * value
         }
     }
-    Key { bits: square.to_bits(), scaled: scaled.to_bits(), id: t.ids[row] }
+    Key { bits: square.to_bits(), scaled: scaled.to_bits(), id }
 }
 
 @derive(Copy)
-priv struct Visit { priv index: u64, priv bound: f64 }
+priv struct Visit { priv lo: u64, priv hi: u64, priv bound: f64 }
 
-// k == 0 collects a radius neighbourhood. DBSCAN needs no sorting.
-priv fn search(t: Tree, query: [f64], k: u64, limit: Key) -> Vec<Key> {
-    let hits: Vec<Key> = []
-    let heap: std.BinaryHeap<Key> = std.BinaryHeap.new()
+// Each split removes its median from both children. At most one deferred
+// sibling per level fits in 64 slots even for a u64 row count. The visitor
+// can tighten the cutoff as it accumulates nearest neighbors.
+priv fn walk(dim: u64, points: [f64], links: [u64], query: [f64], limit: Key, visit: (Key) -> Key) -> bool {
+    let n = links.len() / 2
+    let root = Visit { lo: 0, hi: n, bound: 0.0 }
+    let stack: [Visit; 64] = [root; 64]
+    let used: u64 = 1
     let cutoff = limit
-    let stack: Vec<Visit> = [Visit { index: 0, bound: 0.0 }]
-    while !stack.is_empty() {
-        let visit = stack.pop() ?? Visit { index: 0, bound: 0.0 }
-        if visit.bound > std.f64.from_bits(cutoff.bits) { continue }
-        let node = t.nodes[visit.index]
-        if node.left != 0 {
-            let delta = query[node.axis] - node.split
-            let near = if delta <= 0.0 { node.left } else { node.left + 1 }
-            let far = if delta <= 0.0 { node.left + 1 } else { node.left }
-            stack.push(Visit { index: far, bound: delta * delta })
-            stack.push(Visit { index: near, bound: 0.0 })
-            continue
-        }
-        for row: u64 in node.lo..node.hi {
-            let candidate = distance(t, row, query)
-            if candidate > cutoff { continue }
-            if k == 0 {
-                hits.push(candidate)
+    while used > 0 {
+        used -= 1
+        let node = stack[used]
+        if node.bound > std.f64.from_bits(cutoff.bits) { continue }
+        let lo = node.lo
+        let hi = node.hi
+        if hi - lo > LEAF_SIZE {
+            let mid = lo + (hi - lo) / 2
+            let axis = links[n + mid]
+            if axis >= dim { return false }
+            let delta = query[axis] - points[mid * dim + axis]
+            let far = delta * delta
+            if delta <= 0.0 {
+                stack[used] = Visit { lo: mid + 1, hi, bound: far }
+                stack[used + 1] = Visit { lo, hi: mid, bound: 0.0 }
             } else {
-                if heap.len() < k { heap.push(candidate) }
-                else { let _ = heap.replace_top(candidate) }
-                if heap.len() == k { cutoff = heap.peek_cloned() ?? candidate }
+                stack[used] = Visit { lo, hi: mid, bound: far }
+                stack[used + 1] = Visit { lo: mid + 1, hi, bound: 0.0 }
             }
+            used += 2
+            lo = mid
+            hi = mid + 1
+        }
+        for row: u64 in lo..hi {
+            if links[row] >= n { return false }
+            let candidate = distance(dim, points, links[row], row, query)
+            if candidate <= cutoff { cutoff = visit(candidate) }
         }
     }
+    true
+}
+
+priv fn nearest_keys(dim: u64, points: [f64], links: [u64], query: [f64], k: u64) -> Option<Vec<Key>> {
+    if query.len() != dim || !finite(query) { return .None }
+    if k == 0 { return .Some([]) }
+    let unlimited = Key { bits: std.f64.INFINITY.to_bits(), scaled: std.u64.MAX, id: std.u64.MAX }
+    let heap: std.BinaryHeap<Key> = std.BinaryHeap.new()
+    let ok = walk(dim, points, links, query, unlimited) { candidate =>
+        if heap.len() < k { heap.push(candidate) }
+        else { let _ = heap.replace_top(candidate) }
+        if heap.len() == k { heap.peek_cloned() ?? candidate } else { unlimited }
+    }
+    if !ok { return .None }
+    let hits: Vec<Key> = Vec.with_capacity(heap.len())
     while heap.pop() is .Some(item) { hits.push(item) }
-    hits
+    hits.reverse()
+    .Some(move hits)
+}
+
+// DBSCAN only needs membership. Public radius queries sort the result.
+priv fn neighborhood(dim: u64, points: [f64], links: [u64], query: [f64], limit: Key) -> Option<Vec<Key>> {
+    let hits: Vec<Key> = []
+    let ok = walk(dim, points, links, query, limit) { candidate =>
+        hits.push(candidate)
+        limit
+    }
+    if !ok { return .None }
+    .Some(move hits)
+}
+
+priv fn radius_valid(dim: u64, query: [f64], radius: f64) -> bool {
+    query.len() == dim && finite(query) && radius.is_finite() && radius >= 0.0
 }
 
 priv fn neighbors(keys: Vec<Key>) -> Vec<Neighbor> {
@@ -220,40 +227,44 @@ priv fn neighbors(keys: Vec<Key>) -> Vec<Neighbor> {
 
 /// Up to k rows ordered by distance, then ID.
 pub fn Tree.nearest(t: Tree, query: [f64], k: u64) -> Option<Vec<Neighbor>> {
-    if query.len() != t.dim || !finite(query) { return .None }
-    if k == 0 { return .Some([]) }
-    let unlimited = Key { bits: std.f64.INFINITY.to_bits(), scaled: std.u64.MAX, id: std.u64.MAX }
-    let keys = search(t, query, k, unlimited)
-    keys.reverse()
+    let .Some(keys) = nearest_keys(t.dim, t.points, t.links, query, k) else { return .None }
     .Some(neighbors(keys))
 }
 
 /// Include points at exactly radius (unsquared), ordered as in nearest.
 pub fn Tree.within(t: Tree, query: [f64], radius: f64) -> Option<Vec<Neighbor>> {
-    if query.len() != t.dim || !finite(query) || !radius.is_finite() || radius < 0.0 { return .None }
-    let keys = search(t, query, 0, radius_key(radius))
+    if !radius_valid(t.dim, query, radius) { return .None }
+    let .Some(keys) = neighborhood(t.dim, t.points, t.links, query, radius_key(radius)) else { return .None }
     keys.sort()
     .Some(neighbors(keys))
-}
-
-priv fn neighborhood(t: Tree, id: u64, limit: Key) -> Vec<Key> {
-    let start = t.positions[id]
-    search(t, t.points.view_of()[start..start + t.dim], 0, limit)
 }
 
 /// Zero-based clusters in seed ID order, None for noise. The inclusive
 /// radius is unsquared and min_points counts the seed itself.
 pub fn dbscan(t: Tree, radius: f64, min_points: u64) -> Option<Vec<Option<u64>>> {
-    if !radius.is_finite() || radius < 0.0 || min_points == 0 { return .None }
+    packed_dbscan(t.dim, t.points, t.links, radius, min_points)
+}
+
+/// Cluster built or validated buffers in original row order. Includes the
+/// seed itself. A noise point receives None, including when min_points > n.
+pub fn packed_dbscan(dim: u64, points: [f64], links: [u64], radius: f64, min_points: u64) -> Option<Vec<Option<u64>>> {
+    if !shape(dim, points, links) || !radius.is_finite() || radius < 0.0 || min_points == 0 { return .None }
+    let n = links.len() / 2
+    let positions: Vec<u64> = Vec.filled(n, 0)
+    for i: u64 in 0..n {
+        if links[i] >= n { return .None }
+        positions[links[i]] = dim * i
+    }
     let limit = radius_key(radius)
-    let labels: Vec<Option<u64>> = Vec.filled(t.len(), .None)
-    let visited: Vec<bool> = Vec.filled(t.len(), false)
+    let labels: Vec<Option<u64>> = Vec.filled(n, .None)
+    let visited: Vec<bool> = Vec.filled(n, false)
     let queue: Vec<u64> = []
     let cluster: u64 = 0
-    for seed: u64 in 0..t.len() {
+    for seed: u64 in 0..n {
         if visited[seed] { continue }
         visited[seed] = true
-        let hits = neighborhood(t, seed, limit)
+        let start = positions[seed]
+        let .Some(hits) = neighborhood(dim, points, links, points[start..start + dim], limit) else { return .None }
         if hits.len() < min_points { continue }
         queue.clear()
         let head: u64 = 0
@@ -270,7 +281,9 @@ pub fn dbscan(t: Tree, radius: f64, min_points: u64) -> Option<Vec<Option<u64>>>
             let id = queue[head]
             head += 1
             visited[id] = true
-            hits = neighborhood(t, id, limit)
+            let at = positions[id]
+            let .Some(next) = neighborhood(dim, points, links, points[at..at + dim], limit) else { return .None }
+            hits = move next
         }
         cluster += 1
     }
