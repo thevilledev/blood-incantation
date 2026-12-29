@@ -1,0 +1,166 @@
+/// Piecewise-linear level sets of indexed triangles. Use the triangles from
+/// interior() to leave holes and other excluded regions unsampled.
+namespace incantation.triangulation
+
+priv fn contour_vertex(xy: [f64], i: u64) -> Point2 {
+    Point2 { x: xy[2 * i], y: xy[2 * i + 1] }
+}
+
+// Always traverse a shared edge in increasing height order, even when the
+// two triangles wind differently. Halving handles opposite finite extremes.
+priv fn contour_crossing(xy: [f64], heights: [f64], a: u64, b: u64, level: f64) -> Point2 {
+    let lo = if heights[a] < heights[b] { a } else { b }
+    let hi = if lo == a { b } else { a }
+    let scale: f64 = if (heights[hi] - heights[lo]).is_finite() { 1.0 } else { 0.5 }
+    let left = level * scale - heights[lo] * scale
+    let right = heights[hi] * scale - level * scale
+    let span = heights[hi] * scale - heights[lo] * scale
+    let p = contour_vertex(xy, lo)
+    let q = contour_vertex(xy, hi)
+    if left <= right {
+        let t = left / span
+        Point2 { x: p.x + t * (q.x - p.x), y: p.y + t * (q.y - p.y) }
+    } else {
+        let t = right / span
+        Point2 { x: q.x + t * (p.x - q.x), y: q.y + t * (p.y - q.y) }
+    }
+}
+
+priv fn contour_segment(xy: [f64], faces: [u32], heights: [f64], adjacent: [u32],
+    start: u64, level: f64) -> Option<(Point2, Point2)> {
+    let first: Option<Point2> = .None
+    for i: u64 in start..start + 3 {
+        let a = faces[i].to_u64()
+        let b = faces[next(i)].to_u64()
+        let za = heights[a]
+        let zb = heights[b]
+        if za == level && zb == level {
+            // An entire face at the level is an area, not a segment. A
+            // level edge belongs to its lowest-numbered non-flat face.
+            if heights[faces[prev(i)].to_u64()] == level { return .None }
+            let other = adjacent[prev(i)].to_u64()
+            if other < start / 3 {
+                for j: u64 in 3 * other..3 * other + 3 {
+                    if heights[faces[j].to_u64()] != level { return .None }
+                }
+            }
+            return .Some((contour_vertex(xy, a), contour_vertex(xy, b)))
+        }
+        let p = if za == level { contour_vertex(xy, a) }
+            else if (za < level && zb > level) || (za > level && zb < level) {
+                contour_crossing(xy, heights, a, b, level)
+            } else { continue }
+        if first is .Some(q) {
+            if p == q { return .None }
+            return .Some((q, p))
+        }
+        first = .Some(p)
+    }
+    .None
+}
+
+priv struct ContourPlan {
+    priv adjacent: Vec<u32>
+    priv order: Vec<u64>
+}
+
+priv fn contour_plan(xy: [f64], faces: [u32], heights: [f64], levels: [f64]) -> Option<ContourPlan> {
+    if xy.len() % 2 != 0 || xy.len() / 2 != heights.len() || faces.len() % 3 != 0 { return .None }
+    if first_bad_coord(xy) != xy.len() { return .None }
+    for z in heights {
+        if !z.is_finite() { return .None }
+    }
+    for level in levels {
+        if !level.is_finite() { return .None }
+    }
+    for id in faces {
+        if id.to_u64() >= heights.len() { return .None }
+    }
+    for j: u64 in 0..faces.len() / 3 {
+        let i = 3 * j
+        if orient_idx(xy, faces[i], faces[i + 1], faces[i + 2]) == 0 { return .None }
+    }
+    let .Some(adjacent) = face_neighbors(faces) else { return .None }
+    let order: Vec<u64> = Vec.with_capacity(levels.len())
+    for i: u64 in 0..levels.len() { order.push(i) }
+    order.sort_unstable_by { i, j =>
+        if levels[i] < levels[j] { .Less } else if levels[i] > levels[j] { .Greater } else { .Equal }
+    }
+    .Some(ContourPlan { adjacent: move adjacent, order: move order })
+}
+
+// Find the first attainable level by binary search. Segments remain ordered
+// by input face ID within each original (possibly repeated) level.
+priv fn visit_contours(plan: ContourPlan, xy: [f64], faces: [u32], heights: [f64],
+    levels: [f64], visit: (u64, Point2, Point2) -> ()) {
+    for face: u64 in 0..faces.len() / 3 {
+        let i = 3 * face
+        let a = heights[faces[i].to_u64()]
+        let b = heights[faces[i + 1].to_u64()]
+        let c = heights[faces[i + 2].to_u64()]
+        let low = std.num.min(a, std.num.min(b, c))
+        let high = std.num.max(a, std.num.max(b, c))
+        if low == high { continue }
+        let first: u64 = 0
+        let end = levels.len()
+        while first < end {
+            let mid = first + (end - first) / 2
+            if levels[plan.order[mid]] < low { first = mid + 1 }
+            else { end = mid }
+        }
+        while first < levels.len() {
+            let k = plan.order[first]
+            if levels[k] > high { break }
+            if contour_segment(xy, faces, heights, plan.adjacent, i, levels[k]) is .Some(segment) {
+                let (p, q) = segment
+                visit(k, p, q)
+            }
+            first += 1
+        }
+    }
+}
+
+priv fn contour_prefix(plan: ContourPlan, xy: [f64], faces: [u32], heights: [f64],
+    levels: [f64]) -> Option<Vec<u64>> {
+    let offsets: Vec<u64> = Vec.filled(levels.len() + 1, 0)
+    visit_contours(plan, xy, faces, heights, levels) { k, _, _ => offsets[k + 1] += 1 }
+    for i: u64 in 0..levels.len() {
+        let count = offsets[i + 1]
+        if count > std.u64.MAX / 32 - offsets[i] { return .None }
+        offsets[i + 1] = offsets[i] + count
+    }
+    .Some(move offsets)
+}
+
+/// Segment offsets, one per level and a final total. Levels can be unsorted
+/// or repeated. Heights (one per vertex) and levels must be finite. Returns
+/// None on invalid planar coordinates, indices, zero-area triangles, more
+/// than two faces per edge, or when the output would not fit in memory.
+pub fn contour_offsets(xy: [f64], faces: [u32], heights: [f64], levels: [f64]) -> Option<Vec<u64>> {
+    let .Some(plan) = contour_plan(xy, faces, heights, levels) else { return .None }
+    contour_prefix(plan, xy, faces, heights, levels)
+}
+
+/// Fill undirected (x0, y0, x1, y1) segments in input face order per level.
+/// Pass the offsets from contour_offsets. Isolated vertices and completely
+/// flat faces emit nothing. An on-level edge incident to a non-flat face
+/// appears once. Invalid inputs, offsets or capacity leave out untouched.
+pub fn contour_fill(xy: [f64], faces: [u32], heights: [f64], levels: [f64],
+    offsets: [u64], mut out: [f64]) -> bool {
+    if offsets.len() != levels.len() + 1 { return false }
+    let .Some(plan) = contour_plan(xy, faces, heights, levels) else { return false }
+    let .Some(cursor) = contour_prefix(plan, xy, faces, heights, levels) else { return false }
+    for i: u64 in 0..offsets.len() {
+        if offsets[i] != cursor[i] { return false }
+    }
+    if out.len() / 4 < offsets[levels.len()] { return false }
+    visit_contours(plan, xy, faces, heights, levels) { k, p, q =>
+        let j = 4 * cursor[k]
+        out[j] = p.x
+        out[j + 1] = p.y
+        out[j + 2] = q.x
+        out[j + 3] = q.y
+        cursor[k] += 1
+    }
+    true
+}

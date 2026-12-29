@@ -1,0 +1,100 @@
+namespace incantation.triangulation
+
+test "contours are grouped by input level with bit-identical shared crossings" {
+    let xy: Vec<f64> = [0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0]
+    let faces: Vec<u32> = [0, 1, 2, 0, 2, 3]
+    let heights: Vec<f64> = [0.0, 3.0, 3.0, 0.0]
+    let levels: Vec<f64> = [2.0, 4.0, 1.0, 2.0]
+    let .Some(offsets) = contour_offsets(xy, faces, heights, levels) else { assert false; return }
+    assert offsets == [0u64, 2u64, 2u64, 4u64, 6u64]
+    let out: Vec<f64> = Vec.filled(24, 99.0)
+    assert contour_fill(xy, faces, heights, levels, offsets, mut out)
+    for i: u64 in 0..3 {
+        let j = 8 * i
+        assert out[j + 2].to_bits() == out[j + 4].to_bits()
+        assert out[j + 3].to_bits() == out[j + 5].to_bits()
+        assert out[j + 1] == 0.0 && out[j + 7] == 10.0
+        let z: f64 = if i == 1 { 1.0 } else { 2.0 }
+        assert (out[j] * 0.3 - z).abs() < 1e-14
+    }
+    for i: u64 in 0..8 { assert out[i] == out[i + 16] }
+}
+
+test "exact edge belongs to one non-flat face independent of winding" {
+    let xy: Vec<f64> = [0.0, 0.0, 2.0, 0.0, 2.0, 2.0, 0.0, 2.0]
+    let faces: Vec<u32> = [0, 1, 2, 0, 3, 2]
+    let levels: Vec<f64> = [1.0]
+    let heights: Vec<f64> = [1.0, 0.0, 1.0, 2.0]
+    let out: Vec<f64> = Vec.filled(4, 99.0)
+    for i: u64 in 0..3 {
+        heights[1] = i.to_f64()
+        let .Some(offsets) = contour_offsets(xy, faces, heights, levels) else { assert false; return }
+        assert offsets == [0u64, 1u64]
+        assert contour_fill(xy, faces, heights, levels, offsets, mut out)
+        assert out[0] == 2.0 && out[1] == 2.0 && out[2] == 0.0 && out[3] == 0.0
+    }
+    heights[1] = 1.0
+    heights[3] = 1.0
+    assert (contour_offsets(xy, faces, heights, levels) ?? []) == [0u64, 0u64]
+}
+
+test "one exact vertex and a genuine crossing, isolated extrema omitted" {
+    let xy: Vec<f64> = [0.0, 0.0, 2.0, 0.0, 0.0, 2.0]
+    let faces: Vec<u32> = [0, 1, 2]
+    let levels: Vec<f64> = [0.0, -1.0, 1.0]
+    let heights: Vec<f64> = [0.0, -1.0, 1.0]
+    let .Some(offsets) = contour_offsets(xy, faces, heights, levels) else { assert false; return }
+    assert offsets == [0u64, 1u64, 1u64, 1u64]
+    let out: Vec<f64> = Vec.filled(4, 99.0)
+    assert contour_fill(xy, faces, heights, levels, offsets, mut out)
+    assert out == [0.0f64, 0.0f64, 1.0f64, 1.0f64]
+    heights[1] = -1e308
+    heights[2] = 1e308
+    assert contour_fill(xy, faces, heights, levels[0..1], offsets[0..2], mut out)
+    assert out == [0.0f64, 0.0f64, 1.0f64, 1.0f64]
+}
+
+test "contours stop on hole boundaries" {
+    let xy: Vec<f64> = [
+        0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0,
+        3.0, 3.0, 7.0, 3.0, 7.0, 7.0, 3.0, 7.0,
+    ]
+    let t = delaunay(xy)
+    assert insert_ring(mut t, xy, 0, 4)
+    assert insert_ring(mut t, xy, 4, 4)
+    let faces = t.interior()
+    let heights: Vec<f64> = [0.0, 10.0, 10.0, 0.0, 3.0, 7.0, 7.0, 3.0]
+    let levels: Vec<f64> = [5.0]
+    let .Some(offsets) = contour_offsets(xy, faces, heights, levels) else { assert false; return }
+    let out: Vec<f64> = Vec.filled(4 * offsets[1], 0.0)
+    assert contour_fill(xy, faces, heights, levels, offsets, mut out)
+    let length: f64 = 0.0
+    for i: u64 in 0..offsets[1] {
+        assert out[4 * i] == 5.0 && out[4 * i + 2] == 5.0
+        let y0 = out[4 * i + 1]
+        let y1 = out[4 * i + 3]
+        assert std.num.max(y0, y1) <= 3.0 || std.num.min(y0, y1) >= 7.0
+        length += (y1 - y0).abs()
+    }
+    assert (length - 6.0).abs() < 1e-14
+}
+
+test "empty contours and invalid inputs never partially fill output" {
+    let xy: Vec<f64> = [0.0, 0.0, 2.0, 0.0, 0.0, 2.0]
+    let z: Vec<f64> = [0.0, 1.0, 2.0]
+    let faces: Vec<u32> = [0, 1, 2]
+    let levels: Vec<f64> = [0.5, 1.0]
+    assert (contour_offsets([], [], [], levels) ?? []) == [0u64, 0u64, 0u64]
+    assert (contour_offsets(xy, faces, z, []) ?? []) == [0u64]
+    assert contour_offsets(xy, faces, z, [std.f64.NAN]) is .None
+    assert contour_offsets(xy, faces, [0.0, 0.0, std.f64.INFINITY], levels) is .None
+    assert contour_offsets(xy, faces, z[0..2], levels) is .None
+    assert contour_offsets(xy, [0, 1, 3], z, levels) is .None
+    assert contour_offsets(xy, [0, 1, 1], z, levels) is .None
+    assert contour_offsets(xy, [0, 1, 2, 1, 2, 0, 2, 0, 1], z, levels) is .None
+    let out: Vec<f64> = Vec.filled(8, 99.0)
+    assert !contour_fill(xy, faces, z, levels, [0, 0, 2], mut out)
+    assert !contour_fill(xy, faces, z, levels, [0, 1], mut out)
+    assert !contour_fill(xy, faces, z, levels, [0, 1, 2], mut out[0..7])
+    for x in out { assert x == 99.0 }
+}
