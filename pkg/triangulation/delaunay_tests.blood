@@ -9,6 +9,10 @@ test "no points, one point and two points give no triangles" {
     let t = delaunay(two)
     assert t.triangle_count() == 0
     assert t.duplicate_count() == 0
+    let pair: Vec<f64> = [1.0, 2.0, 1.0, 2.0]
+    let same = delaunay(pair)
+    assert same.duplicate_count() == 1
+    assert same.canonical(1) == 0
 }
 
 test "points on one line give no triangles and count duplicates" {
@@ -16,6 +20,7 @@ test "points on one line give no triangles and count duplicates" {
     let t = delaunay(xy)
     assert t.triangle_count() == 0
     assert t.duplicate_count() == 1
+    assert t.canonical(3) == 1
 }
 
 test "three points give one counter-clockwise triangle" {

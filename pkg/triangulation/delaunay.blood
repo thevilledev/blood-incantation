@@ -403,6 +403,23 @@ priv fn Triangulation.empty(n: u64) -> Triangulation {
     }
 }
 
+// Without any triangles, insertion never runs to populate the duplicate
+// map. Lexicographic sorting breaks ties by the original point index.
+priv fn Triangulation.map_duplicates(mut t: Triangulation, xy: [f64]) {
+    let indices = t.canon.clone()
+    indices.sort_unstable_by { a, b => cmp_lex(xy, a, b) }
+    let first = indices[0]
+    for i in 1..indices.len() {
+        let p = indices[i]
+        if same_point(xy, first, p) {
+            t.canon[p.to_u64()] = first
+            t.dups += 1
+        } else {
+            first = p
+        }
+    }
+}
+
 /// The Delaunay triangulation of interleaved `x, y` coordinates.
 ///
 /// Points that coincide with a lower-indexed point are left out and counted by
@@ -413,10 +430,7 @@ priv fn Triangulation.empty(n: u64) -> Triangulation {
 pub fn delaunay(xy: [f64]) -> Triangulation requires xy.len() / 2 <= MAX_POINTS {
     let n: u64 = xy.len() / 2
     let t: Triangulation = Triangulation.empty(n)
-    if n < 3 {
-        t.dups = n - sorted_unique(xy).len()
-        return t
-    }
+    if n < 2 { return t }
     let order: Vec<u64> = hilbert_order(xy)
 
     // The first triangle: the first point, the next one somewhere else, and the next one off
@@ -427,7 +441,7 @@ pub fn delaunay(xy: [f64]) -> Triangulation requires xy.len() / 2 <= MAX_POINTS 
     let at2: u64 = at1 + 1
     while at2 < n && orient_idx(xy, i0, key_index(order[at1]), key_index(order[at2])) == 0 { at2 += 1 }
     if at2 >= n {
-        t.dups = n - sorted_unique(xy).len()
+        t.map_duplicates(xy)
         return t
     }
     let i1: u32 = key_index(order[at1])
