@@ -1,0 +1,15 @@
+namespace incantation.geometry3d
+
+test "tangency, axial capsule and degenerate segment" {
+    let o = V { x: 0.0, y: 0.0, z: 0.0 }
+    let x = V { x: 1.0, y: 0.0, z: 0.0 }
+    let y = V { x: 0.0, y: 1.0, z: 0.0 }
+    let .Some((s,t)) = sphere(y,x,o,1.0) else { assert false; return }
+    assert s == 0.0 && t == 0.0
+    assert sphere(y,o,o,1.0) is .None
+    let .Some((a,b)) = capsule(o,x,o,x,1.0) else { assert false; return }
+    assert a == -1.0 && b == 2.0
+    assert closest_segment(y,x,x).x == 1.0
+    assert plane(o,x,y,y) is .None
+    assert box_interval([],[],[],[]) is .None
+}
