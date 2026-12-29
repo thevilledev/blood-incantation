@@ -102,3 +102,5 @@ from a spatial index to `Sample.consider`.
 [Analytic intersections and distances](primitives.md)
 
 [Ellipsoid coordinates and geodesics](ellipsoid.md)
+
+[Interpolation and scalar roots](numerics.md)

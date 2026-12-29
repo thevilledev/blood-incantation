@@ -1,0 +1,63 @@
+namespace incantation.interpolation
+
+pub fn linear(a: f64, b: f64, t: f64) -> f64 { (1.0-t)*a+t*b }
+
+/// The slopes are derivatives with respect to the unit interval.
+pub fn hermite(a: f64,b: f64,da: f64,db: f64,t: f64) -> f64 {
+    let u = 1.0-t
+    u*u*((1.0+2.0*t)*a+t*da)+t*t*((1.0+2.0*u)*b-u*db)
+}
+
+pub fn increasing(xs: [f64]) -> bool {
+    if xs.len() < 2 { return false }
+    for i: u64 in 0..xs.len() {
+        if !xs[i].is_finite() || (i > 0 && xs[i] <= xs[i-1]) { return false }
+    }
+    true
+}
+
+/// Locate a sample among previously validated increasing knots. Internal
+/// knots use the interval on their right. The final knot uses the last one.
+pub fn interval(xs: [f64], x: f64) -> Option<u64> {
+    if xs.len() < 2 || !(x >= xs[0] && x <= xs[xs.len()-1]) { return .None }
+    let i: u64 = 0
+    let j = xs.len()-1
+    while j-i > 1 {
+        let mid = i+(j-i)/2
+        if xs[mid] > x { j = mid } else { i = mid }
+    }
+    .Some(i)
+}
+
+/// Natural cubic spline on a nonuniform grid. End curvatures are zero.
+/// Eliminate the subdiagonal and back-substitute the second derivatives.
+pub fn spline(xs: [f64], ys: [f64], queries: [f64]) -> Option<Vec<f64>> {
+    let n = xs.len()
+    if !increasing(xs) || ys.len() != n { return .None }
+    for y in ys { if !y.is_finite() { return .None } }
+    let upper: Vec<f64> = Vec.filled(n,0.0)
+    let z: Vec<f64> = Vec.filled(n,0.0)
+    for i: u64 in 1..n-1 {
+        let a = xs[i]-xs[i-1]
+        let b = xs[i+1]-xs[i]
+        let d = 2.0*(a+b)-a*upper[i-1]
+        upper[i] = b/d
+        let rhs = 6.0*((ys[i+1]-ys[i])/b-(ys[i]-ys[i-1])/a)
+        z[i] = (rhs-a*z[i-1])/d
+    }
+    for j: u64 in 1..n-1 {
+        let i = n-j-1
+        z[i] -= upper[i]*z[i+1]
+    }
+    let out: Vec<f64> = Vec.with_capacity(queries.len())
+    for x in queries {
+        let .Some(i) = interval(xs,x) else { return .None }
+        let h = xs[i+1]-xs[i]
+        let t = (x-xs[i])/h
+        let u = 1.0-t
+        let y = linear(ys[i],ys[i+1],t)+h*h/6.0*((u*u*u-u)*z[i]+(t*t*t-t)*z[i+1])
+        if !y.is_finite() { return .None }
+        out.push(y)
+    }
+    .Some(move out)
+}
