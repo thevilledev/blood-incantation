@@ -6,6 +6,7 @@ Run each suite in a separate process for memory measurements. The default
 
 | Command | Workload |
 | --- | --- |
+| `./bench orbit` | 100,000 signed-time queries on one [prepared orbit](orbits.md#reusing-an-initial-state) from 0 to 5,400 seconds. Median 128.15 ms over five serial runs on an Apple M1 Pro, macOS arm64, Blood 0.0.25. |
 | `./bench graph` | Directed ring plus seven deterministic outgoing arcs per vertex. Also a complete directed weighted graph for Floyd–Warshall and the same edge list interpreted as undirected for Kruskal. |
 | `./bench jpeg` | Decode a 1600 × 1200 synthetic photographic JPEG (quality 85, no restart markers) into RGBA8 with fancy upsampling. Seven-run medians on Linux x86-64 (8-core Intel Xeon, Blood 0.0.25, Clang 17): 4:2:0 (449,027 B) `image.jpeg_decode_with` 5.44 ms vs `incantation.jpeg` 8.73 ms serial / 5.10 ms parallel; 4:4:4 (578,994 B) 9.00 ms vs 10.03 ms serial / 6.54 ms parallel; 4:2:0 `scale=4` 16.51 ms vs 10.39 ms serial / 5.50 ms parallel. |
 | `./bench dominators` | Five-run medians on Linux x86-64 (Intel Xeon, Blood 0.0.25, Clang 17) were 25.06 ms for a 100,000-vertex directed ring with two additional deterministic arcs per vertex (300,000 edges), 0.49 ms for a 10,000-vertex chain with 5,000 nested loops and 1.18 ms for a doubly linked list with 20,000 entries and an owner pointing to both ends (40,000 edges). Excludes CSR construction. |
