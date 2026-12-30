@@ -22,6 +22,8 @@ pub struct GradStop {
 
 /// Prepared gradient evaluator in device pixel coordinates (sampled at `x + 0.5, y + 0.5`).
 pub struct GradShader {
+    pub before_start: Option<u32> = .None
+    priv radial: Option<Radial> = .None
     pub gx: f64,
     pub gy: f64,
     pub g0: f64,
@@ -140,6 +142,7 @@ pub fn prepare_grad_geom(
     ctm: Transform, bbox: BBox, x1: f64, y1: f64, x2: f64, y2: f64,
     last_col: u32, mut shader: GradShader,
 ) -> bool {
+    shader.radial = .None
     let gtf = match units {
         .UserSpaceOnUse => tf_mul(ctm, transform)
         .ObjectBoundingBox => {

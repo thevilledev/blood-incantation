@@ -20,6 +20,21 @@ priv const ATTR_BYTES_PER_COMMAND: u64 = 64
 priv const CLIP_EDGE_EPS: f64 = 1e-6
 
 pub struct RenderState {
+    priv blend: incantation.paint.Blend = .Normal
+    priv isolate: bool = false
+    priv start_marker: Span = .{ start: 0, end: 0 }
+    priv mid_marker: Span = .{ start: 0, end: 0 }
+    priv end_marker: Span = .{ start: 0, end: 0 }
+    priv order: [u8; 3] = [0, 1, 2]
+    priv fill_fallback: PaintRef = .None
+    priv stroke_fallback: PaintRef = .None
+    priv dashes: str = ""
+    priv dash_offset: str = "0"
+    priv font_size: f64 = 16.0
+    priv non_scaling: bool = false
+    priv root_size: f64 = 16.0
+    priv origin: str = ""
+    priv filter_id: Span = .{ start: 0, end: 0 }
     priv mask_id: Span = .{ start: 0, end: 0 }
     priv clip_id: Span = .{ start: 0, end: 0 }
     priv clip_rule: incantation.paint.FillRule = .NonZero
@@ -154,6 +169,7 @@ pub struct Options {
 }
 
 pub struct Context {
+    priv images: Images = .{}
     priv text: TextPaths = .{}
     priv definition_styles: Map<u64, RenderState> = Map.new()
     priv cycle: bool = false
@@ -537,10 +553,81 @@ priv fn apply_prop_kv(
     let v = trim_span(vdata, val)
     if v.is_empty() { return }
     let inherit = span_eq_ascii_lower(vdata, v, "inherit")
+    if span_eq(key_data, key, "mix-blend-mode") {
+        st.blend = if inherit { base.blend } else { blend_mode(std.text.from_utf8_lossy(vdata[v.start..v.end])) ?? .Normal }
+        return
+    }
+    if span_eq(key_data, key, "isolation") { st.isolate = span_eq(vdata, v, "isolate"); return }
+    if span_eq(key_data, key, "paint-order") {
+        if inherit { st.order = base.order; return }
+        let order: [u8; 3] = [3, 3, 3]
+        let i: u64 = 0
+        let raw = std.text.from_utf8_lossy(vdata[v.start..v.end])
+        if raw == "normal" { st.order = [0, 1, 2]; return }
+        for item in raw.replace("\t", " ").replace("\n", " ").split(" ") {
+            if item.is_empty() { continue }
+            let code: u8 = match item { "fill" => 0, "stroke" => 1, "markers" => 2, _ => { return } }
+            if code == order[0] || code == order[1] || i >= 3 { return }
+            order[i] = code
+            i += 1
+        }
+        for code in [0u8, 1, 2] {
+            if code != order[0] && code != order[1] && i < 3 { order[i] = code; i += 1 }
+        }
+        st.order = order
+        return
+    }
+    let all = span_eq(key_data, key, "marker")
+    let start = span_eq(key_data, key, "marker-start")
+    let mid = span_eq(key_data, key, "marker-mid")
+    let end = span_eq(key_data, key, "marker-end")
+    if all || start || mid || end {
+        let id = span_empty()
+        if parse_prop_paint(key_data, raw_val, vdata, v) is .Some(.Url(local)) { id = local }
+        if all || start { st.start_marker = if inherit { base.start_marker } else { id } }
+        if all || mid { st.mid_marker = if inherit { base.mid_marker } else { id } }
+        if all || end { st.end_marker = if inherit { base.end_marker } else { id } }
+        return
+    }
+    if span_eq(key_data, key, "vector-effect") {
+        st.non_scaling = if inherit { base.non_scaling } else { span_eq(vdata, v, "non-scaling-stroke") }
+        return
+    }
+    if span_eq(key_data, key, "transform-origin") {
+        if v.len() <= 256 { st.origin = std.text.from_utf8_lossy(vdata[v.start..v.end]) }
+        return
+    }
+    if span_eq(key_data, key, "transform") {
+        let composed = incantation.paint.tf_mul(base.transform, parse_transform(vdata, v))
+        if composed.is_finite() { st.transform = composed }
+        return
+    }
+    if span_eq(key_data, key, "font-size") {
+        let n = text_length(std.text.from_utf8_lossy(vdata[v.start..v.end]), base.font_size, base.font_size) catch { TextError.Unsupported(_) | TextError.Invalid | TextError.Limit | TextError.Missing(_) => { return } }
+        if n >= 0.0 && n <= 32768.0 { st.font_size = n }
+        return
+    }
+    if span_eq(key_data, key, "stroke-dasharray") {
+        if inherit { st.dashes = base.dashes.clone() }
+        else if v.len() <= 8192 { st.dashes = std.text.from_utf8_lossy(vdata[v.start..v.end]) }
+        else { st.dashes = "oversized" }
+        return
+    }
+    if span_eq(key_data, key, "stroke-dashoffset") {
+        if inherit { st.dash_offset = base.dash_offset.clone() }
+        else if v.len() <= 256 { st.dash_offset = std.text.from_utf8_lossy(vdata[v.start..v.end]) }
+        else { st.dash_offset = "oversized" }
+        return
+    }
     if span_eq(key_data, key, "clip-rule") {
         if inherit { st.clip_rule = base.clip_rule }
         if span_eq_ascii_lower(vdata, v, "evenodd") { st.clip_rule = .EvenOdd }
         if span_eq_ascii_lower(vdata, v, "nonzero") { st.clip_rule = .NonZero }
+        return
+    }
+    if span_eq(key_data, key, "filter") {
+        st.filter_id = if inherit { base.filter_id } else { span_empty() }
+        if parse_prop_paint(key_data, raw_val, vdata, v) is .Some(.Url(local)) { st.filter_id = local }
         return
     }
     let mask = span_eq(key_data, key, "mask")
@@ -555,8 +642,10 @@ priv fn apply_prop_kv(
         4 => if span_eq(key_data, key, "fill") {
             if inherit {
                 st.fill = base.fill
+                st.fill_fallback = base.fill_fallback
             } else if parse_prop_paint(key_data, raw_val, vdata, v) is .Some(p) {
                 st.fill = p
+                st.fill_fallback = if p is .Url(_) { paint_fallback(vdata, v) } else { .None }
             }
         },
         5 => if span_eq(key_data, key, "color") {
@@ -565,15 +654,17 @@ priv fn apply_prop_kv(
         6 => if span_eq(key_data, key, "stroke") {
             if inherit {
                 st.stroke = base.stroke
+                st.stroke_fallback = base.stroke_fallback
             } else if parse_prop_paint(key_data, raw_val, vdata, v) is .Some(p) {
                 st.stroke = p
+                st.stroke_fallback = if p is .Url(_) { paint_fallback(vdata, v) } else { .None }
             }
         },
         7 => if span_eq(key_data, key, "opacity") {
             st.group_opacity = if inherit {
                 base.group_opacity
             } else {
-                incantation.paint.clamp_f64(parse_f64_span(vdata, v, st.group_opacity), 0.0, 1.0)
+                incantation.paint.clamp_f64(parse_opacity(vdata, v, st.group_opacity), 0.0, 1.0)
             }
         } else if span_eq(key_data, key, "display") {
             if inherit {
@@ -606,7 +697,7 @@ priv fn apply_prop_kv(
             st.fill_opacity = if inherit {
                 base.fill_opacity
             } else {
-                incantation.paint.clamp_f64(parse_f64_span(vdata, v, st.fill_opacity), 0.0, 1.0)
+                incantation.paint.clamp_f64(parse_opacity(vdata, v, st.fill_opacity), 0.0, 1.0)
             }
         } else if span_eq(key_data, key, "stroke-width") {
             if inherit {
@@ -627,7 +718,7 @@ priv fn apply_prop_kv(
             st.stroke_opacity = if inherit {
                 base.stroke_opacity
             } else {
-                incantation.paint.clamp_f64(parse_f64_span(vdata, v, st.stroke_opacity), 0.0, 1.0)
+                incantation.paint.clamp_f64(parse_opacity(vdata, v, st.stroke_opacity), 0.0, 1.0)
             }
         } else if span_eq(key_data, key, "stroke-linecap") {
             if inherit { st.stroke_cap = base.stroke_cap }
@@ -719,7 +810,12 @@ priv fn apply_element_attrs(
     let inherited_none = st.display_none
     // `opacity` is non-inherited: snapshot the parent's computed value before resetting to 1.0.
     st.group_opacity = 1.0
+    st.blend = .Normal
+    st.origin = ""
+    st.non_scaling = false
+    st.isolate = false
     st.mask_id = span_empty()
+    st.filter_id = span_empty()
     st.clip_id = span_empty()
     let style_span = span_empty()
     let has_style = false
@@ -839,6 +935,10 @@ priv fn parse_grad_elem(
     }
     if find_attr(data, attrs, "gradientTransform") is .Some(s) {
         g.transform = parse_transform_attr_into(data, s, mut entity_buf); g.has_transform = true
+        if find_attr(data, attrs, "transform-origin") is .Some(origin) && origin.len() <= 256 {
+            let raw = std.text.from_utf8_lossy(data[origin.start..origin.end])
+            g.transform = around_origin(g.transform, raw, ref_w, ref_h, 16.0)
+        }
     }
     if parse_local_href(data, attrs) is .Some(target_id) {
         g.href = target_id
@@ -880,7 +980,7 @@ priv fn apply_def_prop(
             frame.stop_opacity = if span_eq_ascii_lower(vdata, v, "inherit") {
                 parent.stop_opacity
             } else {
-                incantation.paint.clamp_f64(parse_f64_span(vdata, v, frame.stop_opacity), 0.0, 1.0)
+                incantation.paint.clamp_f64(parse_opacity(vdata, v, frame.stop_opacity), 0.0, 1.0)
             }
         },
         _ => (),
@@ -1008,10 +1108,19 @@ priv fn index_definitions(
                         ctx.ids.push(IdEntry { id, start: idx })
                     }
                 }
-                if span_eq(data, ln, "linearGradient") {
+                if span_eq(data, ln, "linearGradient") || span_eq(data, ln, "radialGradient") {
                     let g = parse_grad_elem(
                         data, attrs, elem.ref_w, elem.ref_h, mut ctx.entity_buf,
                     )
+                    if span_eq(data, ln, "radialGradient") {
+                        g.radial = true
+                        if find_attr(data, attrs, "cx") is .Some(s) { g.cx = parse_grad_coord(data, s) }
+                        if find_attr(data, attrs, "cy") is .Some(s) { g.cy = parse_grad_coord(data, s) }
+                        if find_attr(data, attrs, "r") is .Some(s) { g.r = parse_grad_coord(data, s) }
+                        if find_attr(data, attrs, "fx") is .Some(s) { g.fx = parse_grad_coord(data, s) }
+                        if find_attr(data, attrs, "fy") is .Some(s) { g.fy = parse_grad_coord(data, s) }
+                        if find_attr(data, attrs, "fr") is .Some(s) { g.fr = parse_grad_coord(data, s) }
+                    }
                     ctx.gradients.push(move g)
                     if !self_close {
                         active_grad = .Some(ctx.gradients.len() - 1)
@@ -1184,6 +1293,12 @@ priv fn resolve_gradient_hrefs(data: [u8], mut grads: Vec<LinearGradient>, grad_
                     grads[c].spread = grads[ti].spread
                     grads[c].has_spread = true
                 }
+                if grads[c].cx.is_none() { grads[c].cx = grads[ti].cx }
+                if grads[c].cy.is_none() { grads[c].cy = grads[ti].cy }
+                if grads[c].r.is_none() { grads[c].r = grads[ti].r }
+                if grads[c].fx.is_none() { grads[c].fx = grads[ti].fx }
+                if grads[c].fy.is_none() { grads[c].fy = grads[ti].fy }
+                if grads[c].fr.is_none() { grads[c].fr = grads[ti].fr }
                 if !grads[c].has_x1 && grads[ti].has_x1 {
                     grads[c].x1 = grads[ti].x1
                     grads[c].has_x1 = true
@@ -1250,7 +1365,7 @@ priv fn paint_solid(
 }
 
 priv fn paint_path(
-    data: [u8],
+    data: [u8], events: [XmlEvent], attrs: [XmlAttr], vp: Viewport, depth: u64,
     mut canvas: incantation.paint.Canvas,
     st: RenderState,
     mut ctx: Context,
@@ -1260,6 +1375,18 @@ priv fn paint_path(
 ) {
     let clip = frame.clip
     let paint = if is_fill { st.fill } else { st.stroke }
+    if paint is .Url(id) && resolve_effect(data, events, id, "pattern", ctx).is_none() {
+        let fallback = if is_fill { st.fill_fallback } else { st.stroke_fallback }
+        if !(fallback is .None) {
+            if find_grad_index(data, ctx.gradients.view_of(), ctx.grad_index.view_of(), id) is .Some(gi) {
+                if ctx.gradients[gi].stops.is_empty() { paint = fallback }
+                else if ctx.gradients[gi].units is .ObjectBoundingBox {
+                    let bbox = incantation.paint.path_bbox(ctx.path)
+                    if !bbox.valid || bbox.max_x <= bbox.min_x || bbox.max_y <= bbox.min_y { paint = fallback }
+                }
+            } else { paint = fallback }
+        }
+    }
     let op = (if is_fill { st.fill_opacity } else { st.stroke_opacity }) * elem_opacity
     if op <= 1e-6 { return }
     let rule: incantation.paint.FillRule = if is_fill { st.fill_rule } else { .NonZero }
@@ -1274,33 +1401,42 @@ priv fn paint_path(
             mut canvas, mut ctx, st.transform, rule, incantation.paint.pack_premul(st.color, op), is_fill, clip,
         )
         .Url(id) => {
-            let grads = ctx.gradients.view_of()
-            let gidx = ctx.grad_index.view_of()
-            let .Some(gi) = find_grad_index(data, grads, gidx, id) else { return }
-            let bbox = if ctx.gradients[gi].units is .ObjectBoundingBox {
-                incantation.paint.path_bbox(ctx.path)
-            } else {
-                incantation.paint.bbox_empty()
-            }
-            if prepare_linear_gradient_for(
-                mut ctx.gradients[gi], st.transform, bbox,
-                frame.ref_w, frame.ref_h, op, mut ctx.shader,
-            ) {
-                let lut = ctx.gradients[gi].lut.view_of()
-                ctx.shader.all_opaque = ctx.gradients[gi].lut_all_opaque
-                ctx.shader.all_zero = ctx.gradients[gi].lut_all_zero
+            if resolve_effect(data, events, id, "pattern", ctx) is .Some(pos) {
+                let .Some(tile) = pattern_tile(data, events, attrs, pos, st, vp, depth, op, mut ctx) else { return }
                 if is_fill {
-                    incantation.paint.raster_fill_gradient_lut_clipped(
-                        mut canvas, ctx.path, st.transform, rule,
-                        ctx.shader, lut, clip, mut ctx.raster_sc,
-                    )
-                    ctx.stats.fills += 1
+                    incantation.paint.raster_fill_texture(mut canvas, ctx.path, st.transform, rule, tile, clip, mut ctx.raster_sc)
                 } else {
-                    incantation.paint.raster_fill_gradient_lut_clipped(
-                        mut canvas, ctx.stroke_path, st.transform, .NonZero,
-                        ctx.shader, lut, clip, mut ctx.raster_sc,
-                    )
-                    ctx.stats.strokes += 1
+                    incantation.paint.raster_fill_texture(mut canvas, ctx.stroke_path, st.transform, rule, tile, clip, mut ctx.raster_sc)
+                }
+            } else {
+                let grads = ctx.gradients.view_of()
+                let gidx = ctx.grad_index.view_of()
+                let .Some(gi) = find_grad_index(data, grads, gidx, id) else { return }
+                let bbox = if ctx.gradients[gi].units is .ObjectBoundingBox {
+                    incantation.paint.path_bbox(ctx.path)
+                } else {
+                    incantation.paint.bbox_empty()
+                }
+                if prepare_linear_gradient_for(
+                    mut ctx.gradients[gi], st.transform, bbox,
+                    frame.ref_w, frame.ref_h, op, mut ctx.shader,
+                ) {
+                    let lut = ctx.gradients[gi].lut.view_of()
+                    ctx.shader.all_opaque = ctx.gradients[gi].lut_all_opaque
+                    ctx.shader.all_zero = ctx.gradients[gi].lut_all_zero
+                    if is_fill {
+                        incantation.paint.raster_fill_gradient_lut_clipped(
+                            mut canvas, ctx.path, st.transform, rule,
+                            ctx.shader, lut, clip, mut ctx.raster_sc,
+                        )
+                        ctx.stats.fills += 1
+                    } else {
+                        incantation.paint.raster_fill_gradient_lut_clipped(
+                            mut canvas, ctx.stroke_path, st.transform, .NonZero,
+                            ctx.shader, lut, clip, mut ctx.raster_sc,
+                        )
+                        ctx.stats.strokes += 1
+                    }
                 }
             }
         }
@@ -1465,7 +1601,7 @@ priv fn resolve_nested_viewport(
     .Some(NestedViewport { tf: vp_tf, ref_w, ref_h, clip })
 }
 
-priv fn build_shape_into(data: [u8], tag: Span, attrs: [XmlAttr], vp: Viewport, text: TextPaths, mut path: incantation.paint.PathBuf, mut entity_buf: std.bytes.Bytes) -> bool {
+priv fn build_shape_into(data: [u8], tag: Span, attrs: [XmlAttr], vp: Viewport, st: RenderState, text: TextPaths, mut path: incantation.paint.PathBuf, mut entity_buf: std.bytes.Bytes) -> bool {
     if !text.paths.is_empty() && (span_eq(data, tag, "text") || span_eq(data, tag, "tspan") || span_eq(data, tag, "textPath") || span_eq(data, tag, "a")) {
         let .Some(glyphs) = text.paths.get_view(tag.start) else { return false }
         path.cmds = glyphs.cmds.clone()
@@ -1481,42 +1617,44 @@ priv fn build_shape_into(data: [u8], tag: Span, attrs: [XmlAttr], vp: Viewport, 
         }
         true
     } else if span_eq(data, tag, "rect") {
-        let x = attr_len(data, attrs, "x", vp.ref_w, 0.0)
-        let y = attr_len(data, attrs, "y", vp.ref_h, 0.0)
-        let w = attr_len(data, attrs, "width", vp.ref_w, 0.0)
-        let h = attr_len(data, attrs, "height", vp.ref_h, 0.0)
-        let rx = attr_len(data, attrs, "rx", vp.ref_w, -1.0)
-        let ry = attr_len(data, attrs, "ry", vp.ref_h, -1.0)
+        let x = shape_len(data, attrs, st, vp, "x", vp.ref_w, 0.0)
+        let y = shape_len(data, attrs, st, vp, "y", vp.ref_h, 0.0)
+        let w = shape_len(data, attrs, st, vp, "width", vp.ref_w, 0.0)
+        let h = shape_len(data, attrs, st, vp, "height", vp.ref_h, 0.0)
+        let rx = shape_len(data, attrs, st, vp, "rx", vp.ref_w, -1.0)
+        let ry = shape_len(data, attrs, st, vp, "ry", vp.ref_h, -1.0)
         if rx < 0.0 && ry < 0.0 { rx = 0.0; ry = 0.0 }
         else if rx < 0.0 { rx = ry }
         else if ry < 0.0 { ry = rx }
         incantation.paint.build_rect_path(mut path, x, y, w, h, rx, ry)
         true
     } else if span_eq(data, tag, "circle") {
-        let cx = attr_len(data, attrs, "cx", vp.ref_w, 0.0)
-        let cy = attr_len(data, attrs, "cy", vp.ref_h, 0.0)
+        let cx = shape_len(data, attrs, st, vp, "cx", vp.ref_w, 0.0)
+        let cy = shape_len(data, attrs, st, vp, "cy", vp.ref_h, 0.0)
         let r = match find_attr(data, attrs, "r") {
             .Some(rs) => {
                 let tr = trim_span(data, rs)
                 let diag = if !tr.is_empty() && data[tr.end - 1] == '%' { safe_diag(vp.ref_w, vp.ref_h) } else { 0.0 }
-                parse_length(data, tr, diag, 0.0)
+                shape_len(data, attrs, st, vp, "r", diag, 0.0)
             }
             .None => 0.0
         }
         incantation.paint.build_ellipse_path(mut path, cx, cy, r, r)
         true
     } else if span_eq(data, tag, "ellipse") {
-        let cx = attr_len(data, attrs, "cx", vp.ref_w, 0.0)
-        let cy = attr_len(data, attrs, "cy", vp.ref_h, 0.0)
-        let rx = attr_len(data, attrs, "rx", vp.ref_w, 0.0)
-        let ry = attr_len(data, attrs, "ry", vp.ref_h, 0.0)
+        let cx = shape_len(data, attrs, st, vp, "cx", vp.ref_w, 0.0)
+        let cy = shape_len(data, attrs, st, vp, "cy", vp.ref_h, 0.0)
+        let rx = shape_len(data, attrs, st, vp, "rx", vp.ref_w, -1.0)
+        let ry = shape_len(data, attrs, st, vp, "ry", vp.ref_h, -1.0)
+        if rx < 0.0 { rx = ry }
+        if ry < 0.0 { ry = rx }
         incantation.paint.build_ellipse_path(mut path, cx, cy, rx, ry)
         true
     } else if span_eq(data, tag, "line") {
-        let x1 = attr_len(data, attrs, "x1", vp.ref_w, 0.0)
-        let y1 = attr_len(data, attrs, "y1", vp.ref_h, 0.0)
-        let x2 = attr_len(data, attrs, "x2", vp.ref_w, 0.0)
-        let y2 = attr_len(data, attrs, "y2", vp.ref_h, 0.0)
+        let x1 = shape_len(data, attrs, st, vp, "x1", vp.ref_w, 0.0)
+        let y1 = shape_len(data, attrs, st, vp, "y1", vp.ref_h, 0.0)
+        let x2 = shape_len(data, attrs, st, vp, "x2", vp.ref_w, 0.0)
+        let y2 = shape_len(data, attrs, st, vp, "y2", vp.ref_h, 0.0)
         path.clear()
         path.move_to(x1, y1)
         path.line_to(x2, y2)
@@ -1732,6 +1870,13 @@ priv fn render_subtree(
                     mut ctx.styles, mut ctx.entity_buf, mut ctx.path_commands,
                 )
                 if ctx.path_commands > MAX_TOTAL_PATH_COMMANDS { break }
+                if !st.origin.is_empty() {
+                    let parent = ctx.state_stack[parent_idx].transform
+                    if parent.invert() is .Some(inverse) {
+                        let local = incantation.paint.tf_mul(inverse, st.transform)
+                        st.transform = incantation.paint.tf_mul(parent, around_origin(local, st.origin, cur_frame.ref_w, cur_frame.ref_h, st.font_size))
+                    }
+                }
                 if definition {
                     st.transform = base_state.transform
                     // A definition never participates in layout itself. Display
@@ -1747,11 +1892,12 @@ priv fn render_subtree(
                     st.fill_rule = st.clip_rule
                     st.group_opacity = 1.0
                     st.mask_id = span_empty()
+                    st.filter_id = span_empty()
                     if !definition && (span_eq(data, tag, "g") || span_eq(data, tag, "symbol") ||
                         span_eq(data, tag, "svg") || span_eq(data, tag, "switch")) { st.display_none = true }
                 }
                 let elem_op = st.group_opacity
-                if (!st.clip_id.is_empty() || !st.mask_id.is_empty()) &&
+                if (!st.filter_id.is_empty() || !st.clip_id.is_empty() || !st.mask_id.is_empty() || st.isolate || !(st.blend is .Normal)) &&
                     begin_effects(data, events, st, mut canvas, mut ctx) { elem_meta.effect_target = .Some(ev_idx) }
 
                 // `visibility` is inherited and overridable by descendants (unlike
@@ -1798,8 +1944,10 @@ priv fn render_subtree(
                                 }
                             }
                         }
+                    } else if st.visible && !ctx.clipping && span_eq(data, tag, "image") {
+                        paint_image(data, tag.start, attrs, st, cur_frame, elem_op, mut ctx, mut canvas)
                     } else if st.visible && build_shape_into(
-                        data, tag, attrs, cur_vp, ctx.text, mut ctx.path, mut ctx.entity_buf,
+                        data, tag, attrs, cur_vp, st, ctx.text, mut ctx.path, mut ctx.entity_buf,
                     ) {
                         if !charge_path_commands(mut ctx.path_commands, ctx.path.cmds.len()) { break }
                         if !ctx.path.is_empty() {
@@ -1819,7 +1967,22 @@ priv fn render_subtree(
                                         join: st.stroke_join,
                                         miter_limit: st.stroke_miter,
                                     }
-                                    ctx.outline_commands += incantation.paint.expand_stroke_in(ctx.path, ss, tol, st.transform, mut ctx.stroke_sc, mut ctx.stroke_path)
+                                    let reference = safe_diag(cur_frame.ref_w, cur_frame.ref_h)
+                                    let dashes = dash_values(st, reference) catch { incantation.paint.Error.InvalidDimension | incantation.paint.Error.CanvasTooLarge { .. } | incantation.paint.Error.ReferenceCycle | incantation.paint.Error.LimitExceeded => { ctx.exceeded = true; break } }
+                                    let offset = if dashes.is_empty() { 0.0 } else {
+                                        text_length(st.dash_offset, st.font_size, reference) catch { TextError.Unsupported(_) | TextError.Invalid | TextError.Limit | TextError.Missing(_) => { ctx.exceeded = true; break } }
+                                    }
+                                    let cost = if st.non_scaling && st.transform.invert() is .Some(inv) {
+                                        let device = ctx.path.clone()
+                                        incantation.paint.map_path(mut device, st.transform)
+                                        let n = incantation.paint.expand_dashed_in(device, ss, 0.08, incantation.paint.tf_identity(), mut ctx.stroke_sc, mut ctx.stroke_path, dashes, offset)
+                                        incantation.paint.map_path(mut ctx.stroke_path, inv)
+                                        n
+                                    } else {
+                                        incantation.paint.expand_dashed_in(ctx.path, ss, tol, st.transform, mut ctx.stroke_sc, mut ctx.stroke_path, dashes, offset)
+                                    }
+                                    if !dashes.is_empty() && cost >= 262144 { ctx.exceeded = true; break }
+                                    ctx.outline_commands += cost
                                     draw_stroke = !ctx.stroke_path.is_empty()
                                 }
                             }
@@ -1829,11 +1992,12 @@ priv fn render_subtree(
                             let isolate = has_fill && draw_stroke && elem_op < 0.9999 && elem_op > 1e-6
                             let shape_layered = if isolate { push_opacity_layer(elem_op, mut st, mut canvas, mut ctx) } else { false }
                             let draw_op = if isolate { 1.0 } else { elem_op }
-                            if has_fill {
-                                paint_path(data, mut canvas, st, mut ctx, true, draw_op, cur_frame)
-                            }
-                            if draw_stroke {
-                                paint_path(data, mut canvas, st, mut ctx, false, draw_op, cur_frame)
+                            for code in st.order {
+                                if (code == 0 && has_fill) || (code == 1 && draw_stroke) {
+                                    paint_path(data, events, event_attrs, cur_vp, use_depth, mut canvas, st, mut ctx, code == 0, draw_op, cur_frame)
+                                } else if code == 2 && !span_eq(data, tag, "text") && !span_eq(data, tag, "tspan") && !span_eq(data, tag, "textPath") {
+                                    draw_markers(data, events, event_attrs, st, cur_vp, cur_frame, use_depth, mut canvas, mut ctx)
+                                }
                             }
                             st.fill_opacity = saved_fo
                             st.stroke_opacity = saved_so
@@ -2019,7 +2183,7 @@ pub fn render_svg_into(
         incantation.paint.Error.CanvasTooLarge { .. } | incantation.paint.Error.InvalidDimension | incantation.paint.Error.ReferenceCycle | incantation.paint.Error.LimitExceeded => false
     }
     let has_grad = tokenized && has_ascii_needle(data, "Gradient")
-    let effects = tokenized && (has_ascii_needle(data, "mask") || has_ascii_needle(data, "clipPath"))
+    let effects = tokenized && (has_ascii_needle(data, "mask") || has_ascii_needle(data, "clipPath") || has_ascii_needle(data, "pattern") || has_ascii_needle(data, "marker") || has_ascii_needle(data, "filter"))
     if effects { index_effects(data, events.view_of(), event_attrs.view_of(), mut ctx) }
     if effects || has_grad || (tokenized && (has_ascii_needle(data, "<use") || has_ascii_needle(data, ":use"))) {
         let mode: DefIndexMode = if has_grad { .WithGradients } else { .IdsOnly }
@@ -2050,6 +2214,7 @@ pub fn render_svg_into(
                         data, attrs, initial_meta, mut root, mut root_meta,
                         mut ctx.styles, mut ctx.entity_buf, mut ctx.path_commands,
                     )
+                    root.root_size = root.font_size
                     let root_op = root.group_opacity
                     if !root.display_none && root_op > 1e-6 && ctx.path_commands <= MAX_TOTAL_PATH_COMMANDS {
                         if ctx.ids.len() > 0 {
@@ -2103,24 +2268,29 @@ pub fn render(data: [u8], width: u64, height: u64) -> incantation.paint.Surface 
 /// Fails with `Error.LimitExceeded` when `data` exceeds 2,097,152 XML events or
 /// 4,194,304 attributes.
 pub fn render_with_background(data: [u8], width: u64, height: u64, bg: incantation.paint.Rgba8) -> incantation.paint.Surface fails { incantation.paint.Error } {
-    render_background_with(data, width, height, bg, Options {}, TextPaths {})?
+    render_background_with(data, width, height, bg, Options {}, TextPaths {}, Images {})?
 }
 
 pub fn render_with(data: [u8], width: u64, height: u64, options: Options) -> incantation.paint.Surface fails { incantation.paint.Error } {
-    render_background_with(data, width, height, incantation.paint.rgba_transparent(), options, TextPaths {})?
+    render_background_with(data, width, height, incantation.paint.rgba_transparent(), options, TextPaths {}, Images {})?
 }
 
 pub fn render_text(data: [u8], width: u64, height: u64, options: Options, move text: TextPaths) -> incantation.paint.Surface fails { incantation.paint.Error } {
-    render_background_with(data, width, height, incantation.paint.rgba_transparent(), options, move text)?
+    render_background_with(data, width, height, incantation.paint.rgba_transparent(), options, move text, Images {})?
 }
 
-priv fn render_background_with(data: [u8], width: u64, height: u64, bg: incantation.paint.Rgba8, options: Options, move text: TextPaths) -> incantation.paint.Surface fails { incantation.paint.Error } {
+pub fn render_assets(data: [u8], width: u64, height: u64, options: Options, move text: TextPaths, move images: Images) -> incantation.paint.Surface fails { incantation.paint.Error } {
+    render_background_with(data, width, height, incantation.paint.rgba_transparent(), options, move text, move images)?
+}
+
+priv fn render_background_with(data: [u8], width: u64, height: u64, bg: incantation.paint.Rgba8, options: Options, move text: TextPaths, move images: Images) -> incantation.paint.Surface fails { incantation.paint.Error } {
     let start = if options.time_ns == std.u64.MAX { 0 } else { std.perf.now_ns() }
     validate_svg_xml(data)?
     let vp = probe_svg_viewport(data, width, height)?
     if vp.width * vp.height > options.max_pixels { fail .LimitExceeded }
     let canvas = incantation.paint.canvas_try_new(vp.width, vp.height)?
     let ctx = svg_context_new()
+    ctx.images = move images
     ctx.text = move text
     ctx.options = options
     ctx.start_ns = start

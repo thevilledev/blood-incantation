@@ -1,0 +1,165 @@
+namespace incantation.svg
+
+priv fn filter_attr(data: [u8], attrs: [XmlAttr], key: str) -> str {
+    let .Some(s) = find_attr(data, attrs, key) else { return "" }
+    std.text.from_utf8_lossy(data[s.start..s.end]).trim().clone()
+}
+
+priv fn filter_numbers(text: str) -> Vec<f64> fails { incantation.paint.Error } {
+    if text.len() > 4096 { fail .LimitExceeded }
+    let out: Vec<f64> = []
+    for part in text.replace(",", " ").replace("\t", " ").replace("\r", " ").replace("\n", " ").split(" ") {
+        if part.is_empty() { continue }
+        let v = parse_f64_span(part, Span { start: 0, end: part.len() }, std.f64.NAN)
+        if !v.is_finite() || v.abs() > 1e6 || out.len() >= 20 { fail .InvalidDimension }
+        out.push(v)
+    }
+    out
+}
+
+priv fn matrix_values(kind: str, values: [f64]) -> Vec<f64> fails { incantation.paint.Error } {
+    if kind == "luminanceToAlpha" {
+        return [0.0,0.0,0.0,0.0,0.0, 0.0,0.0,0.0,0.0,0.0, 0.0,0.0,0.0,0.0,0.0, 0.2125,0.7154,0.0721,0.0,0.0]
+    }
+    if values.len == 0 { return [1.0,0.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0,0.0, 0.0,0.0,1.0,0.0,0.0, 0.0,0.0,0.0,1.0,0.0] }
+    if kind == "saturate" || kind == "hueRotate" {
+        let a = if kind == "saturate" { 0.0 } else { values[0] * std.f64.PI / 180.0 }
+        let c = if kind == "saturate" { values[0] } else { std.f64.cos(a) }
+        let s = std.f64.sin(a)
+        return [
+            0.213+0.787*c-0.213*s, 0.715-0.715*c-0.715*s, 0.072-0.072*c+0.928*s, 0.0, 0.0,
+            0.213-0.213*c+0.143*s, 0.715+0.285*c+0.140*s, 0.072-0.072*c-0.283*s, 0.0, 0.0,
+            0.213-0.213*c-0.787*s, 0.715-0.715*c+0.715*s, 0.072+0.928*c+0.072*s, 0.0, 0.0,
+            0.0, 0.0, 0.0, 1.0, 0.0,
+        ]
+    }
+    if values.len != 20 { fail .InvalidDimension }
+    let out: Vec<f64> = []
+    for v in values { out.push(v) }
+    out
+}
+
+priv fn filter_input(name: str, original: incantation.paint.Canvas, current: incantation.paint.Canvas,
+    saved: Map<str, incantation.paint.Canvas>) -> incantation.paint.Canvas fails { incantation.paint.Error } {
+    if name == "" { return current.clone() }
+    if name == "SourceGraphic" { return original.clone() }
+    if name == "SourceAlpha" {
+        let alpha = original.clone()
+        for i in 0..alpha.width * alpha.height {
+            for k in 0..3 { alpha.pixels[i * 4 + k] = 0 }
+        }
+        return alpha
+    }
+    let .Some(value) = saved.get_cloned(name) else { fail .InvalidDimension }
+    value
+}
+
+priv fn run_filter(data: [u8], events: [XmlEvent], attrs: [XmlAttr], pos: u64, target: u64,
+    st: RenderState, vp: Viewport, mut canvas: incantation.paint.Canvas, mut ctx: Context) fails { incantation.paint.Error } {
+    let .Open { attr_start, attr_len: n, self_close, .. } = events[pos] else { fail .InvalidDimension }
+    if self_close { incantation.paint.canvas_clear(mut canvas, 0); return }
+    let a = attrs[attr_start..attr_start + n]
+    let box = object_bounds(data, events, attrs, target, vp, 0, mut ctx)
+    let bw = box.max_x - box.min_x
+    let bh = box.max_y - box.min_y
+    let relative = !units_are(data, a, "filterUnits", "userSpaceOnUse")
+    let primitive = units_are(data, a, "primitiveUnits", "objectBoundingBox")
+    let rw = if relative { 1.0 } else { vp.ref_w }
+    let rh = if relative { 1.0 } else { vp.ref_h }
+    let x = attr_len(data, a, "x", rw, -0.1 * rw)
+    let y = attr_len(data, a, "y", rh, -0.1 * rh)
+    let w = attr_len(data, a, "width", rw, 1.2 * rw)
+    let h = attr_len(data, a, "height", rh, 1.2 * rh)
+    if relative { x = box.min_x + x * bw; y = box.min_y + y * bh; w *= bw; h *= bh }
+    if !(w > 0.0 && h > 0.0) { incantation.paint.canvas_clear(mut canvas, 0); return }
+    let region_tf = incantation.paint.tf_mul(st.transform, incantation.paint.tf_translate(x, y))
+    let clip = ctx.vp_stack[ctx.vp_stack.len() - 1].clip
+    let area = compute_nested_clip(region_tf, w, h, clip, canvas.width, canvas.height)
+    let tf = if primitive { incantation.paint.tf_mul(st.transform, incantation.paint.tf_scale(bw, bh)) } else { st.transform }
+    let bytes = canvas.pixels.len()
+    let current = incantation.paint.canvas_empty()
+    let saved: Map<str, incantation.paint.Canvas> = Map.new()
+    let merging = false
+    let result = ""
+    let work: u64 = 0
+    let count: u64 = 0
+    let depth: u64 = 0
+    let merge_input = incantation.paint.canvas_empty()
+    for i in pos + 1..events.len() {
+        if events[i] is .Close {
+            if depth == 0 { break }
+            depth -= 1
+            if depth == 0 && merging {
+                merging = false
+                if !result.is_empty() { saved.insert(result.clone(), current.clone()) }
+                merge_input = incantation.paint.canvas_empty()
+            }
+            continue
+        }
+        let .Open { name, attr_start: at, attr_len: len, self_close: empty } = events[i] else { continue }
+        let tag = local_name(data, name)
+        let props = attrs[at..at + len]
+        let kind = std.text.from_utf8_lossy(data[tag.start..tag.end])
+        let nesting = depth
+        if !empty { depth += 1 }
+        if !kind.starts_with("fe") { continue }
+        if nesting > 0 && !(merging && kind == "feMergeNode" && nesting == 1) { fail .InvalidDimension }
+        count += 1
+        work += bytes * 3
+        if count > 64 || ctx.layer_bytes + bytes * (saved.len() + 5) > ctx.options.max_layer_bytes ||
+            ctx.layer_alloc_bytes + work > MAX_RENDER_LAYER_ALLOC_BYTES ||
+            (ctx.options.time_ns != std.u64.MAX && std.perf.now_ns() - ctx.start_ns >= ctx.options.time_ns) { fail .LimitExceeded }
+        if current.width == 0 { current = canvas.clone() }
+        let input = filter_attr(data, props, "in")
+        let layer = if merging && input.is_empty() { merge_input.clone() }
+            else { filter_input(input, canvas, current, saved)? }
+        if kind != "feMergeNode" { result = filter_attr(data, props, "result") }
+        match kind {
+            "feGaussianBlur" => {
+                let args = filter_numbers(filter_attr(data, props, "stdDeviation"))?
+                if args.len() > 2 { fail .InvalidDimension }
+                let sx = if args.is_empty() { 0.0 } else { args[0] }
+                let sy = if args.len() < 2 { sx } else { args[1] }
+                let horizontal = incantation.paint.gaussian_pass(layer, sx * std.f64.sqrt(tf.a*tf.a + tf.b*tf.b), false, ctx.options.time_ns)?
+                layer = incantation.paint.gaussian_pass(horizontal, sy * std.f64.sqrt(tf.c*tf.c + tf.d*tf.d), true, ctx.options.time_ns)?
+            },
+            "feOffset" => {
+                let dx = attr_len(data, props, "dx", vp.ref_w, 0.0)
+                let dy = attr_len(data, props, "dy", vp.ref_h, 0.0)
+                layer = incantation.paint.offset_layer(layer, tf.a*dx + tf.c*dy, tf.b*dx + tf.d*dy)?
+            },
+            "feFlood" => {
+                let color = incantation.paint.rgba_black()
+                if find_attr(data, props, "flood-color") is .Some(raw) {
+                    if parse_color(data, raw) is .Some(c) { color = c }
+                    else if span_eq(data, raw, "currentColor") { color = st.color }
+                    else { fail .InvalidDimension }
+                }
+                let alpha = attr_len(data, props, "flood-opacity", 1.0, 1.0)
+                incantation.paint.canvas_clear(mut layer, incantation.paint.pack_premul(color, alpha))
+            },
+            "feColorMatrix" => {
+                let args = filter_numbers(filter_attr(data, props, "values"))?
+                let matrix = matrix_values(filter_attr(data, props, "type"), args)?
+                incantation.paint.filter_matrix(mut layer, matrix, !units_are(data, props, "color-interpolation-filters", "sRGB"))?
+            },
+            "feMerge" => {
+                if !empty { merge_input = current.clone(); merging = true }
+                incantation.paint.canvas_clear(mut layer, 0)
+            },
+            "feMergeNode" => {
+                if !merging { fail .InvalidDimension }
+                incantation.paint.composite_layer(mut current, layer, 1.0)
+                layer = current.clone()
+            },
+            _ => { fail .InvalidDimension },
+        }
+        incantation.paint.crop_layer(mut layer, area)
+        current = move layer
+        if !merging && !result.is_empty() { saved.insert(result.clone(), current.clone()) }
+    }
+    ctx.layer_alloc_bytes += work
+    if current.width == 0 { incantation.paint.canvas_clear(mut canvas, 0) } else { canvas = move current }
+    ctx.dirty_min = 0
+    ctx.dirty_max = canvas.height
+}

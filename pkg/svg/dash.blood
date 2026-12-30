@@ -1,0 +1,14 @@
+namespace incantation.svg
+
+priv fn dash_values(st: RenderState, reference: f64) -> Vec<f64> fails { incantation.paint.Error } {
+    let values: Vec<f64> = []
+    if st.dashes.is_empty() || st.dashes == "none" { return values }
+    for raw in st.dashes.replace(",", " ").replace("\t", " ").replace("\n", " ").replace("\r", " ").split(" ") {
+        if raw.is_empty() { continue }
+        if values.len() >= 1024 { fail .LimitExceeded }
+        let v = text_length(raw, st.font_size, reference) catch { TextError.Unsupported(_) | TextError.Invalid | TextError.Limit | TextError.Missing(_) => { fail .LimitExceeded } }
+        if v < 0.0 { return [] }
+        values.push(v)
+    }
+    values
+}

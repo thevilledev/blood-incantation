@@ -1,6 +1,13 @@
 namespace incantation.svg
 
 pub struct LinearGradient {
+    priv radial: bool = false
+    priv cx: Option<GradCoord> = .None
+    priv cy: Option<GradCoord> = .None
+    priv fx: Option<GradCoord> = .None
+    priv fy: Option<GradCoord> = .None
+    priv r: Option<GradCoord> = .None
+    priv fr: Option<GradCoord> = .None
     pub id: Span,
     pub href: Span,
     pub units: incantation.paint.GradUnits,
@@ -79,6 +86,10 @@ priv fn prepare_linear_gradient_for(
     ref_w: f64, ref_h: f64, opacity: f64, mut shader: incantation.paint.GradShader,
 ) -> bool {
     if grad.stops.len() == 0 { shader.valid = false; return false }
+    shader.before_start = .None
+    if grad.stops.len() > 1 && grad.spread is .Pad && grad.stops[1].offset == 0.0 {
+        shader.before_start = .Some(incantation.paint.pack_premul(grad.stops[0].color, grad.stops[0].opacity * opacity))
+    }
     let op_bits = opacity.to_bits()
     if grad.lut.len() != 256 || grad.lut_op_bits != op_bits {
         let (ao, az) = incantation.paint.bake_grad_lut(grad.stops.view_of(), opacity, mut grad.lut)
@@ -91,6 +102,19 @@ priv fn resolve_grad_geom(
     grad: LinearGradient, ctm: incantation.paint.Transform, bbox: incantation.paint.BBox,
     ref_w: f64, ref_h: f64, last_col: u32, mut shader: incantation.paint.GradShader,
 ) -> bool {
+    if grad.radial {
+        let w = if grad.units is .ObjectBoundingBox { 1.0 } else { ref_w }
+        let h = if grad.units is .ObjectBoundingBox { 1.0 } else { ref_h }
+        let d = safe_diag(w, h)
+        let cx = radial_coord(grad.cx, w, w * 0.5)
+        let cy = radial_coord(grad.cy, h, h * 0.5)
+        let fx = radial_coord(grad.fx, w, cx)
+        let fy = radial_coord(grad.fy, h, cy)
+        let r = radial_coord(grad.r, d, d * 0.5)
+        let fr = radial_coord(grad.fr, d, 0.0)
+        return incantation.paint.prepare_radial(grad.units, grad.spread, grad.transform,
+            ctm, bbox, cx, cy, r, fx, fy, fr, last_col, mut shader)
+    }
     let (x1, y1, x2, y2) = match grad.units {
         .ObjectBoundingBox => (grad.x1, grad.y1, grad.x2, grad.y2)
         .UserSpaceOnUse => (
@@ -102,4 +126,9 @@ priv fn resolve_grad_geom(
     }
     incantation.paint.prepare_grad_geom(grad.units, grad.spread, grad.transform, grad.stops.len(),
         ctm, bbox, x1, y1, x2, y2, last_col, mut shader)
+}
+
+priv fn radial_coord(value: Option<GradCoord>, size: f64, fallback: f64) -> f64 {
+    let .Some(v) = value else { return fallback }
+    if v.unit is .Percent { v.value * size } else { v.value }
 }

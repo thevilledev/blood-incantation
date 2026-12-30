@@ -1,0 +1,80 @@
+/// A premultiplied surface sampled at device pixel centres.
+namespace incantation.paint
+
+pub struct Texture {
+    pub surface: Canvas
+    pub inverse: Transform
+    pub opacity: f64
+    pub repeat: bool
+}
+
+priv fn sample_texture(texture: Texture, x: f64, y: f64) -> u32 {
+    let p = texture.inverse.apply(x, y)
+    let w = texture.surface.width
+    let h = texture.surface.height
+    if w == 0 || h == 0 || !p.x.is_finite() || !p.y.is_finite() { return 0 }
+    let sx = p.x
+    let sy = p.y
+    if texture.repeat {
+        sx -= std.f64.floor(sx / w.to_f64()) * w.to_f64()
+        sy -= std.f64.floor(sy / h.to_f64()) * h.to_f64()
+    }
+    if !(sx >= 0.0 && sy >= 0.0 && sx < w.to_f64() && sy < h.to_f64()) { return 0 }
+    let at = (sy.to_u64() * w + sx.to_u64()) * 4
+    if at + 4 > texture.surface.pixels.len() { return 0 }
+    let pixel = if texture.repeat { std.bytes.load_u32_le(texture.surface.pixels, at) }
+        else { bilinear_texture(texture.surface, sx, sy) }
+    scale_premul(pixel, (clamp_f64(texture.opacity, 0.0, 1.0) * 255.0 + 0.5).to_u32())
+}
+
+@overflow(wrap)
+pub fn raster_fill_texture(mut canvas: Canvas, path: PathBuf, tf: Transform, rule: FillRule,
+    texture: Texture, clip: ClipRect, mut sc: RasterScratch) {
+    let .Some(target) = prepare_clipped_edges(canvas, path, tf, clip, mut sc) else { return }
+    let pixels = canvas.pixels.slice_mut(0, canvas.pixels.len())
+    let heads = sc.heads.slice_mut(0, target.height)
+    let edges = sc.edges.slice_mut(0, sc.edges.len())
+    let w = target.width
+    let delta = sc.delta.slice_mut(0, w + 1)
+    for y in sc.min_y..sc.max_y {
+        let (wind, low, high) = step_scanline_edges_fast(mut heads, mut edges, mut sc.active, mut delta, y, w, w.to_i32().to_f32())
+        let acc = wind
+        let min_x = if wind == 0 { low } else { 0u64 }
+        let row = target.base_off + y * target.dst_stride
+        for x in min_x..w {
+            if x >= high && acc == 0 { break }
+            acc += delta[x]
+            delta[x] = 0
+            let cov = coverage_u32(acc, rule is .EvenOdd)
+            if cov > 0 {
+                let col = sample_texture(texture, (clip.x0 + x).to_f64() + 0.5, (clip.y0 + y).to_f64() + 0.5)
+                write_grad_px(mut pixels, row + x * 4, col, cov, false)
+            }
+        }
+        delta[w] = 0
+    }
+    sc.min_y += clip.y0
+    sc.max_y += clip.y0
+}
+
+priv fn bilinear_texture(c: Canvas, x: f64, y: f64) -> u32 {
+    let u = std.f64.max(0.0, x - 0.5)
+    let v = std.f64.max(0.0, y - 0.5)
+    let x0 = u.to_u64()
+    let x1 = std.num.min(x0 + 1, c.width - 1)
+    let y0 = v.to_u64()
+    let y1 = std.num.min(y0 + 1, c.height - 1)
+    let dx = u - x0.to_f64()
+    let dy = v - y0.to_f64()
+    let bits: u32 = 0
+    if c.pixels.len() < c.width * c.height * 4 { return 0 }
+    for i in 0..4 {
+        let a = c.pixels[(y0 * c.width + x0) * 4 + i].to_f64()
+        let b = c.pixels[(y0 * c.width + x1) * 4 + i].to_f64()
+        let d = c.pixels[(y1 * c.width + x0) * 4 + i].to_f64()
+        let e = c.pixels[(y1 * c.width + x1) * 4 + i].to_f64()
+        let value = (a + (b - a) * dx) * (1.0 - dy) + (d + (e - d) * dx) * dy
+        bits |= (value + 0.5).to_u32() << (i * 8).to_u32()
+    }
+    bits
+}

@@ -480,6 +480,11 @@ pub fn expand_stroke(src: PathBuf, st: StrokeStyle, tol: f64, mut sc: StrokeScra
 /// Returns stroke work charged (generated outline commands, including discarded non-finite subpaths,
 /// plus cubic-flattening iterations), saturating to `MAX_STROKE_POINTS` on cap-triggered skips.
 pub fn expand_stroke_in(src: PathBuf, st: StrokeStyle, tol: f64, tf: Transform, mut sc: StrokeScratch, mut out: PathBuf) -> u64 {
+    expand_dashed_in(src, st, tol, tf, mut sc, mut out, [], 0.0)
+}
+
+pub fn expand_dashed_in(src: PathBuf, st: StrokeStyle, tol: f64, tf: Transform, mut sc: StrokeScratch,
+    mut out: PathBuf, lengths: [f64], offset: f64) -> u64 {
     out.clear()
     if !st.width.is_finite() || st.width <= 1e-9 || !tol.is_finite() || tol <= 0.0 || src.cmds.len() == 0 { return 0 }
     let emitted: u64 = 0
@@ -502,7 +507,7 @@ pub fn expand_stroke_in(src: PathBuf, st: StrokeStyle, tol: f64, tf: Transform, 
         match cmd {
             .Move { x, y } => {
                 if has_sub && has_seg {
-                    emit_subpath_stroke(mut sc, false, st, tol, eps, tf, mut emitted, mut out)
+                    emit_stroke_runs(mut sc, false, st, tol, eps, tf, mut emitted, mut out, lengths, offset)
                 }
                 clear_stroke_pts(mut sc)
                 sc.pts.push(Pt { x, y })
@@ -549,7 +554,7 @@ pub fn expand_stroke_in(src: PathBuf, st: StrokeStyle, tol: f64, tf: Transform, 
             }
             .Close => {
                 if has_sub {
-                    emit_subpath_stroke(mut sc, true, st, tol, eps, tf, mut emitted, mut out)
+                    emit_stroke_runs(mut sc, true, st, tol, eps, tf, mut emitted, mut out, lengths, offset)
                     clear_stroke_pts(mut sc)
                     has_sub = false
                     has_seg = false
@@ -561,7 +566,7 @@ pub fn expand_stroke_in(src: PathBuf, st: StrokeStyle, tol: f64, tf: Transform, 
         }
     }
     if has_sub && has_seg {
-        emit_subpath_stroke(mut sc, false, st, tol, eps, tf, mut emitted, mut out)
+        emit_stroke_runs(mut sc, false, st, tol, eps, tf, mut emitted, mut out, lengths, offset)
     }
     emitted
 }

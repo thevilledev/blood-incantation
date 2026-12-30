@@ -21,3 +21,22 @@ and stretched or reversed text paths are unsupported. Curves use a
 piecewise linear arc length and tangent. Decorations use run metrics and
 may differ at span boundaries. Nested SVG percentage lengths in text use
 the root viewport.
+
+## Paint and effects
+
+Call `apply_styles` before scanning and planning documents with embedded
+stylesheets or conditional processing. It supports type, class, ID,
+universal, child and descendant selectors, with English language selection.
+It rejects CSS imports and unsupported selectors. Use `Images.add` to
+supply decoded RGBA8 by tag offset and `render_assets` to paint the scene.
+
+The renderer supports focal radial gradients, local pattern tiles,
+HSL colours, markers, dashed and non-scaling strokes, paint order, blend
+modes, isolation, basic transform origins and percentage opacity. Pattern
+tiles use nearest sampling. Images use bilinear sampling.
+
+The filter subset covers Gaussian blur, integer offsets, flood, merge and
+colour matrices. It supports named results and SourceAlpha. Blur, offset
+and merge operate on premultiplied device pixels. Separate primitive
+subregions, arbitrary filter graphs, backdrop inputs and external sources
+are unsupported. The application must check features before rendering.

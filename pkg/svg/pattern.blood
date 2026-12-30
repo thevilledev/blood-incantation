@@ -1,0 +1,96 @@
+namespace incantation.svg
+
+/// Walk template links from the painted pattern towards its ancestors.
+/// find_attr chooses the nearest declaration. Children are never merged.
+priv fn pattern_tile(data: [u8], events: [XmlEvent], attrs: [XmlAttr], start: u64,
+    st: RenderState, vp: Viewport, depth: u64, opacity: f64, mut ctx: Context) -> Option<incantation.paint.Texture> {
+    let chain: Vec<u64> = []
+    let props: Vec<XmlAttr> = []
+    let content: Option<u64> = .None
+    let i = start
+    loop {
+        if chain.contains(i) || ctx.active_refs.contains(i) { ctx.cycle = true; return .None }
+        if chain.len() >= 32 || depth >= MAX_USE_DEPTH { ctx.exceeded = true; return .None }
+        chain.push(i)
+        let .Open { attr_start, attr_len: n, self_close, .. } = events[i] else { return .None }
+        if props.len() + n > 4096 { ctx.exceeded = true; return .None }
+        let a = attrs[attr_start..attr_start + n]
+        for attr in a { props.push(attr) }
+        if content.is_none() && !self_close && i + 1 < events.len() && !(events[i + 1] is .Close) { content = .Some(i) }
+        let .Some(href) = parse_local_href(data, a) else { break }
+        let .Some(next) = resolve_effect(data, events, href, "pattern", ctx) else { break }
+        i = next
+    }
+    let .Some(pos) = content else { return .None }
+    let box = incantation.paint.path_bbox(ctx.path)
+    let bw = box.max_x - box.min_x
+    let bh = box.max_y - box.min_y
+    let relative = !units_are(data, props, "patternUnits", "userSpaceOnUse")
+    if relative && (!box.valid || bw <= 0.0 || bh <= 0.0) { return .None }
+    let rw = if relative { 1.0 } else { vp.ref_w }
+    let rh = if relative { 1.0 } else { vp.ref_h }
+    let x = attr_len(data, props, "x", rw, 0.0)
+    let y = attr_len(data, props, "y", rh, 0.0)
+    let width = attr_len(data, props, "width", rw, 0.0)
+    let height = attr_len(data, props, "height", rh, 0.0)
+    if relative { x = box.min_x + x * bw; y = box.min_y + y * bh; width *= bw; height *= bh }
+    if !(width > 0.0 && height > 0.0) { return .None }
+    let tf = st.transform
+    if find_attr(data, props, "patternTransform") is .Some(t) {
+        let tx = parse_transform_attr_into(data, t, mut ctx.entity_buf)
+        if find_attr(data, props, "transform-origin") is .Some(origin) && origin.len() <= 256 {
+            tx = around_origin(tx, std.text.from_utf8_lossy(data[origin.start..origin.end]), rw, rh, st.font_size)
+        }
+        tf = incantation.paint.tf_mul(tf, tx)
+    }
+    tf = incantation.paint.tf_mul(tf, incantation.paint.tf_translate(x, y))
+    let .Some(inverse) = tf.invert() else { return .None }
+    let u = width * std.f64.sqrt(tf.a * tf.a + tf.b * tf.b)
+    let v = height * std.f64.sqrt(tf.c * tf.c + tf.d * tf.d)
+    if !(u > 0.0 && v > 0.0 && u <= 32768.0 && v <= 32768.0) { ctx.exceeded = true; return .None }
+    let w = std.num.max(1u64, std.f64.ceil(u).to_u64())
+    let h = std.num.max(1u64, std.f64.ceil(v).to_u64())
+    let bytes = w * h * 4
+    if w * h > ctx.options.max_pixels || ctx.layer_bytes + bytes > ctx.options.max_layer_bytes ||
+        ctx.layer_alloc_bytes + bytes > MAX_RENDER_LAYER_ALLOC_BYTES { ctx.exceeded = true; return .None }
+    let surface = incantation.paint.canvas_try_new(w, h) catch { incantation.paint.Error.InvalidDimension | incantation.paint.Error.CanvasTooLarge { .. } | incantation.paint.Error.ReferenceCycle | incantation.paint.Error.LimitExceeded => { ctx.exceeded = true; return .None } }
+    let scale = incantation.paint.tf_scale(w.to_f64() / width, h.to_f64() / height)
+    let base = ctx.definition_styles.get_cloned(pos) ?? default_state()
+    base.display_none = false
+    base.transform = scale
+    let ref_w = vp.ref_w
+    let ref_h = vp.ref_h
+    if find_attr(data, props, "viewBox") is .Some(raw) {
+        let .Some(b) = parse_viewbox(data, raw) else { return .None }
+        ref_w = b.2
+        ref_h = b.3
+        let par = find_attr(data, props, "preserveAspectRatio")
+        base.transform = incantation.paint.tf_mul(scale, compute_viewbox_tf(data, par, b.0, b.1, b.2, b.3, width, height))
+    } else if units_are(data, props, "patternContentUnits", "objectBoundingBox") {
+        base.transform = incantation.paint.tf_mul(scale, incantation.paint.tf_scale(bw, bh))
+        ref_w = 1.0
+        ref_h = 1.0
+    }
+    let path = std.mem.replace(mut ctx.path, incantation.paint.path_buf_new(16))
+    let stroke = std.mem.replace(mut ctx.stroke_path, incantation.paint.path_buf_new(16))
+    let y0 = ctx.dirty_min
+    let y1 = ctx.dirty_max
+    ctx.active_refs.push(pos)
+    ctx.layer_alloc_bytes += bytes
+    ctx.layer_bytes += bytes
+    ctx.vp_stack.push(ViewportFrame {
+        depth: ctx.state_stack.len(), ref_w, ref_h,
+        clip: incantation.paint.ClipRect { x0: 0, y0: 0, x1: w, y1: h },
+    })
+    let meta = StateMeta { overflow: .Clip, stroke_width_pct: .None, pushed_layer: false }
+    let size = UseSize { width: .None, height: .None }
+    render_subtree(data, events, attrs, pos, true, size, vp, base, meta, depth + 1, mut surface, mut ctx)
+    ctx.vp_stack.truncate(ctx.vp_stack.len() - 1)
+    ctx.active_refs.truncate(ctx.active_refs.len() - 1)
+    ctx.path = path
+    ctx.stroke_path = stroke
+    ctx.dirty_min = y0
+    ctx.dirty_max = y1
+    ctx.layer_bytes -= bytes
+    .Some(incantation.paint.Texture { surface, inverse: incantation.paint.tf_mul(scale, inverse), repeat: true, opacity })
+}

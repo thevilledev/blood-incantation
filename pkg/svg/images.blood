@@ -1,0 +1,51 @@
+/// The calling decoder supplies RGBA pixels keyed by the image tag offset.
+/// Parsing an SVG never asks the operating system for the document's URLs.
+namespace incantation.svg
+
+pub struct Images {
+    priv nodes: Map<u64, incantation.paint.Texture> = Map.new()
+    priv bytes: u64 = 0
+}
+
+pub fn Images.new() -> Images { Images {} }
+
+pub fn Images.add(mut images: Images, key: u64, w: u64, h: u64, pixels: [u8], options: Options) fails { incantation.paint.Error } {
+    if w == 0 || h == 0 || w > 32768 || h > 32768 || w * h > options.max_pixels ||
+        pixels.len != w * h * 4 || images.nodes.len() >= 128 || images.bytes + pixels.len > options.max_layer_bytes {
+        fail .LimitExceeded
+    }
+    let surface = incantation.paint.canvas_try_new(w, h)?
+    for i in 0..w * h {
+        let p = i * 4
+        let color = incantation.paint.rgba(pixels[p], pixels[p + 1], pixels[p + 2], pixels[p + 3])
+        std.bytes.store_u32_le_slice(mut surface.pixels, p, incantation.paint.pack_premul_rgba(color))
+    }
+    images.bytes += pixels.len
+    images.nodes.insert(key, incantation.paint.Texture {
+        surface, inverse: incantation.paint.tf_identity(), opacity: 1.0, repeat: false,
+    })
+}
+
+priv fn paint_image(data: [u8], key: u64, attrs: [XmlAttr], st: RenderState, frame: ViewportFrame,
+    opacity: f64, mut ctx: Context, mut canvas: incantation.paint.Canvas) {
+    let .Some(image) = ctx.images.nodes.remove(key) else { return }
+    let iw = image.surface.width.to_f64()
+    let ih = image.surface.height.to_f64()
+    let x = attr_len(data, attrs, "x", frame.ref_w, 0.0)
+    let y = attr_len(data, attrs, "y", frame.ref_h, 0.0)
+    let w = attr_len(data, attrs, "width", frame.ref_w, -1.0)
+    let h = attr_len(data, attrs, "height", frame.ref_h, -1.0)
+    if w < 0.0 { w = if h < 0.0 { iw } else { iw * h / ih } }
+    if h < 0.0 { h = ih * w / iw }
+    let view = compute_viewbox_tf(data, find_attr(data, attrs, "preserveAspectRatio"), 0.0, 0.0, iw, ih, w, h)
+    let tf = incantation.paint.tf_mul(st.transform, incantation.paint.tf_translate(x, y))
+    if w > 0.0 && h > 0.0 && incantation.paint.tf_mul(tf, view).invert() is .Some(inv) {
+        image.inverse = inv
+        image.opacity = opacity
+        incantation.paint.build_rect_path(mut ctx.path, 0.0, 0.0, w, h, 0.0, 0.0)
+        incantation.paint.raster_fill_texture(mut canvas, ctx.path, tf, .NonZero, image, frame.clip, mut ctx.raster_sc)
+        ctx.dirty_min = std.num.min(ctx.dirty_min, ctx.raster_sc.min_y)
+        ctx.dirty_max = std.num.max(ctx.dirty_max, ctx.raster_sc.max_y)
+    }
+    ctx.images.nodes.insert(key, move image)
+}

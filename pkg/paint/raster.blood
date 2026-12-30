@@ -1169,6 +1169,7 @@ priv fn raster_fill_gradient_rows(
     mut pixels: [u8], mut heads: [u32], mut edges: [Edge], mut active: Vec<u32>, mut delta: [i32],
     lut: [u32], min_y: u64, max_y: u64, w: u64, dst_stride: u64, base_off: u64, even_odd: bool,
     gx: f64, gy: f64, g0: f64, spread: SpreadMethod, all_opaque: bool,
+    radial: Option<Radial>, clip: ClipRect, before: Option<u32>,
 ) {
     if lut.len() < 256 { return }
     let wf = w.to_i32().to_f32()
@@ -1179,6 +1180,34 @@ priv fn raster_fill_gradient_rows(
         let rmin = if left_wind != 0 { 0u64 } else { raw_min }
         let rmax = if rmax_raw <= delta.len { rmax_raw } else { delta.len }
         if rmin < rmax || left_wind != 0 {
+            if radial.is_some() || before.is_some() {
+                let acc = left_wind
+                let py = (clip.y0 + y).to_f64() + 0.5
+                let end = std.num.min(rmax, w)
+                for x in rmin..end {
+                    acc += delta[x]
+                    delta[x] = 0
+                    let cov = coverage_u32(acc, even_odd)
+                    if cov > 0 {
+                        let t = if radial is .Some(r) { radial_position(r, (clip.x0 + x).to_f64() + 0.5, py) } else { gy * (y.to_f64() + 0.5) + g0 + gx * (x.to_f64() + 0.5) }
+                        if t.is_finite() {
+                            write_grad_px(mut pixels, row_off + x * 4, if t < 0.0 && before.is_some() { before ?? 0 } else { lut[grad_lut_index(spread, t)] }, cov, all_opaque && before.is_none())
+                        }
+                    }
+                }
+                if rmax > w { delta[w] = 0 }
+                let cov = coverage_u32(acc, even_odd)
+                if cov > 0 {
+                    for x in end..w {
+                        let t = if radial is .Some(r) { radial_position(r, (clip.x0 + x).to_f64() + 0.5, py) } else { gy * (y.to_f64() + 0.5) + g0 + gx * (x.to_f64() + 0.5) }
+                        if t.is_finite() {
+                            write_grad_px(mut pixels, row_off + x * 4, if t < 0.0 && before.is_some() { before ?? 0 } else { lut[grad_lut_index(spread, t)] }, cov, all_opaque && before.is_none())
+                        }
+                    }
+                }
+                row_off += row_stride
+                continue
+            }
             let row_t0 = gy * (y.to_i32().to_f64() + 0.5) + g0
             let acc = left_wind; let x = rmin
             let cur_cov = coverage_u32(acc, even_odd)
@@ -1248,7 +1277,7 @@ pub fn raster_fill_gradient_lut_clipped(
     raster_fill_gradient_rows(
         mut pixels, mut heads, mut edges, mut sc.active, mut delta,
         lut[0..256], sc.min_y, sc.max_y, target.width, target.dst_stride, target.base_off,
-        rule is .EvenOdd, shader.gx, shader.gy, g0, shader.spread, all_opaque,
+        rule is .EvenOdd, shader.gx, shader.gy, g0, shader.spread, all_opaque, shader.radial, clip, shader.before_start,
     )
     sc.min_y += clip.y0
     sc.max_y += clip.y0

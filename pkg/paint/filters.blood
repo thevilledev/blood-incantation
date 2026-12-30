@@ -1,0 +1,102 @@
+/// Operations on premultiplied layers, with transparent pixels outside.
+namespace incantation.paint
+
+pub fn crop_layer(mut c: Canvas, area: ClipRect) {
+    for y in 0..c.height {
+        let start = y * c.width
+        let x0 = if y < area.y0 || y >= area.y1 { c.width } else { std.num.min(area.x0, c.width) }
+        let x1 = std.num.min(c.width, area.x1)
+        for x in 0..x0 { std.bytes.store_u32_le_slice(mut c.pixels, (start + x) * 4, 0) }
+        if x0 < c.width {
+            for x in x1..c.width { std.bytes.store_u32_le_slice(mut c.pixels, (start + x) * 4, 0) }
+        }
+    }
+}
+
+pub fn offset_layer(src: Canvas, dx: f64, dy: f64) -> Canvas fails { Error } {
+    let dst = canvas_try_new(src.width, src.height)?
+    if !dx.is_finite() || !dy.is_finite() || dx.abs() >= src.width.to_f64() || dy.abs() >= src.height.to_f64() { return dst }
+    let ox = std.f64.floor(dx + 0.5).to_i64()
+    let oy = std.f64.floor(dy + 0.5).to_i64()
+    for y in 0..src.height {
+        let sy = y.to_i64() - oy
+        if sy < 0 || sy >= src.height.to_i64() { continue }
+        for x in 0..src.width {
+            let sx = x.to_i64() - ox
+            if sx < 0 || sx >= src.width.to_i64() { continue }
+            let p = std.bytes.load_u32_le(src.pixels, (sy.to_u64() * src.width + sx.to_u64()) * 4)
+            std.bytes.store_u32_le_slice(mut dst.pixels, (y * src.width + x) * 4, p)
+        }
+    }
+    dst
+}
+
+priv fn filter_rgb(c: f64, linear: bool) -> f64 {
+    if linear {
+        if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+    } else {
+        if c <= 0.0031308 { c * 12.92 } else { 1.055 * std.f64.pow(c, 1.0 / 2.4) - 0.055 }
+    }
+}
+
+pub fn filter_matrix(mut c: Canvas, m: [f64], linear: bool) fails { Error } {
+    if m.len != 20 { fail .InvalidDimension }
+    for i in 0..c.width * c.height {
+        let p = i * 4
+        let a = c.pixels[p + 3].to_f64()
+        let channels: [f64; 4] = [0.0, 0.0, 0.0, a / 255.0]
+        if a > 0.0 {
+            for k in 0..3 {
+                let v = c.pixels[p + k].to_f64() / a
+                channels[k] = if linear { filter_rgb(v, true) } else { v }
+            }
+        }
+        let out: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+        for j in 0..4 {
+            let x = m[j * 5 + 4]
+            for k in 0..4 { x += m[j * 5 + k] * channels[k] }
+            out[j] = clamp_f64(x, 0.0, 1.0)
+        }
+        for k in 0..3 {
+            let v = if linear { filter_rgb(out[k], false) } else { out[k] }
+            c.pixels[p + k] = (v * out[3] * 255.0 + 0.5).to_u8()
+        }
+        c.pixels[p + 3] = (out[3] * 255.0 + 0.5).to_u8()
+    }
+}
+
+pub fn gaussian_pass(src: Canvas, sigma: f64, vertical: bool, time_ns: u64) -> Canvas fails { Error } {
+    if !sigma.is_finite() || sigma < 0.0 || sigma > 128.0 { fail .LimitExceeded }
+    if sigma < 0.01 { return src.clone() }
+    let start = if time_ns == std.u64.MAX { 0 } else { std.perf.now_ns() }
+    let r = std.f64.ceil(3.0 * sigma).to_u64()
+    if src.width * src.height * (2 * r + 1) > 100000000 { fail .LimitExceeded }
+    let weights: Vec<f64> = []
+    let total: f64 = 0.0
+    for j in 0..2 * r + 1 {
+        let t = (j.to_f64() - r.to_f64()) / sigma
+        let value = std.f64.exp(-0.5 * t * t)
+        total += value
+        weights.push(value)
+    }
+    for j in 0..weights.len() { weights[j] /= total }
+    let dst = canvas_try_new(src.width, src.height)?
+    let step = if vertical { src.width * 4 } else { 4u64 }
+    for y in 0..src.height {
+        if time_ns != std.u64.MAX && std.perf.now_ns() - start >= time_ns { fail .LimitExceeded }
+        for x in 0..src.width {
+            let at = (y * src.width + x) * 4
+            let pos = if vertical { y } else { x }
+            let extent = if vertical { src.height } else { src.width }
+            let first = if pos < r { r - pos } else { 0u64 }
+            let end = std.num.min(2 * r + 1, extent + r - pos)
+            let sum: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+            for j in first..end {
+                let index = at + j * step - r * step
+                for k in 0..4 { sum[k] += weights[j] * src.pixels[index + k].to_f64() }
+            }
+            for k in 0..4 { dst.pixels[at + k] = (sum[k] + 0.5).to_u8() }
+        }
+    }
+    dst
+}

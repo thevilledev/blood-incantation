@@ -1,0 +1,121 @@
+namespace incantation.svg
+
+test "radial gradients map the unit circle into the bounds and use local stops" {
+    let source = b"<svg width='21' height='11'><radialGradient id='g'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient><rect width='21' height='11' fill='url(#g)'/></svg>"
+    let img = render(source, 21, 11)?
+    let at = (5 * 21 + 10) * 4
+    assert img.pixels[at] >= 253 && img.pixels[at + 2] <= 2
+    assert img.pixels[2] == 255 && img.pixels[3] == 255
+}
+
+test "radial gradients inherit stops and a focus in user units" {
+    let source = b"<svg width='21' height='11'><radialGradient id='g' gradientUnits='userSpaceOnUse' cx='10.5' cy='5.5' r='8' fx='7.5'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient><radialGradient id='h' href='#g'/><rect width='21' height='11' fill='url(#h)'/></svg>"
+    let img = render(source, 21, 11)?
+    assert img.pixels[(5 * 21 + 7) * 4] >= 253
+    assert img.pixels[(5 * 21 + 19) * 4 + 2] == 255
+}
+
+test "dashed stroke resets the odd-length pattern at each subpath" {
+    let source = b"<svg width='20' height='8'><path fill='none' stroke='red' stroke-width='2' stroke-dasharray='3' d='M0 2H20M0 6H20'/></svg>"
+    let img = render(source, 20, 8)?
+    for y in [2u64, 6] {
+        assert img.pixels[(20 * y + 1) * 4 + 3] == 255
+        assert img.pixels[(20 * y + 4) * 4 + 3] == 0
+        assert img.pixels[(20 * y + 7) * 4 + 3] == 255
+    }
+}
+
+test "dash offsets shift the initial phase and zero lengths terminate" {
+    let source = b"<svg width='20' height='8'><path fill='none' stroke='red' stroke-width='2' stroke-dasharray='0 0 3 3' stroke-dashoffset='3' d='M0 2H20'/></svg>"
+    let img = render(source, 20, 8)?
+    assert img.pixels[(20 * 2 + 1) * 4 + 3] == 0
+    assert img.pixels[(20 * 2 + 4) * 4 + 3] == 255
+}
+
+test "a pattern can reuse a tile with a translated origin" {
+    let source = b"<svg width='20' height='8'><pattern id='base' patternUnits='userSpaceOnUse' width='4' height='4'><rect width='2' height='4' fill='red'/></pattern><pattern id='p' href='#base' x='1'/><rect width='20' height='8' fill='url(#p)'/></svg>"
+    let img = render(source, 20, 8)?
+    assert img.pixels[3] == 0
+    assert img.pixels[4] == 255
+    assert img.pixels[20] == 255
+}
+
+test "pattern content recursion fails without exhausting the stack" {
+    let source = b"<svg width='10' height='10'><pattern id='p' width='1' height='1'><rect width='10' height='10' fill='url(#p)'/></pattern><rect width='10' height='10' fill='url(#p)'/></svg>"
+    assert (try render(source, 10, 10)).is_err()
+}
+
+test "HSL wraps negative angles and accepts alpha" {
+    let source = b"<svg width='8' height='8'><rect width='8' height='8' fill='hsla(-240,100%,50%,.5)'/></svg>"
+    let img = render(source, 8, 8)?
+    assert img.pixels[1] == 255 && img.pixels[3] == 128
+}
+
+test "a missing paint server uses the specified fallback" {
+    let source = b"<svg width='8' height='8'><rect width='8' height='8' fill='url(#missing) blue'/></svg>"
+    let img = render(source, 8, 8)?
+    assert img.pixels[2] == 255 && img.pixels[3] == 255
+}
+
+test "markers follow vertex tangents and do not inherit target paint" {
+    let source = b"<svg width='20' height='20'><marker id='m' orient='auto' markerWidth='4' markerHeight='4'><rect width='4' height='2' fill='red'/></marker><path d='M4 4L12 4L12 12' marker-start='url(#m)' marker-end='url(#m)'/></svg>"
+    let img = render(source, 20, 20)?
+    assert img.pixels[(4 * 20 + 6) * 4] == 255
+    assert img.pixels[(14 * 20 + 11) * 4] == 255
+    assert img.pixels[(12 * 20 + 14) * 4 + 3] == 0
+}
+
+test "recursive markers fail without unbounded rendering" {
+    let source = b"<svg width='20' height='20'><marker id='m'><path d='M0 0L1 1' marker-end='url(#m)'/></marker><path d='M0 0L2 2' marker-end='url(#m)'/></svg>"
+    assert (try render(source, 20, 20)).is_err()
+}
+
+test "group blending combines the isolated source with its backdrop once" {
+    let source = b"<svg width='8' height='8'><rect width='8' height='8' fill='red'/><g style='mix-blend-mode:multiply'><rect width='8' height='8' fill='blue'/></g></svg>"
+    let img = render(source, 8, 8)?
+    assert img.pixels[0] == 0 && img.pixels[2] == 0 && img.pixels[3] == 255
+}
+
+test "filter offsets can merge a named result with the original" {
+    let source = b"<svg width='10' height='8'><filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='10' height='8'><feOffset dx='5' result='moved'/><feMerge><feMergeNode in='moved'/><feMergeNode in='SourceGraphic'/></feMerge></filter><rect width='3' height='8' fill='red' filter='url(#f)'/></svg>"
+    let img = render(source, 10, 8)?
+    assert img.pixels[0] == 255 && img.pixels[16 + 3] == 0 && img.pixels[6 * 4] == 255
+}
+
+test "flood and colour matrix respect the filter region" {
+    let source = b"<svg width='8' height='8'><filter id='f' filterUnits='userSpaceOnUse' x='2' y='2' width='4' height='4'><feFlood flood-color='red'/><feColorMatrix type='matrix' values='0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 1 0'/></filter><rect width='8' height='8' filter='url(#f)'/></svg>"
+    let img = render(source, 8, 8)?
+    assert img.pixels[3] == 0 && img.pixels[(8 * 4 + 4) * 4 + 1] == 255
+}
+
+test "Gaussian blur spreads alpha symmetrically" {
+    let source = b"<svg width='11' height='11'><filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='11' height='11'><feGaussianBlur stdDeviation='1'/></filter><rect x='5' y='5' width='1' height='1' filter='url(#f)'/></svg>"
+    let img = render(source, 11, 11)?
+    let a = img.pixels[(11 * 5 + 4) * 4 + 3]
+    assert a > 0 && a == img.pixels[(11 * 5 + 6) * 4 + 3]
+}
+
+test "pad before coincident initial stops keeps the first color" {
+    let source = b"<svg width='20' height='8'><linearGradient id='g' x1='.25'><stop offset='0' stop-color='red'/><stop offset='0' stop-color='blue'/></linearGradient><rect width='20' height='8' fill='url(#g)'/></svg>"
+    let img = render(source, 20, 8)?
+    assert img.pixels[0] == 255 && img.pixels[10 * 4 + 2] == 255
+}
+
+test "non-scaling strokes retain their host width" {
+    let source = b"<svg width='20' height='20'><path d='M1 3L6 3' transform='scale(3)' stroke='red' stroke-width='2' vector-effect='non-scaling-stroke'/></svg>"
+    let img = render(source, 20, 20)?
+    assert img.pixels[(7 * 20 + 10) * 4 + 3] == 0
+    assert img.pixels[(9 * 20 + 10) * 4 + 3] == 255
+}
+
+test "explicit closing tags allow subsequent filter primitives" {
+    let source = b"<svg width='10' height='8'><filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='10' height='8'><feOffset dx='2'></feOffset><feOffset dx='3'/></filter><rect width='2' height='8' fill='red' filter='url(#f)'/></svg>"
+    let img = render(source, 10, 8)?
+    assert img.pixels[5 * 4] == 255 && img.pixels[2 * 4 + 3] == 0
+}
+
+test "invalid paint order does not reorder the stroke" {
+    let source = b"<svg width='8' height='8'><rect width='8' height='8' fill='red' stroke='blue' stroke-width='4' paint-order='stroke stroke'/></svg>"
+    let img = render(source, 8, 8)?
+    assert img.pixels[2] == 255
+}

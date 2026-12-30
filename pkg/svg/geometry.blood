@@ -1,0 +1,44 @@
+namespace incantation.svg
+
+priv fn shape_len(data: [u8], attrs: [XmlAttr], st: RenderState, vp: Viewport,
+    key: str, reference: f64, fallback: f64) -> f64 {
+    let .Some(s) = find_attr(data, attrs, key) else { return fallback }
+    let raw = trim_span(data, s)
+    let .Some(pair) = parse_f64_at(data, raw.start, raw.end) else { return fallback }
+    let suffix = Span { start: pair.1, end: raw.end }
+    if suffix.is_empty() { return pair.0 }
+    let v = pair.0
+    if span_eq_ascii_lower(data, suffix, "em") { return v * st.font_size }
+    if span_eq_ascii_lower(data, suffix, "ex") { return v * st.font_size * 0.5 }
+    if span_eq_ascii_lower(data, suffix, "rem") { return v * st.root_size }
+    if span_eq_ascii_lower(data, suffix, "vw") { return v * vp.ref_w * 0.01 }
+    if span_eq_ascii_lower(data, suffix, "vh") { return v * vp.ref_h * 0.01 }
+    if span_eq_ascii_lower(data, suffix, "vmin") { return v * std.f64.min(vp.ref_w, vp.ref_h) * 0.01 }
+    if span_eq_ascii_lower(data, suffix, "vmax") { return v * std.f64.max(vp.ref_w, vp.ref_h) * 0.01 }
+    if span_eq_ascii_lower(data, suffix, "q") { return v * 96.0 / 101.6 }
+    parse_length(data, raw, reference, fallback)
+}
+
+priv fn origin_value(raw: str, ref_size: f64, em: f64) -> f64 {
+    match raw {
+        "left" | "top" => 0.0, "center" => 0.5 * ref_size, "right" | "bottom" => ref_size,
+        _ => text_length(raw, em, ref_size) catch { TextError.Unsupported(_) | TextError.Invalid | TextError.Limit | TextError.Missing(_) => 0.0 },
+    }
+}
+
+priv fn around_origin(tf: incantation.paint.Transform, raw: str, w: f64, h: f64, em: f64) -> incantation.paint.Transform {
+    if raw.is_empty() { return tf }
+    let words: Vec<str> = []
+    for arg in raw.replace("\t", " ").replace("\n", " ").split(" ") {
+        if !arg.is_empty() { words.push(arg.clone()) }
+    }
+    if words.is_empty() || words.len() > 2 { return tf }
+    let first = words[0]
+    let second = if words.len() == 1 { "center" } else { words[1].clone() }
+    let swap = first == "top" || first == "bottom" || second == "left" || second == "right"
+    let x = if swap { origin_value(second, w, em) } else { origin_value(first, w, em) }
+    let y = if swap { origin_value(first, h, em) } else { origin_value(second, h, em) }
+    let result = incantation.paint.tf_mul(incantation.paint.tf_translate(x, y),
+        incantation.paint.tf_mul(tf, incantation.paint.tf_translate(-x, -y)))
+    if result.is_finite() { result } else { tf }
+}
