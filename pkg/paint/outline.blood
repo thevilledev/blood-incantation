@@ -1,0 +1,73 @@
+/// Flattened contours and affine operations adapted from BloodMagick.
+namespace incantation.paint
+
+/// Outlines as line segments. Curves are flattened when they are added.
+pub struct Outline { pub lines: Vec<Vec<Pt>>, pub closed: Vec<bool> }
+
+pub fn Outline.new() -> Outline { Outline { lines: [], closed: [] } }
+
+pub fn Outline.move_to(mut o: Outline, x: f64, y: f64) {
+    o.lines.push([Pt { x: x, y: y }])
+    o.closed.push(false)
+}
+
+pub fn Outline.line_to(mut o: Outline, x: f64, y: f64) {
+    if o.lines.len() == 0 { o.move_to(x, y) }
+    let n = o.lines.len() - 1
+    o.lines[n].push(Pt { x: x, y: y })
+}
+
+pub fn Outline.close(mut o: Outline) { if o.closed.len() > 0 { let n = o.closed.len() - 1; o.closed[n] = true } }
+
+pub fn Outline.at(o: Outline) -> Pt {
+    if o.lines.len() == 0 { return Pt { x: 0.0, y: 0.0 } }
+    let l = o.lines[o.lines.len() - 1]
+    l[l.len() - 1]
+}
+
+pub fn Outline.cubic_to(mut o: Outline, x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64, scale: f64) {
+    let p = o.at()
+    let size = ((x1 - p.x).abs() + (y1 - p.y).abs() + (x2 - x1).abs() + (y2 - y1).abs() + (x - x2).abs() + (y - y2).abs()) * scale
+    let n = std.num.clamp(std.f64.sqrt(size) + 3.0, 4.0, 200.0).to_u64()
+    for i in 1..n + 1 {
+        let t = i.to_f64() / n.to_f64()
+        let u = 1.0 - t
+        let a = u * u * u
+        let b = 3.0 * u * u * t
+        let c = 3.0 * u * t * t
+        let d = t * t * t
+        o.line_to(a * p.x + b * x1 + c * x2 + d * x, a * p.y + b * y1 + c * y2 + d * y)
+    }
+}
+
+pub fn Outline.quad_to(mut o: Outline, x1: f64, y1: f64, x: f64, y: f64, scale: f64) {
+    let p = o.at()
+    o.cubic_to(p.x + (x1 - p.x) * 2.0 / 3.0, p.y + (y1 - p.y) * 2.0 / 3.0, x + (x1 - x) * 2.0 / 3.0, y + (y1 - y) * 2.0 / 3.0, x, y, scale)
+}
+
+/// Adds part of an ellipse, from `a0` to `a1` in degrees.
+pub fn Outline.arc(mut o: Outline, cx: f64, cy: f64, rx: f64, ry: f64, a0: f64, a1: f64, scale: f64, join: bool) {
+    let turn_by = a1 - a0
+    let n = std.num.clamp(std.f64.sqrt(std.num.max(rx, ry) * scale) * turn_by.abs() / 30.0 + 8.0, 8.0, 2000.0).to_u64()
+    for i in 0..n + 1 {
+        let a = (a0 + turn_by * i.to_f64() / n.to_f64()) * std.f64.PI / 180.0
+        let x = cx + rx * std.f64.cos(a)
+        let y = cy + ry * std.f64.sin(a)
+        if i == 0 && !join { o.move_to(x, y) } else { o.line_to(x, y) }
+    }
+}
+
+/// Affine maps are `[sx, rx, ry, sy, tx, ty]`: x' = sx*x + ry*y + tx, y' = rx*x + sy*y + ty.
+pub const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+
+pub fn apply_affine(m: [f64; 6], p: Pt) -> Pt { Pt { x: m[0] * p.x + m[2] * p.y + m[4], y: m[1] * p.x + m[3] * p.y + m[5] } }
+
+/// `a` applied after `b`.
+pub fn then_affine(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
+    [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+        a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]]
+}
+
+pub fn Outline.transform(mut o: Outline, m: [f64; 6]) {
+    for l in mut o.lines { for i in 0..l.len() { l[i] = apply_affine(m, l[i]) } }
+}

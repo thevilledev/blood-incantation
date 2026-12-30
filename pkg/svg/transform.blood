@@ -1,0 +1,90 @@
+namespace incantation.svg
+
+/// Parses an SVG `transform="..."` attribute list left-to-right.
+/// Returns identity if any component is malformed or produces a non-finite matrix.
+pub fn parse_transform(data: [u8], s: Span) -> incantation.paint.Transform {
+    let out = incantation.paint.tf_identity()
+    let i = s.start
+    while i < s.end {
+        i = skip_ws_comma(data, i, s.end)
+        if i >= s.end { break }
+        let ns = i
+        while i < s.end && ((data[i] >= 'a' && data[i] <= 'z') || (data[i] >= 'A' && data[i] <= 'Z')) {
+            i += 1
+        }
+        let name = Span { start: ns, end: i }
+        i = skip_ws(data, i, s.end)
+        if i >= s.end || data[i] != '(' { return incantation.paint.tf_identity() }
+        let open = i + 1
+        let close = std.bytes.find_byte(data, open, s.end, ')')
+        if close >= s.end { return incantation.paint.tf_identity() }
+        let args = [0.0f64; 6]
+        let count: u64 = 0
+        let p = skip_ws(data, open, close)
+        while p < close {
+            if count >= 6 { return incantation.paint.tf_identity() }
+            let .Some(pair) = parse_f64_at(data, p, close) else { return incantation.paint.tf_identity() }
+            if !pair.0.is_finite() { return incantation.paint.tf_identity() }
+            args[count] = pair.0
+            count += 1
+            let after = pair.1
+            p = skip_ws(data, after, close)
+            if p >= close { break }
+            if data[p] == ',' {
+                p = skip_ws(data, p + 1, close)
+                if p >= close { return incantation.paint.tf_identity() }
+            } else if p == after && data[p] != '+' && data[p] != '-' && data[p] != '.' {
+                return incantation.paint.tf_identity()
+            }
+        }
+        let next = match name.end - name.start {
+            5u64 => {
+                let c1: u8 = data[name.start + 1u64] | 32u8
+                if c1 == 'c' && (count == 1 || count == 2) && span_eq_ascii_lower(data, name, "scale") {
+                    let sy = if count == 2 { args[1] } else { args[0] }
+                    incantation.paint.tf_scale(args[0], sy)
+                } else if c1 == 'k' && count == 1 {
+                    let c4: u8 = data[name.start + 4u64] | 32u8
+                    if c4 == 'x' && span_eq_ascii_lower(data, name, "skewx") {
+                        incantation.paint.tf_skew_x_deg(args[0])
+                    } else if c4 == 'y' && span_eq_ascii_lower(data, name, "skewy") {
+                        incantation.paint.tf_skew_y_deg(args[0])
+                    } else {
+                        return incantation.paint.tf_identity()
+                    }
+                } else {
+                    return incantation.paint.tf_identity()
+                }
+            },
+            6u64 => {
+                let c0: u8 = data[name.start] | 32u8
+                if c0 == 'm' && count == 6 && span_eq_ascii_lower(data, name, "matrix") {
+                    incantation.paint.Transform { a: args[0], b: args[1], c: args[2], d: args[3], e: args[4], f: args[5] }
+                } else if c0 == 'r' && (count == 1 || count == 3) && span_eq_ascii_lower(data, name, "rotate") {
+                    if count == 3 {
+                        let cx = args[1]
+                        let cy = args[2]
+                        incantation.paint.tf_mul(incantation.paint.tf_mul(incantation.paint.tf_translate(cx, cy), incantation.paint.tf_rotate_deg(args[0])), incantation.paint.tf_translate(-cx, -cy))
+                    } else {
+                        incantation.paint.tf_rotate_deg(args[0])
+                    }
+                } else {
+                    return incantation.paint.tf_identity()
+                }
+            },
+            9u64 => if (count == 1 || count == 2) && span_eq_ascii_lower(data, name, "translate") {
+                let ty = if count == 2 { args[1] } else { 0.0 }
+                incantation.paint.tf_translate(args[0], ty)
+            } else {
+                return incantation.paint.tf_identity()
+            },
+            _ => return incantation.paint.tf_identity(),
+        }
+        if !next.is_finite() { return incantation.paint.tf_identity() }
+        let composed = incantation.paint.tf_mul(out, next)
+        if !composed.is_finite() { return incantation.paint.tf_identity() }
+        out = composed
+        i = close + 1
+    }
+    out
+}

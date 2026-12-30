@@ -5,12 +5,13 @@ See the [changelog](CHANGELOG.md) for release notes and upgrade guidance.
 
 ## Libraries
 
-The [package catalog](docs/packages.md) covers 61 standalone libraries.
+The [package catalog](docs/packages.md) covers 64 standalone libraries.
 Only `incantation.jpeg` requires `.Scheduler` for parallel decoding.
-The other 59 libraries declare `caps: []`.
+The other 63 libraries declare `caps: []`.
 
 | Area | Packages |
 | --- | --- |
+| Drawing | [font](pkg/font), [paint](pkg/paint), [svg](pkg/svg) |
 | Search & indexing | [aho_corasick](pkg/aho_corasick), [bm25](docs/bm25.md), [faiss](docs/faiss.md), [hnsw](pkg/hnsw), [interval](pkg/interval), [iradix](docs/iradix.md), [minhash](pkg/minhash), [suffixarray](pkg/suffixarray) |
 | Text, Unicode & NLP | [bpe](pkg/bpe), [distance](pkg/distance), [hyphen](docs/hyphen.md), [language](pkg/language), [lexicon](pkg/lexicon), [linebreak](pkg/linebreak), [natural](pkg/natural), [normalize](pkg/normalize), [phonetic](pkg/phonetic), [segment](pkg/segment), [spell](pkg/spell), [stem](pkg/stem), [subword](pkg/subword), [textscore](pkg/textscore), [textsplit](pkg/textsplit), [translit](pkg/translit) |
 | Graphs & geometry | [bvh](pkg/bvh), [disjoint_set](pkg/disjoint_set), [geodesy](docs/geodesy.md), [geometry](pkg/geometry), [geometry3d](docs/primitives.md), [graph](docs/graph.md), [kdtree](pkg/kdtree), [matching](pkg/matching), [mesh](docs/mesh.md), [orbit](docs/orbits.md), [overlay](docs/polygon-overlay.md), [point_cloud](docs/planes.md), [rtree](pkg/rtree), [spatial_join](docs/polygons.md), [trajectory](docs/tracks.md), [transform](docs/transforms.md), [triangulation](pkg/triangulation), [visibility](docs/visibility.md) |

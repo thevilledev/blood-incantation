@@ -1,0 +1,16 @@
+namespace incantation.font
+
+test "reject empty and truncated font directories" {
+    assert (try load_font([])).is_err()
+    assert (try load_font(std.bytes.of_str("ttcf"))).is_err()
+}
+
+test "CFF offsets wider than four bytes cannot be decoded" {
+    let bad: Vec<u8> = [0, 1, 5, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0]
+    assert cff_index(bad, 0).0.is_empty()
+}
+
+test "font byte limit applies before a table lookup" {
+    let result = try load_with(std.bytes.of_str("abcdef"), Options { max_bytes: 5 })
+    assert result is .Err(.LimitExceeded)
+}

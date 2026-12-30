@@ -1,0 +1,11 @@
+Package {
+    name: "incantation.svg"
+    version: "0.2.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "color", source: .Blood, caps: [] }
+        Dep { name: "xml", source: .Blood, caps: [] }
+        Dep { name: "incantation.paint", caps: [] }
+    ]
+}

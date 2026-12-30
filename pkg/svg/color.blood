@@ -1,0 +1,79 @@
+namespace incantation.svg
+
+@derive(Copy, Eq)
+pub enum PaintRef {
+    None,
+    Color(incantation.paint.Rgba8),
+    CurrentColor,
+    Url(Span),
+}
+
+/// Parses an SVG `fill` / `stroke` paint value.
+pub fn parse_paint(data: [u8], raw: Span) -> Option<PaintRef> {
+    let s = trim_span(data, raw)
+    if s.is_empty() { return .None }
+    if span_eq_ascii_lower(data, s, "none") { return .Some(.None) }
+    if span_eq_ascii_lower(data, s, "currentcolor") { return .Some(.CurrentColor) }
+    if span_starts_with_lower(data, s, "url(") {
+        let close = std.bytes.find_byte(data, s.start + 4, s.end, ')')
+        if close >= s.end {
+            return .None
+        }
+        let tail = trim_span(data, Span { start: close + 1, end: s.end })
+        if !tail.is_empty() &&
+            !span_eq_ascii_lower(data, tail, "none") &&
+            !span_eq_ascii_lower(data, tail, "currentcolor") &&
+            parse_color(data, tail) is .None {
+            return .None
+        }
+        let inner = trim_span(data, Span { start: s.start + 4, end: close })
+        if !inner.is_empty() && (data[inner.start] == '"' || data[inner.start] == 39) {
+            let quote = data[inner.start]
+            if inner.len() < 3 || data[inner.end - 1] != quote {
+                return .None
+            }
+            inner = Span { start: inner.start + 1, end: inner.end - 1 }
+        }
+        if inner.len() >= 2 && data[inner.start] == '#' {
+            return .Some(.Url(Span { start: inner.start + 1, end: inner.end }))
+        }
+        return .None
+    }
+    if parse_color(data, s) is .Some(c) {
+        return .Some(.Color(c))
+    }
+    .None
+}
+
+@inline
+priv fn rgba_from_u32(bits: u32) -> incantation.paint.Rgba8 {
+    incantation.paint.Rgba8 {
+        r: ((bits >> 24) & 0xFF).to_u8(),
+        g: ((bits >> 16) & 0xFF).to_u8(),
+        b: ((bits >> 8) & 0xFF).to_u8(),
+        a: (bits & 0xFF).to_u8(),
+    }
+}
+
+/// Parses an SVG 1.1 color value (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, named).
+pub fn parse_color(data: [u8], raw: Span) -> Option<incantation.paint.Rgba8> {
+    let s = trim_span(data, raw)
+    if s.is_empty() { return .None }
+    let slice = data[s.start..s.end]
+    if slice[0] == '#' {
+        return if color.parse_hex(slice) is .Some(bits) { .Some(rgba_from_u32(bits)) } else { .None }
+    }
+    if span_starts_with_lower(data, s, "rgb(") || span_starts_with_lower(data, s, "rgba(") {
+        return if color.parse_rgb(slice) is .Some(bits) { .Some(rgba_from_u32(bits)) } else { .None }
+    }
+    if span_eq_ascii_lower(data, s, "transparent") {
+        return .Some(incantation.paint.rgba_transparent())
+    }
+    lookup_named_color(data, s)
+}
+
+/// Binary search over all 148 standard SVG 1.1 / CSS3 named colors (sorted ASCII).
+pub fn lookup_named_color(data: [u8], s: Span) -> Option<incantation.paint.Rgba8> {
+    if s.is_empty() { return .None }
+    if color.lookup_named(data[s.start..s.end]) is .Some(bits) { .Some(rgba_from_u32(bits)) } else { .None }
+}
