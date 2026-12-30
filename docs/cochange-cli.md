@@ -1,6 +1,6 @@
 # Find files that change together
 
-Build from the workspace root with Blood 0.0.25. The app uses native code
+Build from the workspace root with Blood 0.0.28. The app uses native code
 through Blood's Git package and the workspace grants for diff and walk.
 The [model](cochange.md) is pure Blood.
 
@@ -40,7 +40,7 @@ on shallow history or fewer than ten usable commits.
 
 ## Git index compatibility
 
-All four commands need a full Git index. Blood 0.0.25 rejects split
+All four commands need a full Git index. Blood 0.0.28 rejects split
 (`link`) and sparse-directory (`sdir`) indexes. The CLI reports the
 format on stderr and exits with status 2. To retry in the same checkout,
 run the command for your format.

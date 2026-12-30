@@ -1,6 +1,6 @@
 # FAISS-style vector search
 
-`incantation.faiss` runs in memory on one CPU thread with Blood 0.0.25 and
+`incantation.faiss` runs in memory on one CPU thread with Blood 0.0.28 and
 `caps: []`. Install just this package and commit the consumer's lockfile.
 
 ```sh

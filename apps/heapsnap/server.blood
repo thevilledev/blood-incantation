@@ -144,7 +144,7 @@ priv fn reply(mut cache: Vec<Entry>, roots: Vec<str>, call: mcp.Tool.Call) -> mc
         return mcp.Tool.Result.error("Check absolute paths under allowed folders, snapshot format, and object IDs.")
     }
     let obj = mcp.JsonObject.parse(report.output) ?? { return mcp.Tool.Result.error("Invalid report") }
-    mcp.Tool.Result { content: [.Text(move report.output)], structured: .Some(move obj) }
+    mcp.Tool.Result { content: [.Text(move report.output)], structured: .Some(obj.into_value()) }
 }
 
 priv fn serve(dirs: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {

@@ -1,6 +1,6 @@
 # Graph algorithms
 
-Use Blood's [graph package](https://github.com/anomalyco/blood/tree/v0.0.25/pkg/graph)
+Use Blood's [graph package](https://github.com/anomalyco/blood/tree/v0.0.28/pkg/graph)
 for traversal, Dijkstra, A*, Bellman–Ford, topological sorting and strongly connected
 components. Build its compressed sparse row (CSR) graph once and reuse it for queries.
 Add both dependencies when constructing graphs directly in your application.

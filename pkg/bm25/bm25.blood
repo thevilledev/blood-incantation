@@ -36,7 +36,7 @@ pub fn Index.new(k1: f64, b: f64) -> Option<Index> {
 
 pub fn Index.len(index: Index) -> u64 { index.slots.len() }
 
-// Blood 0.0.25 requires fewer than 7/8 of 2^32 Map entries.
+// Stay below Blood's Map load limit of 7/8 of 2^32 entries.
 priv const MAP_LIMIT: u64 = 0xdfffffff
 
 priv fn fits(dictionary: Map<str, u32>, terms: [str], remaining: u64) -> bool {

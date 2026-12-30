@@ -1,6 +1,6 @@
 # heapsnap
 
-Run from the workspace root with Blood 0.0.25. The binary needs local file
+Run from the workspace root with Blood 0.0.28. The binary needs local file
 access and uses read-only mappings. Take both snapshots in the same V8
 process. Wait for the files to finish writing before opening them.
 
