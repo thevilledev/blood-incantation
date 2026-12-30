@@ -1,5 +1,7 @@
 # blood-incantation
 
+[![BloodPkg](https://bloodpkg.org/badge/thevilledev/blood-incantation.svg)](https://bloodpkg.org/pkg/thevilledev/blood-incantation/)
+
 Libraries and CLI tools written in [Blood](https://github.com/anomalyco/blood) 0.0.25.
 See the [changelog](CHANGELOG.md) for release notes and upgrade guidance.
 
