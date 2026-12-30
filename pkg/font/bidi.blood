@@ -1,0 +1,215 @@
+/// UAX #9 for a single paragraph with a supplied base direction. Refuse
+/// explicit embeddings and isolates before running the implicit rules.
+namespace incantation.font
+
+@derive(Copy)
+pub enum LayoutError { Unsupported, Limit }
+
+pub struct VisualLine {
+    /// Visual position to input index. Codes stay in logical order for shaping.
+    pub indices: Vec<u64>
+    pub codes: Vec<u32>
+}
+
+priv fn bits_for(cp: u32) -> u64 {
+    if cp >= 0x110000 { return 0 }
+    let i = (cp.to_u64() >> 8) * 2
+    let page = (PAGES.byte(i) - 48).to_u64() + (PAGES.byte(i + 1) - 48).to_u64() * 32
+    let j = page * 512 + (cp.to_u64() & 255) * 2
+    (BREAKS.byte(j) - 48).to_u64() + (BREAKS.byte(j + 1) - 48).to_u64() * 32
+}
+
+pub fn upright(cp: u32) -> bool {
+    let v = bits_for(cp) >> 8
+    v == 1 || v == 2
+}
+
+pub fn vertical_variant(cp: u32) -> bool { bits_for(cp) >> 8 >= 2 }
+
+pub fn rtl_char(cp: u32) -> bool {
+    let k = bits_for(cp) & 31
+    k == BC_R || k == BC_AL || k == BC_AN
+}
+
+/// Arabic joining forms in logical order. Bits indicate connections to
+/// the preceding (1) and following (2) non-transparent character.
+pub fn joining_forms(codes: [u32]) -> Vec<u64> fails { LayoutError } {
+    if codes.len() > 16384 { fail .Limit }
+    let forms = Vec.filled<u64>(codes.len(), 0)
+    let previous = codes.len()
+    let connects = false
+    for i in 0..codes.len() {
+        let kind = (bits_for(codes[i]) >> 5) & 7
+        if kind == 5 { continue }
+        if connects && (kind == 1 || kind == 3 || kind == 4) {
+            forms[previous] |= 2
+            forms[i] |= 1
+        }
+        connects = kind >= 2 && kind <= 4
+        previous = i
+    }
+    forms
+}
+
+priv fn mirror_value(at: u64) -> u32 {
+    let v: u32 = 0
+    for j in 0..4 { v |= (MIRRORS.byte(at + j) - 48).to_u32() << (5 * j).to_u32() }
+    v
+}
+
+priv fn mirror_for(cp: u32) -> (u32, u64) {
+    let lo: u64 = 0
+    let hi = MIRRORS.len() / 9
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let value = mirror_value(mid * 9)
+        if cp < value { hi = mid } else if cp > value { lo = mid + 1 }
+        else { return (mirror_value(mid * 9 + 4), (MIRRORS.byte(mid * 9 + 8) - 48).to_u64()) }
+    }
+    (cp, 0)
+}
+
+priv fn weak(mut types: Vec<u64>, base: u64) {
+    let n = types.len()
+    let strong = base
+    let prev = base
+    // W1-W3
+    for k in mut types {
+        if k == BC_NSM { k = prev }
+        prev = k
+        if k == BC_L || k == BC_R || k == BC_AL { strong = k }
+        if k == BC_EN && strong == BC_AL { k = BC_AN }
+        if k == BC_AL { k = BC_R }
+    }
+    // W4
+    for i in 1..n {
+        if i + 1 >= n || types[i - 1] != types[i + 1] { continue }
+        let a = types[i - 1]
+        if (types[i] == BC_CS && a == BC_AN) || ((types[i] == BC_ES || types[i] == BC_CS) && a == BC_EN) { types[i] = a }
+    }
+    // W5
+    let at: u64 = 0
+    while at < n {
+        if types[at] != BC_ET { at += 1; continue }
+        let first = at
+        while at < n && types[at] == BC_ET { at += 1 }
+        if (first > 0 && types[first - 1] == BC_EN) || (at < n && types[at] == BC_EN) {
+            for j in first..at { types[j] = BC_EN }
+        }
+    }
+    strong = base
+    for k in mut types {
+        if k == BC_ES || k == BC_ET || k == BC_CS { k = BC_ON }
+        if k == BC_L || k == BC_R { strong = k }
+        if k == BC_EN && strong == BC_L { k = BC_L }
+    }
+}
+
+priv fn neutral_kind(k: u64) -> u64 {
+    if k == BC_EN || k == BC_AN { BC_R } else { k }
+}
+
+priv fn canonical_bracket(cp: u32) -> u32 {
+    match cp { 0x2329 => 0x3008, 0x232a => 0x3009, _ => cp }
+}
+
+priv fn brackets(codes: [u32], mut types: Vec<u64>, base: u64) fails { LayoutError } {
+    let opens: Vec<(u64, u32)> = []
+    let ends = Vec.filled<u64>(codes.len(), 0)
+    for i in 0..codes.len() {
+        if types[i] != BC_ON { continue }
+        let m = mirror_for(codes[i])
+        if m.1 == 1 {
+            if opens.len() == 63 { fail .Limit }
+            opens.push((i, canonical_bracket(m.0)))
+        } else if m.1 == 2 {
+            let at = opens.len()
+            while at > 0 {
+                at -= 1
+                if opens[at].1 == canonical_bracket(codes[i]) {
+                    ends[opens[at].0] = i
+                    while opens.len() > at { let _ = opens.pop() catch { _ => { fail .Limit } } }
+                    break
+                }
+            }
+        }
+    }
+    // N0, in opening order. Nesting is bounded by the BD16 stack.
+    let prev = base
+    for i in 0..codes.len() {
+        if ends[i] != 0 {
+            let resolved: u64 = 0
+            for j in i + 1..ends[i] {
+                let k = neutral_kind(types[j])
+                if k == base { resolved = base; break }
+                if k == BC_L || k == BC_R { resolved = prev }
+            }
+            if resolved != 0 {
+                for pos in [i, ends[i]] {
+                    types[pos] = resolved
+                    let j = pos + 1
+                    while j < codes.len() && (bits_for(codes[j]) & 31) == BC_NSM { types[j] = resolved; j += 1 }
+                }
+            }
+        }
+        let k = neutral_kind(types[i])
+        if k == BC_L || k == BC_R { prev = k }
+    }
+}
+
+pub fn visual_order(codes: [u32], rtl: bool) -> VisualLine fails { LayoutError } {
+    let n = codes.len()
+    if n > 16384 { fail .Limit }
+    let base = if rtl { BC_R } else { BC_L }
+    let types: Vec<u64> = []
+    let line = VisualLine { indices: [], codes: [] }
+    let tail: u64 = 0
+    for i in 0..n {
+        let kind = bits_for(codes[i]) & 31
+        if kind >= BC_BN || codes[i] >= 0x110000 { fail .Unsupported }
+        if kind != BC_WS { tail = i + 1 }
+        types.push(if kind == 0 { BC_L } else { kind })
+        line.indices.push(i)
+        line.codes.push(codes[i])
+    }
+    if n == 0 { return line }
+    weak(mut types, base)
+    brackets(codes, mut types, base)?
+    // N1 and N2
+    let prev = base
+    let at: u64 = 0
+    while at < n {
+        let k = neutral_kind(types[at])
+        if k == BC_L || k == BC_R { prev = k; at += 1; continue }
+        let first = at
+        while at < n && (types[at] == BC_ON || types[at] == BC_WS) { at += 1 }
+        if at == first { fail .Unsupported }
+        let next = if at == n { base } else { neutral_kind(types[at]) }
+        for j in first..at { types[j] = if prev == next { prev } else { base } }
+    }
+    // I1, I2, L1 and L4
+    for i in 0..n {
+        let k = if i >= tail { base } else { types[i] }
+        let level: u64 = if k == BC_R { 1 } else if k == BC_L && !rtl { 0 } else { 2 }
+        types[i] = level
+        if level == 1 { line.codes[i] = mirror_for(codes[i]).0 }
+    }
+    // L2
+    for level: u64 in [2u64, 1] {
+        let i: u64 = 0
+        while i < n {
+            if types[i] < level { i += 1; continue }
+            let left = i
+            while i < n && types[i] >= level { i += 1 }
+            let right = i - 1
+            while left < right {
+                let tmp = line.indices[left]
+                line.indices[left] = line.indices[right]
+                line.indices[right] = tmp
+                left += 1
+                right -= 1
+            }
+        }
+    }
+    line
+}

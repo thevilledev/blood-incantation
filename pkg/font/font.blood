@@ -7,12 +7,18 @@ pub enum Error { InvalidFont, LimitExceeded }
 
 @derive(Copy)
 pub struct Options {
+    pub script_layout: bool = false
     pub max_bytes: u64 = 134_217_728
     pub max_components: u64 = 1024
     pub max_points: u64 = 262_144
 }
 
 pub struct Font {
+    priv scripts: Scripts = .{}
+    priv cblc: u64
+    priv cbdt: u64
+    priv vmtx: u64
+    priv vmetrics: u64
     priv pairs: Vec<u64>
     priv marks: Vec<u64>
     priv ligatures: Vec<u64>
@@ -85,7 +91,10 @@ pub fn load_with(move d: Vec<u8>, options: Options) -> Font fails { Error } {
     let gsub = table(d, base, "GSUB")
     let os = table(d, base, "OS/2")
     let post = table(d, base, "post")
+    let vhea = table(d, base, "vhea")
     let f = Font {
+        vmtx: table(d, base, "vmtx"), vmetrics: if vhea == 0 { 0 } else { f16(d, vhea + 34) }
+        cblc: table(d, base, "CBLC"), cbdt: table(d, base, "CBDT")
         x_height: if os != 0 && f16(d, os) >= 2 { fi16(d, os + 86) / units } else { 0.0 }
         underline: if post != 0 { -fi16(d, post + 8) / units } else { 0.0 }
         thickness: if post != 0 { fi16(d, post + 10) / units } else { 0.0 }
@@ -102,13 +111,14 @@ pub fn load_with(move d: Vec<u8>, options: Options) -> Font fails { Error } {
         hmtx: table(d, base, "hmtx"), loca: table(d, base, "loca"), glyf: table(d, base, "glyf")
         cmap: best, cmap_kind: kind, kern: kern, cff: .None, d: d
     }
+    if options.script_layout { f.scripts = script_tables(f.d, gsub, gpos)? }
     if cff_at > 0 {
         if cff_at + 4 > f.d.len() { fail .InvalidFont }
         let cff = read_cff(f.d, cff_at)
         if cff.charstrings.is_empty() { fail .InvalidFont }
         f.cff = .Some(cff)
     }
-    if f.cff.is_none() && f.glyf == 0 { fail Error.InvalidFont }
+    if f.bitmap_only() && (!options.script_layout || f.cblc == 0 || f.cbdt == 0) { fail Error.InvalidFont }
     f
 }
 
@@ -163,6 +173,7 @@ pub fn Font.kerning(f: Font, a: u64, b: u64) -> f64 {
 
 /// Adds a glyph's outline with its origin at the affine map's origin. Units are ems, y down.
 pub fn Font.outline(f: Font, g: u64, m: [f64; 6], scale: f64, mut out: incantation.paint.Outline) fails { Error } {
+    if f.bitmap_only() { fail .InvalidFont }
     if f.cff is .Some(c) {
         run_charstring(f, c, g, m, scale, mut out)?
         return

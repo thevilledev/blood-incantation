@@ -61,6 +61,10 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Unicode Character Database 18.0.0
 
+The generated tables in `pkg/font/unicode.blood` use the Unicode 18
+bidi, joining and vertical orientation properties. See
+[LICENSES/Unicode.txt](LICENSES/Unicode.txt).
+
 UNICODE LICENSE V3
 
 COPYRIGHT AND PERMISSION NOTICE

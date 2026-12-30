@@ -29,4 +29,14 @@ priv fn run_svg() needs { std.sys.Stdio } fails { std.sys.IoError } {
     }
     assert count == 2000
     report("svg count=1000 text_plan_ns=${std.perf.now_ns() - begin}")?
+    let codes: Vec<u32> = [0x645, 0x631, 0x62d, 0x628, 0x627, 32, 49, 50, 51, 32, 65, 66, 67]
+    let started = std.perf.now_ns()
+    let total: u64 = 0
+    for _ in 0..10000 {
+        let line = incantation.font.visual_order(codes, true) catch { _ => { assert false; return } }
+        let forms = incantation.font.joining_forms(codes) catch { _ => { assert false; return } }
+        total += line.indices.len() + forms.len()
+    }
+    assert total == 260000
+    report("font count=10000 bidi_and_joining_ns=${std.perf.now_ns() - started}")?
 }

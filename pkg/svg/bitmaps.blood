@@ -1,0 +1,47 @@
+namespace incantation.svg
+
+@derive(Copy)
+priv struct Placement {
+    priv key: u64
+    priv tf: incantation.paint.Transform
+}
+
+priv fn add_bitmap(mut text: TextPaths, pos: u64, move bitmap: incantation.font.Bitmap, origin: incantation.paint.Transform,
+    em: f64, scale: f64, options: Options) fails { TextError } {
+    text.bitmap_bytes += bitmap.png.len() + bitmap.width * bitmap.height * 4
+    if text.bitmap_bytes > std.num.min(options.max_layer_bytes, 33554432) { fail .Limit }
+    let size = em / bitmap.ppem
+    let tf = incantation.paint.tf_mul(origin, incantation.paint.tf_scale(size * scale, size))
+    let placed = incantation.paint.tf_mul(tf, incantation.paint.tf_translate(bitmap.bearing_x, -bitmap.bearing_y))
+    let entries = text.placements.remove(pos) ?? []
+    entries.push(Placement { key: text.bitmaps.len(), tf: placed })
+    text.placements.insert(pos, move entries)
+    text.bitmaps.push(move bitmap)
+}
+
+/// Decoding is explicitly delegated to the application, as for embedded images.
+pub fn TextPaths.supply_bitmap(mut text: TextPaths, key: u64, pixels: [u8], options: Options) fails { incantation.paint.Error } {
+    if key >= text.bitmaps.len() || text.textures.nodes.contains(key) { fail .InvalidDimension }
+    text.textures.add(key, text.bitmaps[key].width, text.bitmaps[key].height, pixels, options)?
+}
+
+priv fn paint_bitmaps(pos: u64, st: RenderState, frame: ViewportFrame, opacity: f64, mut ctx: Context, mut canvas: incantation.paint.Canvas) {
+    if ctx.clipping { ctx.exceeded = true; return }
+    let .Some(entries) = ctx.text.placements.get_view(pos) else { return }
+    let rect = incantation.paint.path_buf_new(8)
+    for entry in entries {
+        if !charge_path_commands(mut ctx.path_commands, 8) { ctx.exceeded = true; return }
+        if ctx.options.time_ns != std.u64.MAX && std.perf.now_ns() - ctx.start_ns >= ctx.options.time_ns { ctx.exceeded = true; return }
+        let .Some(texture) = ctx.text.textures.nodes.remove(entry.key) else { ctx.exceeded = true; return }
+        let tf = incantation.paint.tf_mul(st.transform, entry.tf)
+        if tf.invert() is .Some(inverse) {
+            texture.inverse = inverse
+            texture.opacity = opacity * st.fill_opacity
+            incantation.paint.build_rect_path(mut rect, 0.0, 0.0, texture.surface.width.to_f64(), texture.surface.height.to_f64(), 0.0, 0.0)
+            incantation.paint.raster_fill_texture(mut canvas, rect, tf, .NonZero, texture, frame.clip, mut ctx.raster_sc)
+            ctx.dirty_min = std.num.min(ctx.dirty_min, ctx.raster_sc.min_y)
+            ctx.dirty_max = std.num.max(ctx.dirty_max, ctx.raster_sc.max_y)
+        }
+        ctx.text.textures.nodes.insert(entry.key, move texture)
+    }
+}

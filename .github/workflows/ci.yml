@@ -66,3 +66,11 @@ jobs:
           ./ucd generate-linebreak "$RUNNER_TEMP" > "$RUNNER_TEMP/linebreak.blood"
           diff -q pkg/linebreak/data.blood "$RUNNER_TEMP/linebreak.blood"
           ./ucd verify-linebreak "$RUNNER_TEMP"
+      - name: Regenerate text properties and verify supported UAX 9 orders
+        run: |
+          for file in extracted/DerivedBidiClass extracted/DerivedJoiningType VerticalOrientation BidiBrackets BidiMirroring BidiCharacterTest; do
+            curl --retry 3 -fsSL "https://www.unicode.org/Public/18.0.0/ucd/$file.txt" -o "$RUNNER_TEMP/${file##*/}.txt"
+          done
+          ./ucd generate-text "$RUNNER_TEMP" > "$RUNNER_TEMP/unicode.blood"
+          diff -q pkg/font/unicode.blood "$RUNNER_TEMP/unicode.blood"
+          ./ucd verify-bidi "$RUNNER_TEMP" | grep '91595 orders verified, 112 unsupported'

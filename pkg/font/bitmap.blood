@@ -1,0 +1,72 @@
+/// OpenType colour bitmap strikes. The caller owns decoding and policy.
+namespace incantation.font
+
+pub struct Bitmap {
+    pub width: u64
+    pub height: u64
+    pub bearing_x: f64
+    pub bearing_y: f64
+    pub ppem: f64
+    pub png: Vec<u8>
+}
+
+pub fn Font.bitmap_only(f: Font) -> bool { f.glyf == 0 && f.cff.is_none() }
+
+pub fn Font.bitmap(f: Font, glyph: u64) -> Option<Bitmap> {
+    if glyph >= f.glyphs { return .None }
+    bitmap_record(f.d, f.cblc, f.cbdt, glyph)
+}
+
+/// One horizontal CBLC strike, index format 1 or 3, image format 17.
+priv fn bitmap_record(d: [u8], loc: u64, data: u64, glyph: u64) -> Option<Bitmap> {
+    if loc == 0 || data == 0 || loc + 56 > d.len || f16(d, loc) != 3 ||
+        f16(d, data) != 3 || f32be(d, loc + 4) != 1 { return .None }
+    let table_start = loc + f32be(d, loc + 8)
+    let table_end = table_start + f32be(d, loc + 12)
+    let count = f32be(d, loc + 16)
+    let ppem = d[loc + 52]
+    if ppem == 0 || ppem != d[loc + 53] || count > 4096 ||
+        table_end > d.len || table_start + count * 8 > table_end { return .None }
+    let lo: u64 = 0
+    let hi = count
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let p = table_start + mid * 8
+        let first = f16(d, p)
+        if glyph < first { hi = mid; continue }
+        if glyph > f16(d, p + 2) { lo = mid + 1; continue }
+        let sub = table_start + f32be(d, p + 4)
+        let format = f16(d, sub)
+        if (format != 1 && format != 3) || f16(d, sub + 2) != 17 { return .None }
+        let base = data + f32be(d, sub + 4)
+        let step: u64 = if format == 1 { 4 } else { 2 }
+        let offset = sub + 8 + (glyph - first) * step
+        if offset + 2 * step > table_end { return .None }
+        let begin = base + (if step == 4 { f32be(d, offset) } else { f16(d, offset) })
+        let end = base + (if step == 4 { f32be(d, offset + 4) } else { f16(d, offset + 2) })
+        if end > d.len || begin + 33 > end || end - begin > 524288 { return .None }
+        let png = begin + 9
+        if f32be(d, begin + 5) != end - png || !std.bytes.eq(d[png..png + 8], b"\x89PNG\r\n\x1a\n") { return .None }
+        let h = d[begin].to_u64()
+        let w = d[begin + 1].to_u64()
+        if w == 0 || h == 0 || f32be(d, png + 16) != w || f32be(d, png + 20) != h { return .None }
+        let bytes: Vec<u8> = []
+        for b in d[png..end] { bytes.push(b) }
+        return .Some(Bitmap {
+            width: w, height: h, ppem: ppem.to_f64(), png: move bytes,
+            bearing_x: d[begin + 2].to_i8().to_f64(), bearing_y: d[begin + 3].to_i8().to_f64(),
+        })
+    }
+    .None
+}
+
+/// Vertical advance and baseline relative to the line's top, in ems.
+pub fn Font.vertical_metrics(f: Font, glyph: u64) -> (f64, f64) {
+    let fallback: (f64, f64) = (1.0, (1.0 + f.ascent + f.descent) * 0.5)
+    if f.vmtx == 0 || f.vmetrics == 0 || glyph >= f.glyphs || f.glyf == 0 { return fallback }
+    let m = f.vmtx + std.num.min(glyph, f.vmetrics - 1) * 4
+    let top = if glyph < f.vmetrics { m + 2 } else { m + 4 + 2 * (glyph - f.vmetrics) }
+    let start = if f.long_loca { f32be(f.d, f.loca + glyph * 4) } else { f16(f.d, f.loca + glyph * 2) * 2 }
+    if top + 2 > f.d.len() || f.glyf + start + 10 > f.d.len() { return fallback }
+    (f16(f.d, m).to_f64() / f.units, (fi16(f.d, top) + fi16(f.d, f.glyf + start + 8)) / f.units)
+}
