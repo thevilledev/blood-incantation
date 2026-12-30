@@ -1,0 +1,247 @@
+/// Local mask and clip references. Object bounds are measured in the element's
+/// user coordinate system before stroking, effects and the element transform.
+namespace incantation.svg
+
+priv fn omitted_from_bounds(data: [u8], attrs: [XmlAttr], mut ctx: Context) -> bool {
+    let hidden = units_are(data, attrs, "display", "none")
+    if find_attr(data, attrs, "style") is .Some(style) {
+        parse_style_into(data, style, mut ctx.styles)
+        for decl in ctx.styles {
+            if span_eq(data, decl.name, "display") {
+                hidden = span_eq_ascii_lower(data, trim_span(data, decl.val), "none")
+            }
+        }
+    }
+    hidden
+}
+
+priv fn object_bounds(
+    data: [u8], events: [XmlEvent], attrs: [XmlAttr], start: u64,
+    vp: Viewport, depth: u64, mut ctx: Context,
+) -> incantation.paint.BBox {
+    let bounds = incantation.paint.bbox_empty()
+    if depth > MAX_USE_DEPTH { ctx.exceeded = true; return bounds }
+    let frames: Vec<incantation.paint.Transform> = [incantation.paint.tf_identity()]
+    let skip: u64 = 0
+    for i in start..events.len() {
+        match events[i] {
+            .Close => {
+                if skip > 0 { skip -= 1; continue }
+                if frames.len() <= 2 { break }
+                frames.truncate(frames.len() - 1)
+            },
+            .Open { name, self_close, attr_start, attr_len: n } => {
+                ctx.visit_count += 1
+                if ctx.visit_count > ctx.options.max_visits || render_budget_spent(ctx) { ctx.exceeded = true; break }
+                let tag = local_name(data, name)
+                let a = attrs[attr_start..attr_start + n]
+                if skip > 0 || (i != start && (is_non_rendered_container(data, tag) || omitted_from_bounds(data, a, mut ctx))) {
+                    if !self_close { skip += 1 }
+                    continue
+                }
+                let tf = frames[frames.len() - 1]
+                if i != start || depth > 0 {
+                    if find_attr(data, a, "transform") is .Some(t) {
+                        tf = incantation.paint.tf_mul(tf, parse_transform_attr_into(data, t, mut ctx.entity_buf))
+                    }
+                }
+                let box = incantation.paint.bbox_empty()
+                if span_eq(data, tag, "use") {
+                    if parse_local_href(data, a) is .Some(id) {
+                        if find_id_start(data, ctx.ids.view_of(), ctx.id_index.view_of(), id) is .Some(pos) {
+                            let b = object_bounds(data, events, attrs, pos, vp, depth + 1, mut ctx)
+                            if b.valid {
+                                let dx = attr_len(data, a, "x", vp.ref_w, 0.0)
+                                let dy = attr_len(data, a, "y", vp.ref_h, 0.0)
+                                for x in [b.min_x, b.max_x] {
+                                    for y in [b.min_y, b.max_y] {
+                                        let q = tf.apply(x + dx, y + dy)
+                                        incantation.paint.bbox_include(mut box, q.x, q.y)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if build_shape_into(data, tag, a, vp, mut ctx.path, mut ctx.entity_buf) {
+                    if !charge_path_commands(mut ctx.path_commands, ctx.path.cmds.len()) { break }
+                    box = incantation.paint.transformed_bbox(ctx.path, tf)
+                }
+                if box.valid {
+                    incantation.paint.bbox_include(mut bounds, box.min_x, box.min_y)
+                    incantation.paint.bbox_include(mut bounds, box.max_x, box.max_y)
+                }
+                if !self_close { frames.push(tf) } else if i == start { break }
+            },
+        }
+    }
+    bounds
+}
+
+priv fn units_are(data: [u8], attrs: [XmlAttr], key: str, value: str) -> bool {
+    let .Some(s) = find_attr(data, attrs, key) else { return false }
+    span_eq(data, trim_span(data, s), value)
+}
+
+priv fn resolve_effect(data: [u8], events: [XmlEvent], id: Span, kind: str, ctx: Context) -> Option<u64> {
+    if id.is_empty() { return .None }
+    let .Some(pos) = find_id_start(data, ctx.ids.view_of(), ctx.id_index.view_of(), id) else { return .None }
+    let .Open { name, .. } = events[pos] else { return .None }
+    if span_eq(data, local_name(data, name), kind) { .Some(pos) } else { .None }
+}
+
+priv fn begin_effects(data: [u8], events: [XmlEvent], st: RenderState, mut canvas: incantation.paint.Canvas, mut ctx: Context) -> bool {
+    if st.in_defs || st.display_none || st.group_opacity <= 1e-6 { return false }
+    if resolve_effect(data, events, st.clip_id, "clipPath", ctx).is_none() &&
+        resolve_effect(data, events, st.mask_id, "mask", ctx).is_none() { return false }
+    if !push_composite_layer_mode(1.0, true, mut canvas, mut ctx) { ctx.exceeded = true; return false }
+    true
+}
+
+priv fn finish_effects(
+    data: [u8], events: [XmlEvent], attrs: [XmlAttr], target: u64, st: RenderState,
+    vp: Viewport, depth: u64, mut canvas: incantation.paint.Canvas, mut ctx: Context,
+) {
+    if resolve_effect(data, events, st.clip_id, "clipPath", ctx) is .Some(pos) {
+        apply_reference(data, events, attrs, pos, target, st, vp, depth, true, mut canvas, mut ctx)
+    }
+    if resolve_effect(data, events, st.mask_id, "mask", ctx) is .Some(pos) {
+        apply_reference(data, events, attrs, pos, target, st, vp, depth, false, mut canvas, mut ctx)
+    }
+    pop_composite_layer(mut canvas, mut ctx)
+}
+
+priv fn apply_reference(
+    data: [u8], events: [XmlEvent], attrs: [XmlAttr], pos: u64, target: u64, st: RenderState,
+    vp: Viewport, depth: u64, clip: bool, mut canvas: incantation.paint.Canvas, mut ctx: Context,
+) {
+    if ctx.active_refs.contains(pos) { ctx.cycle = true; return }
+    if depth >= MAX_USE_DEPTH {
+        ctx.exceeded = true
+        return
+    }
+    let .Open { attr_start, attr_len: count, self_close, .. } = events[pos] else { return }
+    if self_close { incantation.paint.canvas_clear(mut canvas, 0); return }
+    let a = attrs[attr_start..attr_start + count]
+    let region_box = !clip && !units_are(data, a, "maskUnits", "userSpaceOnUse")
+    let content_box = units_are(data, a, if clip { "clipPathUnits" } else { "maskContentUnits" }, "objectBoundingBox")
+    let box = if region_box || content_box { object_bounds(data, events, attrs, target, vp, 0, mut ctx) } else { incantation.paint.bbox_empty() }
+    let bw = box.max_x - box.min_x
+    let bh = box.max_y - box.min_y
+    if (region_box || content_box) && (!box.valid || bw <= 0.0 || bh <= 0.0) {
+        incantation.paint.canvas_clear(mut canvas, 0)
+        return
+    }
+    let bbox_tf = incantation.paint.Transform { a: bw, b: 0.0, c: 0.0, d: bh, e: box.min_x, f: box.min_y }
+    let local = st.transform
+    if clip {
+        if find_attr(data, a, "transform") is .Some(t) {
+            local = incantation.paint.tf_mul(local, parse_transform_attr_into(data, t, mut ctx.entity_buf))
+        }
+    }
+    let content = if content_box { incantation.paint.tf_mul(local, bbox_tf) } else { local }
+    let frame = ctx.vp_stack[ctx.vp_stack.len() - 1]
+    let area = frame.clip
+    let rectangle = incantation.paint.path_buf_new(5)
+    let region_tf = if region_box { incantation.paint.tf_mul(st.transform, bbox_tf) } else { st.transform }
+    if !clip {
+        let rw = if region_box { 1.0 } else { vp.ref_w }
+        let rh = if region_box { 1.0 } else { vp.ref_h }
+        let x = attr_len(data, a, "x", rw, -0.1 * rw)
+        let y = attr_len(data, a, "y", rh, -0.1 * rh)
+        let width = attr_len(data, a, "width", rw, 1.2 * rw)
+        let height = attr_len(data, a, "height", rh, 1.2 * rh)
+        if !(width > 0.0 && height > 0.0) { incantation.paint.canvas_clear(mut canvas, 0); return }
+        let origin = incantation.paint.tf_mul(region_tf, incantation.paint.tf_translate(x, y))
+        area = compute_nested_clip(origin, width, height, area, canvas.width, canvas.height)
+        incantation.paint.build_rect_path(mut rectangle, x, y, width, height, 0.0, 0.0)
+    }
+    if area.x1 <= area.x0 || area.y1 <= area.y0 { incantation.paint.canvas_clear(mut canvas, 0); return }
+    let w = area.x1 - area.x0
+    let h = area.y1 - area.y0
+    let bytes = w * h * (if clip { 4u64 } else { 8u64 })
+    if ctx.layer_bytes + bytes > ctx.options.max_layer_bytes || ctx.layer_bytes + bytes > MAX_TOTAL_LAYER_BYTES ||
+        ctx.layer_alloc_bytes + bytes > MAX_RENDER_LAYER_ALLOC_BYTES { ctx.exceeded = true; return }
+    let surface = incantation.paint.canvas_try_new(w, h) catch {
+        incantation.paint.Error.InvalidDimension | incantation.paint.Error.CanvasTooLarge { .. } |
+        incantation.paint.Error.ReferenceCycle | incantation.paint.Error.LimitExceeded => { ctx.exceeded = true; return }
+    }
+    ctx.layer_bytes += bytes
+    ctx.layer_alloc_bytes += bytes
+    let offset = incantation.paint.tf_translate(-area.x0.to_f64(), -area.y0.to_f64())
+    let base = ctx.definition_styles.get_cloned(pos) ?? default_state()
+    base.display_none = false
+    base.transform = incantation.paint.tf_mul(offset, content)
+    let meta = StateMeta { overflow: .Visible, stroke_width_pct: .None, pushed_layer: false }
+    let saved_clip = ctx.clipping
+    let y0 = ctx.dirty_min
+    let y1 = ctx.dirty_max
+    ctx.clipping = clip
+    ctx.active_refs.push(pos)
+    ctx.vp_stack.push(ViewportFrame {
+        depth: ctx.state_stack.len(), ref_w: if content_box { 1.0 } else { vp.ref_w },
+        ref_h: if content_box { 1.0 } else { vp.ref_h },
+        clip: incantation.paint.ClipRect { x0: 0, y0: 0, x1: w, y1: h },
+    })
+    let size = UseSize { width: .None, height: .None }
+    render_subtree(data, events, attrs, pos, true, size, vp, base, meta, depth + 1, mut surface, mut ctx)
+    ctx.vp_stack.truncate(ctx.vp_stack.len() - 1)
+    ctx.active_refs.truncate(ctx.active_refs.len() - 1)
+    ctx.clipping = saved_clip
+    ctx.dirty_min = y0
+    ctx.dirty_max = y1
+    let mode: incantation.paint.MaskMode = .Alpha
+    if !clip {
+        // Rasterize the actual region inside its axis-aligned device bounds.
+        let stencil = incantation.paint.canvas_try_new(w, h) catch {
+            incantation.paint.Error.InvalidDimension | incantation.paint.Error.CanvasTooLarge { .. } |
+            incantation.paint.Error.ReferenceCycle | incantation.paint.Error.LimitExceeded => {
+                ctx.layer_bytes -= bytes
+                ctx.exceeded = true
+                return
+            }
+        }
+        incantation.paint.raster_fill_solid(mut stencil, rectangle, incantation.paint.tf_mul(offset, region_tf),
+            .NonZero, 0xFFFFFFFF, mut ctx.raster_sc)
+        incantation.paint.apply_mask(mut surface, stencil, 0, 0, .Alpha)
+        mode = if units_are(data, a, "color-interpolation", "linearRGB") { .LinearLuminance } else { .Luminance }
+        if units_are(data, a, "mask-type", "alpha") { mode = .Alpha }
+        if find_attr(data, a, "style") is .Some(style) {
+            parse_style_into(data, style, mut ctx.styles)
+            for decl in ctx.styles {
+                if span_eq(data, decl.name, "mask-type") {
+                    if span_eq(data, decl.val, "alpha") { mode = .Alpha }
+                    if span_eq(data, decl.val, "luminance") { mode = .Luminance }
+                }
+            }
+        }
+    }
+    incantation.paint.apply_mask(mut canvas, surface, area.x0, area.y0, mode)
+    ctx.layer_bytes -= bytes
+}
+
+/// Resolve inheritance in document order, independently of reference order.
+priv fn index_effects(data: [u8], events: [XmlEvent], attrs: [XmlAttr], mut ctx: Context) {
+    let states: Vec<RenderState> = [default_state()]
+    let meta = StateMeta { overflow: .Visible, stroke_width_pct: .None, pushed_layer: false }
+    for i in 0..events.len() {
+        match events[i] {
+            .Close => { if states.len() > 1 { states.truncate(states.len() - 1) } },
+            .Open { name, attr_start, attr_len: n, self_close } => {
+                if self_close { continue }
+                if states.len() > 1024 || ctx.path_commands > MAX_TOTAL_PATH_COMMANDS {
+                    ctx.exceeded = true
+                    return
+                }
+                let state = states[states.len() - 1].clone()
+                let tag = local_name(data, name)
+                if span_eq(data, tag, "clipPath") || span_eq(data, tag, "mask") {
+                    ctx.definition_styles.insert(i, state.clone())
+                }
+                let child = meta
+                apply_element_attrs(data, attrs[attr_start..attr_start + n], meta, mut state, mut child,
+                    mut ctx.styles, mut ctx.entity_buf, mut ctx.path_commands)
+                states.push(move state)
+            },
+        }
+    }
+}

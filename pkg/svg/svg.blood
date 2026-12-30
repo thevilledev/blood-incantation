@@ -20,6 +20,9 @@ priv const ATTR_BYTES_PER_COMMAND: u64 = 64
 priv const CLIP_EDGE_EPS: f64 = 1e-6
 
 pub struct RenderState {
+    priv mask_id: Span = .{ start: 0, end: 0 }
+    priv clip_id: Span = .{ start: 0, end: 0 }
+    priv clip_rule: incantation.paint.FillRule = .NonZero
     pub transform: incantation.paint.Transform,
     pub fill: PaintRef,
     pub stroke: PaintRef,
@@ -87,6 +90,7 @@ priv enum OverflowMode {
 
 @derive(Copy)
 priv struct StateMeta {
+    priv effect_target: Option<u64> = .None
     priv overflow: OverflowMode,
     priv stroke_width_pct: Option<f64>,
     priv pushed_layer: bool,
@@ -150,6 +154,10 @@ pub struct Options {
 }
 
 pub struct Context {
+    priv definition_styles: Map<u64, RenderState> = Map.new()
+    priv cycle: bool = false
+    priv active_refs: Vec<u64> = []
+    priv clipping: bool = false
     priv options: Options = .{}
     priv start_ns: u64 = 0
     priv exceeded: bool = false
@@ -528,6 +536,20 @@ priv fn apply_prop_kv(
     let v = trim_span(vdata, val)
     if v.is_empty() { return }
     let inherit = span_eq_ascii_lower(vdata, v, "inherit")
+    if span_eq(key_data, key, "clip-rule") {
+        if inherit { st.clip_rule = base.clip_rule }
+        if span_eq_ascii_lower(vdata, v, "evenodd") { st.clip_rule = .EvenOdd }
+        if span_eq_ascii_lower(vdata, v, "nonzero") { st.clip_rule = .NonZero }
+        return
+    }
+    let mask = span_eq(key_data, key, "mask")
+    if mask || span_eq(key_data, key, "clip-path") {
+        let id = span_empty()
+        if inherit { id = if mask { base.mask_id } else { base.clip_id } }
+        else if parse_prop_paint(key_data, raw_val, vdata, v) is .Some(.Url(local)) { id = local }
+        if mask { st.mask_id = id } else { st.clip_id = id }
+        return
+    }
     match key.end - key.start {
         4 => if span_eq(key_data, key, "fill") {
             if inherit {
@@ -696,6 +718,8 @@ priv fn apply_element_attrs(
     let inherited_none = st.display_none
     // `opacity` is non-inherited: snapshot the parent's computed value before resetting to 1.0.
     st.group_opacity = 1.0
+    st.mask_id = span_empty()
+    st.clip_id = span_empty()
     let style_span = span_empty()
     let has_style = false
     if attrs.len() > 0 && !charge_path_commands(mut path_commands, attrs.len()) {
@@ -1574,7 +1598,7 @@ priv fn push_composite_layer_mode(op: f64, tracked: bool, mut canvas: incantatio
     } else {
         if pn > 0 { ctx.layer_pool.clear() }
         layer_opt = try { .Some(incantation.paint.canvas_try_new(w, h)?) } catch {
-            incantation.paint.Error.CanvasTooLarge { .. } | incantation.paint.Error.InvalidDimension | incantation.paint.Error.LimitExceeded => .None
+            incantation.paint.Error.CanvasTooLarge { .. } | incantation.paint.Error.InvalidDimension | incantation.paint.Error.ReferenceCycle | incantation.paint.Error.LimitExceeded => .None
         }
     }
     if layer_opt is .Some(layer) {
@@ -1690,7 +1714,9 @@ priv fn render_subtree(
                 if single_element && rel_depth == 0 {
                     st.in_defs = false
                 }
-                if is_non_rendered_container(data, tag) && !(single_element && rel_depth == 0 && span_eq(data, tag, "symbol")) {
+                let definition = ctx.active_refs.len() > 0 && ctx.active_refs[ctx.active_refs.len() - 1] == ev_idx &&
+                    single_element && rel_depth == 0
+                if !definition && is_non_rendered_container(data, tag) && !(single_element && rel_depth == 0 && span_eq(data, tag, "symbol")) {
                     st.in_defs = true
                 }
                 let cur_frame = ctx.vp_stack[ctx.vp_stack.len() - 1]
@@ -1700,7 +1726,27 @@ priv fn render_subtree(
                     mut ctx.styles, mut ctx.entity_buf, mut ctx.path_commands,
                 )
                 if ctx.path_commands > MAX_TOTAL_PATH_COMMANDS { break }
+                if definition {
+                    st.transform = base_state.transform
+                    // A definition never participates in layout itself. Display
+                    // controls its descendants individually when referenced.
+                    st.display_none = false
+                }
+                if ctx.clipping {
+                    // Clip geometry has no stroke, paint or opacity. Each child
+                    // contributes its own winding rule to the union of silhouettes.
+                    st.stroke = .None
+                    st.fill = .Color(incantation.paint.rgba_black())
+                    st.fill_opacity = 1.0
+                    st.fill_rule = st.clip_rule
+                    st.group_opacity = 1.0
+                    st.mask_id = span_empty()
+                    if !definition && (span_eq(data, tag, "g") || span_eq(data, tag, "symbol") ||
+                        span_eq(data, tag, "svg") || span_eq(data, tag, "switch")) { st.display_none = true }
+                }
                 let elem_op = st.group_opacity
+                if (!st.clip_id.is_empty() || !st.mask_id.is_empty()) &&
+                    begin_effects(data, events, st, mut canvas, mut ctx) { elem_meta.effect_target = .Some(ev_idx) }
 
                 // `visibility` is inherited and overridable by descendants (unlike
                 // `display: none` or `opacity: 0`), so `<use>` still expands its target.
@@ -1801,7 +1847,7 @@ priv fn render_subtree(
                     }
                     let is_svg = span_eq(data, tag, "svg")
                     let is_sym = span_eq(data, tag, "symbol")
-                    let is_group = span_eq(data, tag, "g") || is_svg ||
+                    let is_group = definition || span_eq(data, tag, "g") || is_svg ||
                         span_eq(data, tag, "a") || is_sym
                     let next_vp: Option<NestedViewport> = if (is_svg ||
                         (single_element && rel_depth == 0 && is_sym)) &&
@@ -1848,14 +1894,27 @@ priv fn render_subtree(
                     ctx.state_stack.push(move st)
                     ctx.state_meta.push(StateMeta { pushed_layer, ..elem_meta })
                     rel_depth += 1
-                } else if single_element && rel_depth == 0 {
-                    break
+                } else {
+                    if elem_meta.effect_target is .Some(target) {
+                        finish_effects(data, events, event_attrs, target, st, cur_vp, use_depth, mut canvas, mut ctx)
+                    }
+                    if single_element && rel_depth == 0 { break }
                 }
             }
             .Close => {
                 if rel_depth == 0 { break }
                 rel_depth -= 1
                 let top_idx = ctx.state_stack.len() - 1
+                if ctx.state_meta[top_idx].effect_target is .Some(target) {
+                    if ctx.state_meta[top_idx].pushed_layer && ctx.layers.len() > layer_base {
+                        pop_composite_layer(mut canvas, mut ctx)
+                        ctx.state_meta[top_idx].pushed_layer = false
+                    }
+                    let effect_state = ctx.state_stack[top_idx].clone()
+                    let frame = ctx.vp_stack[ctx.vp_stack.len() - 1]
+                    let effect_vp = Viewport { ref_w: frame.ref_w, ref_h: frame.ref_h, ..vp }
+                    finish_effects(data, events, event_attrs, target, effect_state, effect_vp, use_depth, mut canvas, mut ctx)
+                }
                 let popped_anc = ctx.state_stack[top_idx].pushed_ancestor
                 let popped_layer = ctx.state_meta[top_idx].pushed_layer
                 ctx.state_stack.truncate(top_idx)
@@ -1927,6 +1986,8 @@ pub fn render_svg_into(
     ctx.stats = RenderStats { fills: 0, strokes: 0 }
     ctx.visit_count = 0
     ctx.exceeded = false
+    ctx.cycle = false
+    ctx.definition_styles.clear()
     ctx.path_commands = 0
     ctx.outline_commands = 0
     ctx.raster_sc.curve_steps = 0
@@ -1949,10 +2010,12 @@ pub fn render_svg_into(
         tokenize_xml(data, mut events, mut event_attrs)?
         true
     } catch {
-        incantation.paint.Error.CanvasTooLarge { .. } | incantation.paint.Error.InvalidDimension | incantation.paint.Error.LimitExceeded => false
+        incantation.paint.Error.CanvasTooLarge { .. } | incantation.paint.Error.InvalidDimension | incantation.paint.Error.ReferenceCycle | incantation.paint.Error.LimitExceeded => false
     }
     let has_grad = tokenized && has_ascii_needle(data, "Gradient")
-    if has_grad || (tokenized && (has_ascii_needle(data, "<use") || has_ascii_needle(data, ":use"))) {
+    let effects = tokenized && (has_ascii_needle(data, "mask") || has_ascii_needle(data, "clipPath"))
+    if effects { index_effects(data, events.view_of(), event_attrs.view_of(), mut ctx) }
+    if effects || has_grad || (tokenized && (has_ascii_needle(data, "<use") || has_ascii_needle(data, ":use"))) {
         let mode: DefIndexMode = if has_grad { .WithGradients } else { .IdsOnly }
         index_definitions(
             data, events.view_of(), event_attrs.view_of(), vp.ref_w, vp.ref_h, mode, mut ctx,
@@ -1988,6 +2051,7 @@ pub fn render_svg_into(
                                 if !id.is_empty() { ancestor_push(mut ctx, idx) }
                             }
                         }
+                        let root_effect = begin_effects(data, events.view_of(), root, mut canvas, mut ctx)
                         let pushed_root_layer = push_opacity_layer(
                             root_op, mut root, mut canvas, mut ctx,
                         )
@@ -2003,10 +2067,13 @@ pub fn render_svg_into(
                             data, events.view_of(), event_attrs.view_of(), idx + 1, false,
                             no_use_size, vp, root, root_meta, 0, mut canvas, mut ctx,
                         )
-                        ctx.vp_stack.clear()
                         if pushed_root_layer {
                             pop_composite_layer(mut canvas, mut ctx)
                         }
+                        if root_effect {
+                            finish_effects(data, events.view_of(), event_attrs.view_of(), idx, root, vp, 0, mut canvas, mut ctx)
+                        }
+                        ctx.vp_stack.clear()
                         ancestor_clear(mut ctx)
                     }
                 }
@@ -2048,6 +2115,7 @@ priv fn render_background_with(data: [u8], width: u64, height: u64, bg: incantat
     ctx.start_ns = start
     let bg_premul = incantation.paint.pack_premul_rgba(bg)
     render_svg_into(data, vp, bg_premul, bg_premul != 0, mut canvas, mut ctx)
+    if ctx.cycle { fail .ReferenceCycle }
     if ctx.exceeded || render_budget_spent(ctx) || (options.time_ns != std.u64.MAX && std.perf.now_ns() - start >= options.time_ns) {
         fail .LimitExceeded
     }
@@ -2055,6 +2123,7 @@ priv fn render_background_with(data: [u8], width: u64, height: u64, bg: incantat
 }
 
 pub fn error_message(e: incantation.paint.Error) -> str {
+    if e is .ReferenceCycle { return "cyclic mask or clip-path reference" }
     if e is .LimitExceeded {
         return "XML document exceeds event or attribute limit (${MAX_SVG_XML_EVENTS} max events, ${MAX_SVG_XML_ATTRS} max attributes)"
     }

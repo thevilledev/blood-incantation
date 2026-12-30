@@ -1,0 +1,10 @@
+namespace incantation.paint
+
+test "cropped luminance uses premultiplied channels once" {
+    let dst = canvas_try_new(3, 1)?
+    canvas_clear(mut dst, 0xFFFFFFFF)
+    let mask = canvas_try_new(1, 1)?
+    canvas_clear(mut mask, 0x80000080)
+    apply_mask(mut dst, mask, 1, 0, .Luminance)
+    assert dst.pixels[3] == 0 && dst.pixels[7] == 27 && dst.pixels[11] == 0
+}

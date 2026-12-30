@@ -1,0 +1,62 @@
+namespace incantation.svg
+
+priv fn masked(body: str) -> incantation.paint.Surface fails { incantation.paint.Error } {
+    render("<svg width='10' height='2'>$body</svg>", 0, 0)?
+}
+
+priv fn alpha_at(s: incantation.paint.Surface, x: u64) -> u8 { s.pixels[x * 4 + 3] }
+
+test "clip unions children, intersects another clip and ignores paint" {
+    let c = masked("<clipPath id='a'><rect width='6' height='2'/></clipPath><clipPath id='b' clip-path='url(#a)'><rect width='3' height='2' fill='none'/><rect x='4' width='6' height='2' opacity='0'/></clipPath><rect width='10' height='2' clip-path='url(#b)'/>")?
+    assert alpha_at(c, 0) == 255 && alpha_at(c, 3) == 0
+    assert alpha_at(c, 5) == 255 && alpha_at(c, 6) == 0
+}
+
+test "missing references do nothing and empty clips hide everything" {
+    let visible = masked("<rect width='10' height='2' clip-path='url(#absent)' mask='url(#absent)'/>")?
+    assert alpha_at(visible, 0) == 255
+    let hidden = masked("<clipPath id='a'/><rect width='10' height='2' style='clip-path:url(#a)'/>")?
+    assert alpha_at(hidden, 0) == 0
+}
+
+test "use the transformed group bounds for mask content and region" {
+    let s = masked("<mask id='m' maskContentUnits='objectBoundingBox' width='60%' x='0'><rect width='1' height='1' fill='white'/></mask><g transform='translate(2 0)' mask='url(#m)'><rect width='4' height='2'/><rect x='3' width='2' height='2'/></g>")?
+    assert alpha_at(s, 2) == 255 && alpha_at(s, 4) == 255 && alpha_at(s, 5) == 0
+}
+
+test "luminance times alpha applies once to a group and nested mask" {
+    let s = masked("<mask id='a' style='mask-type:alpha'><rect width='10' height='2' fill='black' opacity='0.5'/></mask><mask id='b' mask='url(#a)'><rect width='10' height='2' fill='#808080' opacity='0.5'/></mask><g mask='url(#b)'><rect width='10' height='2'/><rect width='10' height='2'/></g>")?
+    assert alpha_at(s, 2) == 32
+}
+
+test "cyclic local masks fail within the work budget" {
+    let s = try masked("<mask id='m' mask='url(#m)'><rect width='10' height='2'/></mask><rect width='10' height='2' mask='url(#m)'/>")
+    assert s.is_err()
+}
+
+test "clip-rule inherits from definition ancestors" {
+    let c = masked("<defs style='clip-rule:evenodd'><clipPath id='a'><path d='M0 0h8v2h-8z M2 0h4v2h-4z'/></clipPath></defs><rect width='10' height='2' clip-path='url(#a)'/>")?
+    assert alpha_at(c, 0) == 255 && alpha_at(c, 3) == 0
+}
+
+test "clip transform positions the bounding box in user space" {
+    let c = masked("<clipPath id='a' clipPathUnits='objectBoundingBox' transform='translate(2 0)'><rect width='0.5' height='1'/></clipPath><rect width='8' height='2' clip-path='url(#a)'/>")?
+    assert alpha_at(c, 0) == 0 && alpha_at(c, 2) == 255 && alpha_at(c, 6) == 0
+}
+
+test "small mask uses cropped coverage within the layer budget" {
+    let data = b"<svg width='100' height='100'><mask id='m'><rect width='10' height='10' fill='white'/></mask><rect width='10' height='10' mask='url(#m)'/></svg>"
+    let s = render_with(data, 0, 0, Options { max_layer_bytes: 42000 })?
+    assert alpha_at(s, 1) == 255 && alpha_at(s, 10) == 0
+    assert (try render_with(data, 0, 0, Options { max_layer_bytes: 40000 })) is .Err(.LimitExceeded)
+}
+
+test "display none on a definition does not hide the referenced clip" {
+    let s = masked("<clipPath id='a' display='none'><rect width='4' height='2'/></clipPath><rect width='10' height='2' clip-path='url(#a)'/>")?
+    assert alpha_at(s, 1) == 255 && alpha_at(s, 6) == 0
+}
+
+test "display none descendants do not enlarge the object bounding box" {
+    let s = masked("<clipPath id='a' clipPathUnits='objectBoundingBox'><rect width='0.5' height='1'/></clipPath><g clip-path='url(#a)'><rect width='4' height='2'/><rect width='10' height='2' style='display:none'/></g>")?
+    assert alpha_at(s, 1) == 255 && alpha_at(s, 2) == 0
+}
