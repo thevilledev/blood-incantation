@@ -31,7 +31,7 @@ sharing other subtrees. With a fixed 256-byte alphabet, lookup and update
 take O(key length + 1) amortized time. Copying a snapshot takes O(1).
 Writes require exclusive access to the arena. Dropping a snapshot leaves
 its nodes allocated until the tree is dropped. For a long-lived mutable
-map needing only the latest version, use Blood's [RadixMap](https://github.com/anomalyco/blood/tree/v0.0.25/pkg/trie).
+map needing only the latest version, use Blood's [RadixMap](https://github.com/anomalyco/blood/tree/v0.0.28/pkg/trie).
 
 Test cases use [Go immutable radix v2.1.0](https://github.com/hashicorp/go-immutable-radix/tree/v2.1.0)
 as a reference for byte ordering, path splits, prefix deletion and branching.

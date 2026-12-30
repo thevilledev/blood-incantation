@@ -1,6 +1,6 @@
 # blood-incantation
 
-Libraries and CLI tools written in [Blood](https://github.com/anomalyco/blood) 0.0.25.
+Libraries and CLI tools written in [Blood](https://github.com/anomalyco/blood) 0.0.28.
 See the [changelog](CHANGELOG.md) for release notes and upgrade guidance.
 
 ## Libraries
@@ -27,7 +27,7 @@ The other 63 libraries declare `caps: []`.
 | [heapsnap](docs/heapsnap.md) | Inspect V8 heap snapshots offline, enforce retained-byte budgets in CI, and serve redacted reports over [MCP stdio](docs/heapsnap.md#mcp-over-stdio) on Linux |
 | [cochange](docs/cochange-cli.md) | Suggest related files from Git history, check staged changes, cluster Leiden groups, and score predictions (uses Blood's Git FFI grants) |
 
-Build from the workspace root with Blood 0.0.25:
+Build from the workspace root with Blood 0.0.28:
 
 ```sh
 blood pkg fetch

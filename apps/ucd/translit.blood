@@ -18,7 +18,7 @@ priv fn generate_translit(path: str) -> str needs { std.sys.Fs } {
         if value.is_empty() { continue }
         let cp = d.c.to_u64()
         if known.get_view(value) is .Some(offset) {
-            offsets[cp] = offset.to_owned()
+            offsets[cp] = offset
         } else {
             assert value.len() <= 42 && std.text.is_ascii(value)
             offsets[cp] = readings.len()

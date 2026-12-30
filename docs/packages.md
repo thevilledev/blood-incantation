@@ -1,6 +1,6 @@
 # Package catalog
 
-Each of the 64 libraries under `pkg/` is a standalone Blood 0.0.25 package.
+Each of the 64 libraries under `pkg/` is a standalone Blood 0.0.28 package.
 All declare `caps: []` except `incantation.jpeg`, which declares `caps: [.Scheduler]`.
 
 ## Drawing

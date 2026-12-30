@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+The workspace now requires Blood 0.0.28. Install the [pinned toolchain](CONTRIBUTING.md)
+and run `blood pkg fetch`. HeapSnap continues to return JSON objects in
+`structuredContent` with the updated MCP library.
+
 ## [v0.2.0](https://github.com/thevilledev/blood-incantation/releases/tag/v0.2.0) — 2026-12-29
 
 Seven new libraries bring the [catalog](docs/packages.md) to 52. This release
