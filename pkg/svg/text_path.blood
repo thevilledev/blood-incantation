@@ -1,0 +1,105 @@
+/// Text on a local path, measured in the text element's coordinate system.
+namespace incantation.svg
+
+@derive(Copy)
+priv struct GuideSource {
+    priv d: Span
+    priv transform: incantation.paint.Transform
+}
+
+priv struct Guide {
+    priv id: str
+    priv offset: str
+    priv size: f64
+    priv direct: Option<GuideSource> = .None
+    priv segments: Vec<GuideSegment> = []
+    priv length: f64 = 0.0
+    priv start: f64 = 0.0
+}
+
+@derive(Copy)
+priv struct GuideSegment {
+    priv end: f64
+    priv x: f64
+    priv y: f64
+    priv ux: f64
+    priv uy: f64
+}
+
+priv fn remember_path(data: [u8], attrs: [XmlAttr], mut plan: TextPlan) fails { TextError } {
+    let .Some(id) = find_attr(data, attrs, "id") else { return }
+    let .Some(d) = find_attr(data, attrs, "d") else { return }
+    if plan.sources.len() >= 65536 || id.len() > 4096 { fail .Limit }
+    let transform = incantation.paint.tf_identity()
+    if find_attr(data, attrs, "transform") is .Some(t) { transform = parse_transform(data, t) }
+    plan.sources.insert(xml.decode(data[id.start..id.end]), GuideSource { d, transform })
+}
+
+priv fn add_guide(data: [u8], attrs: [XmlAttr], mut plan: TextPlan, size: f64) -> u64 fails { TextError } {
+    if plan.guides.len() >= 256 { fail .Limit }
+    let guide = Guide { id: "", offset: "0", size }
+    if find_attr(data, attrs, "path") is .Some(d) {
+        guide.direct = .Some(GuideSource { d, transform: incantation.paint.tf_identity() })
+    } else {
+        let .Some(id) = parse_local_href(data, attrs) else { fail .Unsupported("textPath without a local path") }
+        if id.len() > 4096 { fail .Limit }
+        guide.id = xml.decode(data[id.start..id.end])
+    }
+    if find_attr(data, attrs, "startOffset") is .Some(v) { guide.offset = xml.decode(data[v.start..v.end]) }
+    if find_attr(data, attrs, "method") is .Some(v) && span_eq(data, v, "stretch") { fail .Unsupported("textPath method=stretch") }
+    if find_attr(data, attrs, "side") is .Some(v) && span_eq(data, v, "right") { fail .Unsupported("textPath side=right") }
+    plan.guides.push(move guide)
+    plan.guides.len() - 1
+}
+
+priv fn measure_guide(data: [u8], source: GuideSource, mut guide: Guide, mut work: u64) fails { TextError } {
+    work += source.d.len()
+    if work > 1_000_000 { fail .Limit }
+    let p = incantation.paint.path_buf_new(64)
+    parse_path_d(data, source.d, mut p)
+    let line = incantation.paint.Outline.new()
+    let x0: f64 = 0.0
+    let y0: f64 = 0.0
+    for cmd in p.cmds {
+        work += 1
+        match cmd {
+            .Move { x, y } => { x0 = x; y0 = y; line.move_to(x, y) },
+            .Line { x, y } => { line.line_to(x, y) },
+            .Quad { cx, cy, x, y } => { line.quad_to(cx, cy, x, y, 400.0); work += 200 },
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => { line.cubic_to(c1x, c1y, c2x, c2y, x, y, 400.0); work += 200 },
+            .Close => { line.line_to(x0, y0) },
+        }
+        if work > 1_000_000 { fail .Limit }
+    }
+    for contour in line.lines {
+        for i in 1..contour.len() {
+            let a = source.transform.apply(contour[i - 1].x, contour[i - 1].y)
+            let b = source.transform.apply(contour[i].x, contour[i].y)
+            let dx = b.x - a.x
+            let dy = b.y - a.y
+            let length = std.f64.sqrt(dx * dx + dy * dy)
+            if !length.is_finite() || length > 1e9 { fail .Limit }
+            if length < 1e-12 { continue }
+            guide.length += length
+            guide.segments.push(GuideSegment { end: guide.length, x: b.x, y: b.y, ux: dx / length, uy: dy / length })
+        }
+    }
+    guide.start = text_length(guide.offset, guide.size, guide.length)?
+}
+
+priv fn guide_transform(g: Guide, x: f64, y: f64, advance: f64) -> Option<incantation.paint.Transform> {
+    let mid = g.start + x + advance * 0.5
+    if mid < 0.0 || mid > g.length || g.segments.is_empty() { return .None }
+    let lo: u64 = 0
+    let hi = g.segments.len() - 1
+    while lo < hi {
+        let k = (lo + hi) / 2
+        if g.segments[k].end < mid { lo = k + 1 } else { hi = k }
+    }
+    let s = g.segments[lo]
+    let delta = mid - s.end - advance * 0.5
+    .Some(incantation.paint.Transform {
+        a: s.ux, b: s.uy, c: -s.uy, d: s.ux,
+        e: s.x + s.ux * delta - s.uy * y, f: s.y + s.uy * delta + s.ux * y,
+    })
+}

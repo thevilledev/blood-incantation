@@ -11,4 +11,13 @@ priv fn run_svg() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let elapsed = std.perf.now_ns() - start
     assert sum == 25500
     report("svg size=512x512 count=100 render_ns=$elapsed")?
+    let text = b"<svg><text font-size='10' x='0 12 23' y='16'>ABC<tspan dy='3'>def</tspan></text></svg>"
+    let begin = std.perf.now_ns()
+    let count: u64 = 0
+    for _ in 0..1000 {
+        let plan = incantation.svg.plan_text(text, 64.0, 32.0) catch { _ => { assert false; return } }
+        count += plan.requests.len()
+    }
+    assert count == 2000
+    report("svg count=1000 text_plan_ns=${std.perf.now_ns() - begin}")?
 }

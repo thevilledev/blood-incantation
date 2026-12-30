@@ -1,0 +1,186 @@
+namespace incantation.svg
+
+/// Paths keyed by the source tag offset. A text span is painted with its own
+/// computed fill, stroke and transform by the same painter as ordinary shapes.
+pub struct TextPaths {
+    priv paths: Map<u64, incantation.paint.PathBuf> = Map.new()
+    priv commands: u64 = 0
+}
+
+@derive(Copy)
+priv struct Glyph {
+    priv face: u64
+    priv id: u64
+    priv letter: u64
+    priv advance: f64
+    priv scale: f64 = 1.0
+    priv mx: f64 = 0.0
+    priv my: f64 = 0.0
+}
+
+priv fn new_chunk(ch: Letter) -> bool { ch.first || ch.x.is_some() || ch.y.is_some() }
+
+priv fn place_glyphs(plan: TextPlan, fonts: [incantation.font.Font], select: |u64, u32| -> Option<u64>) -> Vec<Glyph> fails { TextError } {
+    let ids: Vec<u64> = []
+    let faces: Vec<u64> = []
+    for c in plan.chars {
+        let .Some(face) = select(c.request, c.code) else { fail .Missing(plan.requests[c.request].family.clone()) }
+        if face >= fonts.len() { fail .Invalid }
+        let id = fonts[face].glyph(c.code)
+        if id == 0 { fail .Missing(plan.requests[c.request].family.clone()) }
+        ids.push(id)
+        faces.push(face)
+    }
+    let glyphs: Vec<Glyph> = []
+    let i: u64 = 0
+    while i < ids.len() {
+        if i % 32 == 0 { check_text_limits(plan)? }
+        let c = plan.chars[i]
+        let face = faces[i]
+        let f = fonts[face]
+        let em = c.style.size
+        let id = ids[i]
+        let n: u64 = 1
+        if c.style.ligate && c.style.letter == 0.0 {
+            let end = i + 1
+            while end < ids.len() && end < i + 32 {
+                let next = plan.chars[end]
+                if next.pos != c.pos || faces[end] != face || new_chunk(next) ||
+                    next.dx != 0.0 || next.dy != 0.0 || next.angle != c.angle { break }
+                end += 1
+            }
+            if end > i + 1 {
+                if f.ligate(ids.view_of()[i..end]) is .Some(hit) { id = hit.0; n = hit.1 }
+            }
+        }
+        let g = Glyph { face, id, letter: i, advance: f.advance(id) * em + c.style.letter }
+        if c.code == 32 { g.advance += c.style.word }
+        if g.advance < 0.0 { fail .Unsupported("negative glyph advance") }
+        let len = glyphs.len()
+        if !new_chunk(c) && len > 0 && glyphs[len - 1].face == face {
+            let prev = glyphs[len - 1]
+            if c.code >= 0x300 && c.code <= 0x36f {
+                let .Some(mark) = f.mark_offset(prev.id, id) else { fail .Unsupported("combining mark positioning") }
+                g.mx = mark.0 * em - prev.advance
+                g.my = mark.1 * em
+                g.advance = 0.0
+            } else if c.style.kern {
+                glyphs[len - 1].advance += f.pair(prev.id, id) * em
+            }
+        }
+        glyphs.push(g)
+        i += n
+    }
+    let work: u64 = 0
+    for target in plan.lengths {
+        work += glyphs.len()
+        if work > 1_000_000 { fail .Limit }
+        let start = glyphs.len()
+        let end: u64 = 0
+        let width = 0.0
+        for j in 0..glyphs.len() {
+            let at = glyphs[j].letter
+            if at >= target.start && at < target.end {
+                start = std.num.min(start, j)
+                end = j + 1
+                width += glyphs[j].advance
+            }
+        }
+        if width <= 0.0 || start >= end { continue }
+        if target.stretch {
+            let factor = target.width / width
+            for j in start..end { glyphs[j].scale *= factor; glyphs[j].advance *= factor }
+        } else if end - start > 1 {
+            let extra = (target.width - width) / (end - start - 1).to_f64()
+            for j in start..end - 1 { glyphs[j].advance += extra }
+        }
+    }
+    glyphs
+}
+
+priv fn append_outline(mut paths: TextPaths, pos: u64, shape: incantation.paint.Outline) fails { TextError } {
+    let p = paths.paths.remove(pos) ?? incantation.paint.path_buf_new(64)
+    for line in shape.lines {
+        if line.len() < 2 { continue }
+        paths.commands += line.len() + 1
+        if paths.commands > 2_000_000 { fail .Limit }
+        p.move_to(line[0].x, line[0].y)
+        for i in 1..line.len() { p.line_to(line[i].x, line[i].y) }
+        p.close()
+    }
+    paths.paths.insert(pos, move p)
+}
+
+priv fn add_decoration(mut shape: incantation.paint.Outline, width: f64, y: f64, height: f64) {
+    shape.move_to(0.0, y)
+    shape.line_to(width, y)
+    shape.line_to(width, y + height)
+    shape.line_to(0.0, y + height)
+    shape.close()
+}
+
+/// The caller selects an index into its own collection for each request and code point.
+pub fn outline_text(plan: TextPlan, fonts: [incantation.font.Font], scale: f64,
+    select: |u64, u32| -> Option<u64>) -> TextPaths fails { TextError } {
+    check_text_limits(plan)?
+    let glyphs = place_glyphs(plan, fonts, select)?
+    let paths = TextPaths {}
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    for i in 0..glyphs.len() {
+        if i % 16 == 0 { check_text_limits(plan)? }
+        let g = glyphs[i]
+        let c = plan.chars[g.letter]
+        let f = fonts[g.face]
+        let em = c.style.size
+        if c.first { x = 0.0; y = 0.0 }
+        if c.x is .Some(px) { x = px }
+        if c.y is .Some(py) { y = py }
+        if new_chunk(c) && c.style.anchor != 0.0 {
+            let extent = g.advance
+            let last_spacing = c.style.letter
+            for j in i + 1..glyphs.len() {
+                let next = plan.chars[glyphs[j].letter]
+                if new_chunk(next) { break }
+                extent += next.dx + glyphs[j].advance
+                last_spacing = next.style.letter
+            }
+            x -= (extent - last_spacing) * c.style.anchor
+        }
+        x += c.dx
+        y += c.dy
+        let baseline = c.style.baseline
+        let offset = if baseline == 1.0 { f.x_height * 0.5 }
+            else if baseline == 2.0 { (f.ascent + f.descent) * 0.5 }
+            else if baseline == 3.0 { f.ascent }
+            else if baseline == 4.0 { f.descent }
+            else { 0.0 }
+        if em > 0.0 {
+            let tf = incantation.paint.tf_rotate_deg(c.angle)
+            let px = x + g.mx
+            let py = y + g.my + offset * em - c.style.shift - c.style.sup * f.superscript + c.style.sub * f.subscript
+            if c.style.guide is .Some(k) {
+                let .Some(on_path) = guide_transform(plan.guides[k], px, py, g.advance) else { x += g.advance; continue }
+                tf = incantation.paint.tf_mul(on_path, tf)
+                px = tf.e
+                py = tf.f
+            }
+            let shape = incantation.paint.Outline.new()
+            let m: [f64; 6] = [em * g.scale, 0.0, 0.0, em, 0.0, 0.0]
+            f.outline(g.id, m, scale, mut shape) catch {
+                incantation.font.Error.InvalidFont => { fail .Invalid },
+                incantation.font.Error.LimitExceeded => { fail .Limit },
+            }
+            if c.style.decoration & 1 != 0 { add_decoration(mut shape, g.advance, (f.underline - f.thickness * 0.5) * em, f.thickness * em) }
+            if c.style.decoration & 2 != 0 { add_decoration(mut shape, g.advance, (-f.ascent - f.thickness * 0.5) * em, f.thickness * em) }
+            if c.style.decoration & 4 != 0 { add_decoration(mut shape, g.advance, (-f.strike - f.thickness * 0.5) * em, f.thickness * em) }
+            shape.transform([tf.a, tf.b, tf.c, tf.d, px, py])
+            append_outline(mut paths, c.pos, shape)?
+            if paths.commands > plan.options.max_layer_bytes / 64 { fail .Limit }
+        }
+        x += g.advance
+    }
+    paths
+}
+
+pub fn TextPaths.new() -> TextPaths { TextPaths {} }

@@ -62,7 +62,7 @@ priv fn object_bounds(
                             }
                         }
                     }
-                } else if build_shape_into(data, tag, a, vp, mut ctx.path, mut ctx.entity_buf) {
+                } else if build_shape_into(data, tag, a, vp, ctx.text, mut ctx.path, mut ctx.entity_buf) {
                     if !charge_path_commands(mut ctx.path_commands, ctx.path.cmds.len()) { break }
                     box = incantation.paint.transformed_bbox(ctx.path, tf)
                 }
