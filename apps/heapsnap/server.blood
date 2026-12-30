@@ -161,7 +161,7 @@ priv fn serve(dirs: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             roots.push(move root)
         }
         let cache: Vec<Entry> = []
-        let session = mcp.Session.new(mcp.Session.Config.new("heapsnap", "0.2.0"), catalog()?)?
+        let session = mcp.Session.new(mcp.Session.Config.new("heapsnap", "0.3.0"), catalog()?)?
         let runner = mcp.stdio.Runner.new()
         while runner.next(mut session)? is .Some(event) {
             if move event is .CallTool(call) {

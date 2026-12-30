@@ -2,9 +2,23 @@
 
 ## Unreleased
 
+## [v0.3.0](https://github.com/thevilledev/blood-incantation/releases/tag/v0.3.0) — 2026-12-30
+
+Twelve new libraries bring the [catalog](docs/packages.md) to 64.
+
+- `font`, `paint` and `svg` add font shaping, colour glyphs, gradients, masks
+  and clip paths for SVG rendering.
+- `transform`, `geometry3d`, `overlay` and `visibility` add affine maps,
+  ray and plane queries, polygon operations and line-of-sight calculations.
+- `orbit` and `trajectory` add two-body propagation, track sampling and
+  encounter searches. `broadcast`, `interpolation` and `roots` support
+  batched calculations and numerical methods.
+
 The workspace now requires Blood 0.0.28. Install the [pinned toolchain](CONTRIBUTING.md)
 and run `blood pkg fetch`. HeapSnap continues to return JSON objects in
 `structuredContent` with the updated MCP library.
+
+[Changes since v0.2.0](https://github.com/thevilledev/blood-incantation/compare/v0.2.0...v0.3.0)
 
 ## [v0.2.0](https://github.com/thevilledev/blood-incantation/releases/tag/v0.2.0) — 2026-12-29
 
