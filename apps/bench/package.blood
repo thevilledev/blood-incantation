@@ -52,6 +52,8 @@ Package {
         Dep { name: "incantation.subword" },
         Dep { name: "incantation.translit" },
         Dep { name: "incantation.stats" },
+        Dep { name: "incantation.spectrum" },
+        Dep { name: "incantation.wavelet_matrix" },
         Dep { name: "incantation.stem" },
         Dep { name: "incantation.suffixarray" },
     ]

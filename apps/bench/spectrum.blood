@@ -1,0 +1,47 @@
+namespace bench
+
+priv fn run_spectrum() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 1024
+    let hop = n / 4
+    let samples = fft_signal(262144)
+    let frames = 1 + (samples.len() - n) / hop
+    let .Some(plan) = incantation.spectrum.Plan.new(n, .Rectangular) else { assert false; return }
+    let .Some(fft) = incantation.fft.Plan.new(n) else { assert false; return }
+    let start = std.perf.now_ns()
+    let .Some(out) = plan.welch(samples, hop, 48000.0) else { assert false; return }
+    let split = std.perf.now_ns()
+    let expected: Vec<f64> = Vec.filled(n / 2 + 1, 0.0)
+    for i: u64 in 0..frames {
+        let .Some((re, im)) = fft.real_forward(samples[i * hop..i * hop + n]) else { assert false; return }
+        for k: u64 in 0..expected.len() {
+            let factor = if k == 0 || k == n / 2 { 1.0 } else { 2.0 }
+            expected[k] += factor * (re[k] * re[k] + im[k] * im[k])
+        }
+    }
+    let end = std.perf.now_ns()
+    for k: u64 in 0..expected.len() {
+        assert (expected[k] / (frames * n).to_f64() / 48000.0 - out[k]).abs() < 1e-14
+    }
+    report("spectrum n=$n frames=$frames welch_ns=${split - start} fft_baseline_ns=${end - split}")?
+}
+
+priv fn run_wavelet_matrix() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 65536
+    let width: u64 = 255
+    let x: Vec<f64> = Vec.with_capacity(n)
+    for i: u64 in 0..n { x.push((std.hash.mix64(i) % 4096).to_f64()) }
+    let start = std.perf.now_ns()
+    let .Some(index) = incantation.wavelet_matrix.Index.new(x) else { assert false; return }
+    let split = std.perf.now_ns()
+    let .Some(out) = index.median_filter(width) else { assert false; return }
+    let end = std.perf.now_ns()
+    assert out.len() == n - width + 1
+    let window: Vec<f64> = Vec.filled(width, 0.0)
+    for i: u64 in 0..out.len() {
+        for j: u64 in 0..width { window[j] = x[i + j] }
+        std.slice.sort_f64(mut window)
+        assert window[width / 2] == out[i]
+    }
+    let finish = std.perf.now_ns()
+    report("wavelet_matrix n=$n width=$width build_ns=${split - start} median_ns=${end - split} sort_ns=${finish - end}")?
+}

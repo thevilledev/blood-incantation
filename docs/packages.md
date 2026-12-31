@@ -1,6 +1,6 @@
 # Package catalog
 
-Each of the 64 libraries under `pkg/` is a standalone Blood 0.0.28 package.
+Each of the 66 libraries under `pkg/` is a standalone Blood 0.0.28 package.
 All declare `caps: []` except `incantation.jpeg`, which declares `caps: [.Scheduler]`.
 
 ## Drawing
@@ -96,7 +96,9 @@ from a spatial index to `Sample.consider`.
 | [roots](numerics.md) | Solve bracketed scalar equations with optional derivatives |
 | [linalg](../pkg/linalg) | Solve dense systems with LU or Cholesky and fit least squares with pivoted QR. Jacobi symmetric eigenvalues, thin SVD and PCA for up to a few hundred columns |
 | [sample](../pkg/sample) | Draw weighted choices, uniform subsets, reservoirs and exponential, gamma, Poisson and binomial variates. Seeded streams differ from NumPy and are unsuitable for secrets. |
+| [spectrum](spectrum.md) | Measure real signal amplitudes, spectrograms and Welch power densities with reusable packed FFT plans |
 | [stats](../pkg/stats) | Merge running summaries, evaluate distribution tails and normal quantiles, run Welch and KS tests and compute Pearson and Spearman correlations |
+| [wavelet_matrix](wavelet_matrix.md) | Index a series for range selection, threshold counts and sliding median filters |
 
 ## Compression, hashing & encoding
 

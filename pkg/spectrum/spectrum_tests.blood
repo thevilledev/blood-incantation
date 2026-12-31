@@ -1,0 +1,111 @@
+namespace incantation.spectrum
+
+// Independent O(n²) DFT with the periodic cosine series for each window.
+priv fn compare_dft(n: u64, window: Window) {
+    let .Some(plan) = Plan.new(n, window) else { assert false; return }
+    assert plan.len() == n
+    let x: Vec<f64> = []
+    let weights: Vec<f64> = []
+    let gain = 0.0
+    let energy = 0.0
+    for j: u64 in 0..n {
+        x.push((std.hash.mix64(j) % 2048).to_f64() / 1024.0 - 1.0)
+        let angle = std.f64.TAU * j.to_f64() / n.to_f64()
+        let w = match window {
+            .Rectangular => 1.0,
+            .Hann => 0.5 - 0.5 * angle.cos(),
+            .Blackman => 0.42 - 0.5 * angle.cos() + 0.08 * (2.0 * angle).cos(),
+        }
+        weights.push(w)
+        gain += w
+        energy += w * w
+    }
+    let rate = 8000.0
+    let .Some(a) = plan.amplitude(x) else { assert false; return }
+    let .Some(psd) = plan.spectrogram(x, 1, rate) else { assert false; return }
+    assert a.len() == n / 2 + 1 && psd.len() == a.len()
+    for k: u64 in 0..a.len() {
+        let re = 0.0
+        let im = 0.0
+        for j: u64 in 0..n {
+            let angle = -std.f64.TAU * ((j * k) % n).to_f64() / n.to_f64()
+            re += x[j] * weights[j] * angle.cos()
+            im += x[j] * weights[j] * angle.sin()
+        }
+        let power = re * re + im * im
+        let sides = if k == 0 || k == n / 2 { 1.0 } else { 2.0 }
+        assert (a[k] - sides * power.sqrt() / gain).abs() < 1e-12
+        assert (psd[k] * rate - sides * power / energy).abs() < 1e-12
+    }
+}
+
+test "packed real spectra match a direct transform for every window" {
+    let sizes: Vec<u64> = [4, 8, 16, 32, 64, 128]
+    for n in sizes {
+        compare_dft(n, .Rectangular)
+        compare_dft(n, .Hann)
+        compare_dft(n, .Blackman)
+    }
+}
+
+test "tapers zero out an impulse at the left endpoint" {
+    let tapers: Vec<Window> = [.Hann, .Blackman]
+    for w in tapers {
+        let .Some(plan) = Plan.new(4, w) else { assert false; return }
+        let .Some(a) = plan.amplitude([1e100, 0.0, 0.0, 0.0]) else { assert false; return }
+        assert a[0] == 0.0 && a[1] == 0.0 && a[2] == 0.0
+    }
+}
+
+test "interior tone amplitude, DC and Nyquist have the correct gains" {
+    let x: Vec<f64> = []
+    for j: u64 in 0..1024 {
+        let t = std.f64.TAU * j.to_f64() / 1024.0
+        let alternating = if j % 2 == 0 { 0.75 } else { -0.75 }
+        x.push(-1.25 + 2.5 * (53.0 * t).sin() + alternating)
+    }
+    let windows: Vec<Window> = [.Rectangular, .Hann, .Blackman]
+    for w in windows {
+        let .Some(plan) = Plan.new(1024, w) else { assert false; return }
+        let .Some(a) = plan.amplitude(x) else { assert false; return }
+        assert (a[0] - 1.25).abs() < 1e-12
+        assert (a[53] - 2.5).abs() < 1e-12
+        assert (a[512] - 0.75).abs() < 1e-12
+    }
+}
+
+test "overlapping frame order, partial tail and Welch averaging" {
+    let .Some(p) = Plan.new(4, .Rectangular) else { assert false; return }
+    let x: Vec<f64> = [1.0, 1.0, 1.0, 1.0, -1.0, -1.0, 1.0, -1.0, 87.0]
+    let .Some(s) = p.spectrogram(x, 2, 4.0) else { assert false; return }
+    let expected: Vec<f64> = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.25, 0.5, 0.25]
+    assert s.len() == expected.len()
+    for i: u64 in 0..s.len() { assert (s[i] - expected[i]).abs() < 1e-14 }
+    let .Some(avg) = p.welch(x, 2, 4.0) else { assert false; return }
+    assert avg.len() == 3
+    for k: u64 in 0..3 {
+        assert (3.0 * avg[k] - (s[k] + s[k + 3] + s[k + 6])).abs() < 1e-14
+    }
+    let .Some(single) = p.welch(x, std.u64.MAX, 4.0) else { assert false; return }
+    assert single.len() == 3 && single[0] == 1.0 && single[1] == 0.0 && single[2] == 0.0
+}
+
+test "invalid lengths, nonfinite input, rate, hop and spectral overflow" {
+    let sizes: Vec<u64> = [0, 1, 2, 3, 5, 12, 33554432, std.u64.MAX]
+    for n in sizes { assert Plan.new(n, .Rectangular) is .None }
+    let .Some(p) = Plan.new(4, .Rectangular) else { assert false; return }
+    let x: Vec<f64> = [1.0, 2.0, 3.0, 4.0, 5.0]
+    assert p.amplitude([]) is .None
+    assert p.amplitude(x) is .None
+    assert p.spectrogram([1.0, 2.0, 3.0], 1, 1.0) is .None
+    assert p.welch(x, 0, 1.0) is .None
+    assert p.welch(x, 1, 0.0) is .None
+    assert p.spectrogram(x, 1, -1.0) is .None
+    let invalid: Vec<f64> = [std.f64.NAN, std.f64.INFINITY, std.f64.NEG_INFINITY]
+    for bad in invalid {
+        assert p.amplitude([0.0, bad, 0.0, 0.0]) is .None
+        assert p.spectrogram([0.0, 0.0, 0.0, 0.0, bad], 4, 1.0) is .None
+        assert p.welch(x, 1, bad) is .None
+    }
+    assert p.spectrogram([1e200, 0.0, 0.0, 0.0], 1, 1.0) is .None
+}
