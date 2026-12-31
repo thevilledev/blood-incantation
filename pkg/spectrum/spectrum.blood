@@ -1,0 +1,149 @@
+namespace incantation.spectrum
+
+@derive(Copy)
+pub enum Window { Rectangular, Hann, Blackman }
+
+@derive(Copy)
+priv struct Pair { priv re: f64, priv im: f64 }
+
+/// Shared, read-only tables for one power-of-two frame size.
+pub struct Plan {
+    priv window: Vec<f64>
+    priv order: Vec<u64>
+    priv roots: Vec<Pair>
+    priv energy: f64
+    priv gain: f64
+}
+
+priv fn weight(window: Window, cosine: f64) -> f64 {
+    match window {
+        .Rectangular => 1.0,
+        .Hann => 0.5 * (1.0 - cosine),
+        // Factoring the cosine series gives exactly zero at sample 0.
+        .Blackman => (1.0 - cosine) * (0.34 - 0.16 * cosine),
+    }
+}
+
+/// Periodic windows for spectral analysis. Accepts 4 through 2^24 samples.
+pub fn Plan.new(n: u64, window: Window) -> Option<Plan> {
+    if n < 4 || n > 16777216 || (n & (n - 1)) != 0 { return .None }
+    let half = n / 2
+    let weights: Vec<f64> = Vec.filled(n, 0.0)
+    let roots: Vec<Pair> = Vec.with_capacity(half)
+    let order: Vec<u64> = Vec.with_capacity(half)
+    let gain = 0.0
+    let energy = 0.0
+    let shift = 64 - half.trailing_zeros()
+    for i: u64 in 0..half {
+        let (s, c) = (std.f64.TAU * i.to_f64() / n.to_f64()).sin_cos()
+        order.push(i.reverse_bits() >> shift)
+        roots.push(Pair { re: c, im: -s })
+        let a = weight(window, c)
+        let b = weight(window, -c)
+        weights[i] = a
+        weights[i + half] = b
+        gain += a + b
+        energy += a * a + b * b
+    }
+    .Some(Plan { window: move weights, order: move order, roots: move roots, gain, energy })
+}
+
+pub fn Plan.len(p: Plan) -> u64 { p.window.len() }
+
+// Put even and odd samples into the two channels of one half-size FFT.
+// Fuse windowing, packing and bit reversal into a single pass.
+priv fn transform(p: Plan, samples: [f64], start: u64, mut z: [Pair]) {
+    let n = p.len()
+    for i: u64 in 0..z.len() {
+        let j = 2 * p.order[i]
+        z[i] = Pair { re: samples[start + j] * p.window[j], im: samples[start + j + 1] * p.window[j + 1] }
+    }
+    let step: u64 = 1
+    while step < z.len() {
+        let stride = n / (2 * step)
+        let base: u64 = 0
+        while base < z.len() {
+            for j: u64 in 0..step {
+                let w = p.roots[j * stride]
+                let a = z[base + j]
+                let b = z[base + j + step]
+                let re = b.re * w.re - b.im * w.im
+                let im = b.re * w.im + b.im * w.re
+                z[base + j] = Pair { re: a.re + re, im: a.im + im }
+                z[base + j + step] = Pair { re: a.re - re, im: a.im - im }
+            }
+            base += 2 * step
+        }
+        step *= 2
+    }
+}
+
+// X[k] = E[k] + W^k O[k]. Recover both transforms from Z = E + i O.
+priv fn bin(z: [Pair], roots: [Pair], k: u64) -> Pair {
+    if k == 0 { return Pair { re: z[0].re + z[0].im, im: 0.0 } }
+    if k == z.len() { return Pair { re: z[0].re - z[0].im, im: 0.0 } }
+    let a = z[k]
+    let b = z[z.len() - k]
+    let w = roots[k]
+    let re = (a.im + b.im) * 0.5
+    let im = (b.re - a.re) * 0.5
+    Pair { re: (a.re + b.re) * 0.5 + w.re * re - w.im * im,
+           im: (a.im - b.im) * 0.5 + w.im * re + w.re * im }
+}
+
+/// One-sided peak amplitude, corrected for coherent window gain.
+pub fn Plan.amplitude(p: Plan, samples: [f64]) -> Option<Vec<f64>> {
+    if samples.len() != p.len() { return .None }
+    let z = Vec.filled(p.len() / 2, Pair { re: 0.0, im: 0.0 })
+    transform(p, samples, 0, mut z)
+    let out: Vec<f64> = Vec.with_capacity(z.len() + 1)
+    for k: u64 in 0..=z.len() {
+        let v = bin(z, p.roots, k)
+        let scale = if k == 0 || k == z.len() { 1.0 } else { 2.0 }
+        let x = v.re.hypot(v.im) * (scale / p.gain)
+        if !x.is_finite() { return .None }
+        out.push(x)
+    }
+    .Some(move out)
+}
+
+priv fn analyze(p: Plan, samples: [f64], hop: u64, rate: f64, average: bool) -> Option<Vec<f64>> {
+    if samples.len() < p.len() || hop == 0 || !rate.is_finite() || rate <= 0.0 { return .None }
+    for x in samples { if !x.is_finite() { return .None } }
+    let frames = 1 + (samples.len() - p.len()) / hop
+    let bins = p.len() / 2 + 1
+    let rows = if average { 1u64 } else { frames }
+    if rows > std.u64.MAX / 16 / bins { return .None }
+    let out: Vec<f64> = Vec.filled(rows * bins, 0.0)
+    let z = Vec.filled(bins - 1, Pair { re: 0.0, im: 0.0 })
+    let scale = 1.0 / p.energy.sqrt() / rate.sqrt()
+    for i: u64 in 0..frames {
+        transform(p, samples, i * hop, mut z)
+        let offset = if average { 0u64 } else { i * bins }
+        let weight = 1.0 / (i + 1).to_f64()
+        for k: u64 in 0..bins {
+            let v = bin(z, p.roots, k)
+            let re = v.re * scale
+            let im = v.im * scale
+            let factor = if k == 0 || k == z.len() { 1.0 } else { 2.0 }
+            let power = factor * (re * re + im * im)
+            if !power.is_finite() { return .None }
+            if average {
+                out[k] += (power - out[k]) * weight
+            } else {
+                out[offset + k] = power
+            }
+        }
+    }
+    .Some(move out)
+}
+
+/// Contiguous frame-major one-sided PSD, dropping the incomplete tail.
+pub fn Plan.spectrogram(p: Plan, samples: [f64], hop: u64, rate: f64) -> Option<Vec<f64>> {
+    analyze(p, samples, hop, rate, false)
+}
+
+/// Mean PSD of complete frames, using only O(frame length) memory.
+pub fn Plan.welch(p: Plan, samples: [f64], hop: u64, rate: f64) -> Option<Vec<f64>> {
+    analyze(p, samples, hop, rate, true)
+}

@@ -1,0 +1,93 @@
+namespace incantation.wavelet_matrix
+
+@budget(max_heap_allocs: 0)
+priv fn check_query(index: Index, start: u64, end: u64, k: u64, value: f64, less: u64) {
+    assert (index.kth(start, end, k) ?? std.f64.NAN) == value
+    assert (index.count_less(start, end, value) ?? std.u64.MAX) == less
+}
+
+priv fn check_range(index: Index, input: Vec<f64>, start: u64, end: u64) {
+    let sorted = input.slice(start, end)
+    sorted.sort()
+    let less: u64 = 0
+    for k: u64 in 0..sorted.len() {
+        if k > 0 && sorted[k - 1] < sorted[k] { less = k }
+        check_query(index, start, end, k, sorted[k], less)
+    }
+    let thresholds: Vec<f64> = [-1e9, -1.25, 0.0, 3.5, 1e9]
+    for x in thresholds {
+        let below: u64 = 0
+        for y in sorted { if y < x { below += 1 } }
+        assert (index.count_less(start, end, x) ?? std.u64.MAX) == below
+    }
+    assert index.kth(start, end, end - start) is .None
+}
+
+test "all subranges of a duplicate-rich series agree with sorting" {
+    let input: Vec<f64> = [2.0, -0.0, -4.25, 2.0, -4.25, 0.0, 1.0, 8.0, 4.0, -1.0, 9.0, 1.0]
+    let .Some(index) = Index.new(input) else { assert false; return }
+    assert index.len() == input.len()
+    for start: u64 in 0..=input.len() {
+        for end in start..=input.len() { check_range(index, input, start, end) }
+    }
+}
+
+test "prefix ranks on both sides of word boundaries and exact powers of two" {
+    let lengths: Vec<u64> = [63, 64, 65, 127, 128, 129, 513]
+    for n in lengths {
+        let input: Vec<f64> = []
+        for i: u64 in 0..n { input.push(((i * 47) % n).to_f64() - 70.0) }
+        let .Some(index) = Index.new(input) else { assert false; return }
+        check_range(index, input, 0, n)
+        check_range(index, input, 61, n)
+        if n >= 128 {
+            check_range(index, input, 63, 128)
+            check_range(index, input, 64, 127)
+            check_range(index, input, 65, 128)
+        }
+    }
+}
+
+test "every valid window agrees with the sorted middle values" {
+    let input: Vec<f64> = []
+    for i: u64 in 0..80 { input.push(((i * i + 17) % 29).to_f64() - 12.0) }
+    let .Some(index) = Index.new(input) else { assert false; return }
+    for width: u64 in 1..=input.len() {
+        let .Some(result) = index.median_filter(width) else { assert false; return }
+        assert result.len() == input.len() - width + 1
+        for i: u64 in 0..result.len() {
+            let sorted = input.slice(i, i + width)
+            sorted.sort()
+            assert result[i] == (sorted[(width - 1) / 2] + sorted[width / 2]) / 2.0
+        }
+    }
+}
+
+test "even medians preserve extremes and subnormals" {
+    let top = std.f64.MAX
+    let tiny = std.f64.from_bits(1)
+    let .Some(index) = Index.new([top, top, -top, -top, tiny, tiny]) else { assert false; return }
+    let .Some(result) = index.median_filter(2) else { assert false; return }
+    assert result[0] == top && result[1] == 0.0 && result[2] == -top
+    assert result[4] == tiny
+}
+
+test "constant and empty inputs, malformed windows and nonfinite numbers" {
+    let .Some(empty) = Index.new([]) else { assert false; return }
+    assert empty.len() == 0 && empty.kth(0, 0, 0) is .None
+    assert (empty.count_less(0, 0, 3.0) ?? 1) == 0
+    assert empty.median_filter(0) is .None && empty.median_filter(1) is .None
+    let data: Vec<f64> = Vec.filled(128, -1.0)
+    let .Some(index) = Index.new(data) else { assert false; return }
+    check_range(index, data, 0, 128)
+    assert index.kth(0, 129, 0) is .None
+    assert index.kth(std.u64.MAX, 0, 0) is .None
+    assert index.count_less(1, 0, -1.0) is .None
+    assert index.count_less(0, std.u64.MAX, -1.0) is .None
+    assert index.median_filter(0) is .None && index.median_filter(129) is .None
+    let bad: Vec<f64> = [std.f64.NAN, std.f64.INFINITY, -std.f64.INFINITY]
+    for x in bad {
+        assert Index.new([1.0, x]) is .None
+        assert index.count_less(0, 1, x) is .None
+    }
+}

@@ -1,0 +1,159 @@
+namespace incantation.wavelet_matrix
+
+// Store the rank prefix next to the bits it describes.
+@derive(Copy)
+priv struct Word { priv prefix: u64, priv bits: u64 }
+priv struct Level {
+    priv mask: u64
+    priv zeros: u64
+    priv words: Vec<Word>
+}
+
+/// Immutable range index over the input order. Equal samples share one code.
+pub struct Index {
+    priv size: u64
+    priv values: Vec<f64>
+    priv levels: Vec<Level>
+}
+
+priv fn encode(codes: [u64], mask: u64) -> Level {
+    let words: Vec<Word> = Vec.with_capacity(codes.len() / 64 + 1)
+    let ones: u64 = 0
+    // Include a sentinel when the exclusive end falls on a word boundary.
+    for block: u64 in 0..=codes.len() / 64 {
+        let start = block * 64
+        let n = std.num.min(codes.len() - start, 64)
+        let bits: u64 = 0
+        for bit: u64 in 0..n {
+            if codes[start + bit] & mask != 0 { bits |= 1u64 << bit }
+        }
+        words.push(Word { prefix: ones, bits })
+        ones += bits.popcount()
+    }
+    Level { mask, zeros: codes.len() - ones, words: move words }
+}
+
+/// Coordinate-compress the samples and build one level per significant
+/// code bit. Reject nonfinite input. Empty and constant inputs need no bits.
+pub fn Index.new(input: [f64]) -> Option<Index> {
+    for x in input { if !x.is_finite() { return .None } }
+    let size = input.len()
+    let values = input.to_vec()
+    std.slice.sort_f64(mut values)
+    values.dedup()
+    if values.len() < size / 2 { values = values.slice(0, values.len()) }
+    if values.len() <= 1 {
+        return .Some(Index { size, values: move values, levels: [] })
+    }
+    let codes: Vec<u64> = Vec.with_capacity(size)
+    for x in input {
+        let code = values.view_of().partition_point { v => v < x }
+        codes.push(code)
+    }
+    let scratch: Vec<u64> = Vec.filled(size, 0)
+    let depth = 64 - (values.len() - 1).leading_zeros()
+    let levels: Vec<Level> = Vec.with_capacity(depth)
+    for i: u64 in 0..depth {
+        let mask: u64 = 1 << (depth - 1 - i)
+        let level = encode(codes, mask)
+        // Stable partition makes each child of a query interval contiguous
+        // in the next level. The last partition never needs to be stored.
+        if mask > 1 {
+            let left: u64 = 0
+            let right = level.zeros
+            for code in codes {
+                if code & mask == 0 {
+                    scratch[left] = code
+                    left += 1
+                } else {
+                    scratch[right] = code
+                    right += 1
+                }
+            }
+            std.mem.swap(mut codes, mut scratch)
+        }
+        levels.push(move level)
+    }
+    .Some(Index { size, values: move values, levels: move levels })
+}
+
+pub fn Index.len(index: Index) -> u64 { index.size }
+
+@inline
+priv fn rank(level: Level, pos: u64) -> u64 {
+    let word = level.words[pos / 64]
+    let mask = (1u64 << (pos % 64)) - 1
+    word.prefix + (word.bits & mask).popcount()
+}
+
+priv fn select(index: Index, start: u64, end: u64, k: u64) -> f64 {
+    let lo = start
+    let hi = end
+    let remaining = k
+    let code: u64 = 0
+    for level in index.levels {
+        let a = rank(level, lo)
+        let b = rank(level, hi)
+        let zeros = (hi - lo) - (b - a)
+        if remaining < zeros {
+            lo -= a
+            hi -= b
+        } else {
+            remaining -= zeros
+            code |= level.mask
+            lo = level.zeros + a
+            hi = level.zeros + b
+        }
+    }
+    index.values[code]
+}
+
+/// Zero-based k-th smallest in [start, end), counting duplicates.
+pub fn Index.kth(index: Index, start: u64, end: u64, k: u64) -> Option<f64> {
+    if start >= end || end > index.size || k >= end - start { return .None }
+    .Some(select(index, start, end, k))
+}
+
+/// Number of samples in [start, end) strictly below the finite threshold x.
+pub fn Index.count_less(index: Index, start: u64, end: u64, x: f64) -> Option<u64> {
+    if start > end || end > index.size || !x.is_finite() { return .None }
+    let code = index.values.view_of().partition_point { v => v < x }
+    if code == 0 { return .Some(0) }
+    if code == index.values.len() { return .Some(end - start) }
+    let lo = start
+    let hi = end
+    let count: u64 = 0
+    for level in index.levels {
+        let a = rank(level, lo)
+        let b = rank(level, hi)
+        if code & level.mask == 0 {
+            lo -= a
+            hi -= b
+        } else {
+            count += (hi - lo) - (b - a)
+            lo = level.zeros + a
+            hi = level.zeros + b
+        }
+    }
+    .Some(count)
+}
+
+/// Median of each full window in order, averaging the middle pair for
+/// even widths. A width outside 1..=len returns .None.
+pub fn Index.median_filter(index: Index, width: u64) -> Option<Vec<f64>> {
+    if width == 0 || width > index.size { return .None }
+    let n = index.size - width + 1
+    let result: Vec<f64> = Vec.with_capacity(n)
+    let k = width / 2
+    for i: u64 in 0..n {
+        let upper = select(index, i, i + width, k)
+        if width % 2 == 1 {
+            result.push(upper)
+        } else {
+            let lower = select(index, i, i + width, k - 1)
+            let sum = lower + upper
+            result.push(if sum.is_finite() { sum / 2.0 } else { lower / 2.0 + upper / 2.0 })
+        }
+    }
+    .Some(move result)
+}

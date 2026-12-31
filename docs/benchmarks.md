@@ -6,6 +6,8 @@ Run each suite in a separate process for memory measurements. The default
 
 | Command | Workload |
 | --- | --- |
+| `./bench spectrum` | Welch PSD of 262,144 real samples at 48 kHz, rectangular window, 1,021 frames of length 1,024 at hop 256. Seven-run medians on macOS arm64 (Blood 0.0.28) were 4.67 ms packed and 27.22 ms using `fft.real_forward` with direct bin accumulation. Both exclude plan setup. |
+| `./bench wavelet_matrix` | All 65,282 width-255 medians of 65,536 seeded samples from 4,096 levels. Seven-run medians on macOS arm64 (Blood 0.0.28) were 4.63 ms to build, 5.47 ms to query and 136.07 ms to copy and sort every window in a reused buffer. |
 | `./bench orbit` | 100,000 signed-time queries on one [prepared orbit](orbits.md#reusing-an-initial-state) from 0 to 5,400 seconds. Median 128.15 ms over five serial runs on an Apple M1 Pro, macOS arm64, Blood 0.0.25. |
 | `./bench graph` | Directed ring plus seven deterministic outgoing arcs per vertex. Also a complete directed weighted graph for Floyd–Warshall and the same edge list interpreted as undirected for Kruskal. |
 | `./bench jpeg` | Decode a 1600 × 1200 synthetic photographic JPEG (quality 85, no restart markers) into RGBA8 with fancy upsampling. Seven-run medians on Linux x86-64 (8-core Intel Xeon, Blood 0.0.25, Clang 17): 4:2:0 (449,027 B) `image.jpeg_decode_with` 5.44 ms vs `incantation.jpeg` 8.73 ms serial / 5.10 ms parallel; 4:4:4 (578,994 B) 9.00 ms vs 10.03 ms serial / 6.54 ms parallel; 4:2:0 `scale=4` 16.51 ms vs 10.39 ms serial / 5.50 ms parallel. |

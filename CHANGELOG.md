@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [spectrum](docs/spectrum.md) adds amplitude spectra, spectrograms and
+  Welch power estimates for real signals.
+- [wavelet_matrix](docs/wavelet_matrix.md) adds range order statistics,
+  threshold counts and median filters for finite series.
+
 ## [v0.3.0](https://github.com/thevilledev/blood-incantation/releases/tag/v0.3.0) — 2026-12-30
 
 Twelve new libraries bring the [catalog](docs/packages.md) to 64.

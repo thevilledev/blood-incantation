@@ -5,9 +5,9 @@ See the [changelog](CHANGELOG.md) for release notes and upgrade guidance.
 
 ## Libraries
 
-The [package catalog](docs/packages.md) covers 64 standalone libraries.
+The [package catalog](docs/packages.md) covers 66 standalone libraries.
 Only `incantation.jpeg` requires `.Scheduler` for parallel decoding.
-The other 63 libraries declare `caps: []`.
+The other 65 libraries declare `caps: []`.
 
 | Area | Packages |
 | --- | --- |
@@ -15,7 +15,7 @@ The other 63 libraries declare `caps: []`.
 | Search & indexing | [aho_corasick](pkg/aho_corasick), [bm25](docs/bm25.md), [faiss](docs/faiss.md), [hnsw](pkg/hnsw), [interval](pkg/interval), [iradix](docs/iradix.md), [minhash](pkg/minhash), [suffixarray](pkg/suffixarray) |
 | Text, Unicode & NLP | [bpe](pkg/bpe), [distance](pkg/distance), [hyphen](docs/hyphen.md), [language](pkg/language), [lexicon](pkg/lexicon), [linebreak](pkg/linebreak), [natural](pkg/natural), [normalize](pkg/normalize), [phonetic](pkg/phonetic), [segment](pkg/segment), [spell](pkg/spell), [stem](pkg/stem), [subword](pkg/subword), [textscore](pkg/textscore), [textsplit](pkg/textsplit), [translit](pkg/translit) |
 | Graphs & geometry | [bvh](pkg/bvh), [disjoint_set](pkg/disjoint_set), [geodesy](docs/geodesy.md), [geometry](pkg/geometry), [geometry3d](docs/primitives.md), [graph](docs/graph.md), [kdtree](pkg/kdtree), [matching](pkg/matching), [mesh](docs/mesh.md), [orbit](docs/orbits.md), [overlay](docs/polygon-overlay.md), [point_cloud](docs/planes.md), [rtree](pkg/rtree), [spatial_join](docs/polygons.md), [trajectory](docs/tracks.md), [transform](docs/transforms.md), [triangulation](pkg/triangulation), [visibility](docs/visibility.md) |
-| Math, signals & stats | [broadcast](docs/broadcast.md), [ddsketch](pkg/ddsketch), [fft](pkg/fft), [interpolation](docs/numerics.md), [linalg](pkg/linalg), [roots](docs/numerics.md), [sample](pkg/sample), [stats](pkg/stats) |
+| Math, signals & stats | [broadcast](docs/broadcast.md), [ddsketch](pkg/ddsketch), [fft](pkg/fft), [interpolation](docs/numerics.md), [linalg](pkg/linalg), [roots](docs/numerics.md), [sample](pkg/sample), [spectrum](docs/spectrum.md), [stats](pkg/stats), [wavelet_matrix](docs/wavelet_matrix.md) |
 | Compression, hashing & encoding | [chunk](pkg/chunk), [consistent](docs/consistent.md), [deflate](pkg/deflate), [erasure](pkg/erasure), [hash](pkg/hash), [qr](docs/qr.md) |
 | Imaging & color | [icc](pkg/icc), [jpeg](pkg/jpeg) |
 | Analysis & codegen | [cochange](docs/cochange.md), [heapsnapshot](docs/heapsnapshot.md), [ptx](docs/ptx.md) |
