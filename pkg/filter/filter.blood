@@ -1,0 +1,180 @@
+namespace incantation.filter
+
+/// Causal real filter with numerator b and denominator a in ascending delay order.
+pub struct Plan {
+    priv b: Vec<f64>
+    priv a: Vec<f64>
+    priv b_len: u64
+    priv a_len: u64
+}
+
+priv fn finite(values: [f64]) -> bool {
+    for x in values { if !x.is_finite() { return false } }
+    true
+}
+
+priv fn normalized(values: [f64], size: u64, scale: f64) -> Option<Vec<f64>> {
+    let result: Vec<f64> = Vec.filled(size, 0.0)
+    for i: u64 in 0..values.len() {
+        let v = values[i] / scale
+        if !v.is_finite() { return .None }
+        result[i] = v
+    }
+    .Some(move result)
+}
+
+/// Supply [1.0] as the denominator for FIR filters. Both lists must be
+/// nonempty and finite. The first denominator coefficient must be nonzero.
+pub fn Plan.new(b: [f64], a: [f64]) -> Option<Plan> {
+    if b.is_empty() || a.is_empty() || a[0] == 0.0 || !a[0].is_finite() { return .None }
+    let size = std.num.max(b.len(), a.len())
+    let .Some(num) = normalized(b, size, a[0]) else { return .None }
+    let .Some(den) = normalized(a, size, a[0]) else { return .None }
+    .Some(Plan { b: move num, a: move den, b_len: b.len(), a_len: a.len() })
+}
+
+pub fn Plan.order(p: Plan) -> u64 { p.b.len() - 1 }
+
+// Transposed direct form II. Each delay uses the old value to its right.
+// z[order] stays zero so the final delay needs no special handling.
+priv fn apply(p: Plan, input: [f64], mut z: [f64], mut output: [f64]) -> bool {
+    let order = p.order()
+    let b0 = p.b[0]
+    if order == 0 {
+        for i: u64 in 0..input.len() { output[i] = input[i] * b0 }
+    } else if order == 1 {
+        let d = z[0]
+        for i: u64 in 0..input.len() {
+            let x = input[i]
+            let y = b0.fma(x, d)
+            d = p.a[1].fma(-y, p.b[1] * x)
+            output[i] = y
+        }
+        z[0] = d
+    } else if order == 2 {
+        // Keep both biquad delays in registers for the entire block.
+        let d0 = z[0]
+        let d1 = z[1]
+        for i: u64 in 0..input.len() {
+            let x = input[i]
+            let y = b0.fma(x, d0)
+            d0 = p.a[1].fma(-y, p.b[1].fma(x, d1))
+            d1 = p.a[2].fma(-y, p.b[2] * x)
+            output[i] = y
+        }
+        z[0] = d0
+        z[1] = d1
+    } else {
+        let stop = order - order % 4
+        for i: u64 in 0..input.len() {
+            let x = input[i]
+            let y = b0.fma(x, z[0])
+            let xv = std.simd.f64x4.splat(x)
+            let yv = std.simd.f64x4.splat(-y)
+            let j: u64 = 0
+            while j < stop {
+                let b = std.simd.f64x4.load_slice(p.b, j + 1)
+                let d = std.simd.f64x4.load_slice(z, j + 1)
+                let next = std.simd.f64x4.fma(b, xv, d)
+                if p.a_len > 1 {
+                    let a = std.simd.f64x4.load_slice(p.a, j + 1)
+                    next = std.simd.f64x4.fma(a, yv, next)
+                }
+                std.simd.f64x4.store_slice(next, mut z, j)
+                j += 4
+            }
+            for k: u64 in stop..order {
+                z[k] = p.a[k + 1].fma(-y, p.b[k + 1].fma(x, z[k + 1]))
+            }
+            output[i] = y
+        }
+    }
+    // A nonfinite sample reaches the output even for zero b0. Each delay
+    // either advances into the output or remains in z at the end of the block.
+    finite(output) && finite(z)
+}
+
+/// Start at rest and return one sample per input sample.
+pub fn Plan.filter(p: Plan, input: [f64]) -> Option<Vec<f64>> {
+    let z: Vec<f64> = Vec.filled(p.order() + 1, 0.0)
+    let out: Vec<f64> = Vec.filled(input.len(), 0.0)
+    if !apply(p, input, mut z, mut out) { return .None }
+    .Some(move out)
+}
+
+pub struct Stream {
+    priv plan: Plan
+    priv delays: Vec<f64>
+    priv scratch: Vec<f64>
+}
+
+pub fn Stream.new(move plan: Plan) -> Stream {
+    let size = plan.order() + 1
+    Stream { plan: move plan, delays: Vec.filled(size, 0.0), scratch: Vec.filled(size, 0.0) }
+}
+
+pub fn Stream.reset(mut s: Stream) {
+    std.slice.fill(mut s.delays, 0.0)
+}
+
+/// Allocation-free. On failure discard the output buffer. Delays remain intact.
+pub fn Stream.process_into(mut s: Stream, input: [f64], mut output: [f64]) -> bool {
+    if output.len() != input.len() { return false }
+    for i: u64 in 0..s.delays.len() { s.scratch[i] = s.delays[i] }
+    if !apply(s.plan, input, mut s.scratch, mut output) { return false }
+    std.mem.swap(mut s.delays, mut s.scratch)
+    true
+}
+
+/// Continue from the previous successful block, returning one sample per input.
+pub fn Stream.process(mut s: Stream, input: [f64]) -> Option<Vec<f64>> {
+    let out: Vec<f64> = Vec.filled(input.len(), 0.0)
+    if !s.process_into(input, mut out) { return .None }
+    .Some(move out)
+}
+
+// Horner evaluation at z^-1 = c + i s.
+priv fn polynomial(coeff: [f64], c: f64, s: f64) -> (f64, f64) {
+    let i = coeff.len() - 1
+    let re = coeff[i]
+    let im = 0.0
+    while i > 0 {
+        i -= 1
+        let next = c.fma(re, (-s).fma(im, coeff[i]))
+        im = s.fma(re, c * im)
+        re = next
+    }
+    (re, im)
+}
+
+// Use exact axis values for common sample frequencies to preserve zeros and poles.
+priv fn unit(omega: f64) -> (f64, f64) {
+    if omega == 0.0 || omega.abs() == std.f64.TAU { return (1.0, 0.0) }
+    if omega.abs() == std.f64.PI { return (-1.0, 0.0) }
+    if omega.abs() == std.f64.HALF_PI { return (0.0, -omega.signum()) }
+    let (s, c) = omega.sin_cos()
+    (c, -s)
+}
+
+/// Linear magnitudes and principal phases in radians for angular frequencies
+/// in radians/sample. Assign phase zero to an exact response zero.
+pub fn Plan.response(p: Plan, omega: [f64]) -> Option<(Vec<f64>, Vec<f64>)> {
+    let magnitude: Vec<f64> = Vec.with_capacity(omega.len())
+    let phase: Vec<f64> = Vec.with_capacity(omega.len())
+    for w in omega {
+        if !w.is_finite() { return .None }
+        let (c, s) = unit(w)
+        let (br, bi) = polynomial(p.b[0..p.b_len], c, s)
+        let (ar, ai) = polynomial(p.a[0..p.a_len], c, s)
+        let denominator = ar.hypot(ai)
+        if denominator == 0.0 || !denominator.is_finite() { return .None }
+        let gain = br.hypot(bi) / denominator
+        if !gain.is_finite() { return .None }
+        let angle = if br == 0.0 && bi == 0.0 { 0.0 } else { bi.atan2(br) - ai.atan2(ar) }
+        if angle > std.f64.PI { angle -= std.f64.TAU }
+        if angle < -std.f64.PI { angle += std.f64.TAU }
+        magnitude.push(gain)
+        phase.push(angle)
+    }
+    .Some((move magnitude, move phase))
+}
