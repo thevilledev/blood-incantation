@@ -1,0 +1,21 @@
+namespace bench
+
+priv fn run_filter() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 1048576
+    let x = fft_signal(n)
+    let y: Vec<f64> = Vec.filled(n, 0.0)
+    // Two cascaded unit-DC-gain one-pole filters, each with a pole at 0.5.
+    let .Some(plan) = incantation.filter.Plan.new([0.25], [1.0, -1.0, 0.25]) else { assert false; return }
+    let stream = incantation.filter.Stream.new(move plan)
+    let start = std.perf.now_ns()
+    assert stream.process_into(x, mut y)
+    let elapsed = std.perf.now_ns() - start
+    let first = 0.0
+    let second = 0.0
+    for i: u64 in 0..n {
+        first = 0.5 * (x[i] + first)
+        second = 0.5 * (first + second)
+        assert (y[i] - second).abs() < 1e-13
+    }
+    report("filter order=2 n=$n process_ns=$elapsed")?
+}

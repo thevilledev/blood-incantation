@@ -1,6 +1,6 @@
 # Package catalog
 
-Each of the 66 libraries under `pkg/` is a standalone Blood 0.0.28 package.
+Each of the 67 libraries under `pkg/` is a standalone Blood 0.0.28 package.
 All declare `caps: []` except `incantation.jpeg`, which declares `caps: [.Scheduler]`.
 
 ## Drawing
@@ -92,6 +92,7 @@ from a spatial index to `Sample.consider`.
 | [broadcast](broadcast.md) | Match row-major batches across singleton axes without expanding operands |
 | [ddsketch](../pkg/ddsketch) | Merge weighted signed quantiles with relative error bounds and explicit low-magnitude collapse |
 | [fft](../pkg/fft) | Transform real or complex signals of any positive length with reusable double-precision plans and compute linear convolution |
+| [filter](filter.md) | Apply FIR and IIR filters to samples or streams and measure frequency response magnitude and phase |
 | [interpolation](numerics.md) | Interpolate linear, cubic Hermite and natural spline data |
 | [roots](numerics.md) | Solve bracketed scalar equations with optional derivatives |
 | [linalg](../pkg/linalg) | Solve dense systems with LU or Cholesky and fit least squares with pivoted QR. Jacobi symmetric eigenvalues, thin SVD and PCA for up to a few hundred columns |

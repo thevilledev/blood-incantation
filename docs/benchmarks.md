@@ -6,6 +6,7 @@ Run each suite in a separate process for memory measurements. The default
 
 | Command | Workload |
 | --- | --- |
+| `./bench filter` | One block of 1,048,576 real samples through a second-order IIR with a repeated pole at 0.5. Seven-run median on macOS arm64 (Blood 0.0.28) was 3.61 ms. Includes finite checks and state update. Excludes setup, allocation and comparison against two first-order stages. |
 | `./bench spectrum` | Welch PSD of 262,144 real samples at 48 kHz, rectangular window, 1,021 frames of length 1,024 at hop 256. Seven-run medians on macOS arm64 (Blood 0.0.28) were 4.67 ms packed and 27.22 ms using `fft.real_forward` with direct bin accumulation. Both exclude plan setup. |
 | `./bench wavelet_matrix` | All 65,282 width-255 medians of 65,536 seeded samples from 4,096 levels. Seven-run medians on macOS arm64 (Blood 0.0.28) were 4.63 ms to build, 5.47 ms to query and 136.07 ms to copy and sort every window in a reused buffer. |
 | `./bench orbit` | 100,000 signed-time queries on one [prepared orbit](orbits.md#reusing-an-initial-state) from 0 to 5,400 seconds. Median 128.15 ms over five serial runs on an Apple M1 Pro, macOS arm64, Blood 0.0.25. |

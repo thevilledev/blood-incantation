@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [filter](docs/filter.md) adds streaming digital filters and frequency
+  response measurements for real coefficients.
 - [spectrum](docs/spectrum.md) adds amplitude spectra, spectrograms and
   Welch power estimates for real signals.
 - [wavelet_matrix](docs/wavelet_matrix.md) adds range order statistics,
